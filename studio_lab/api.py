@@ -811,6 +811,7 @@ def create_app(
             OfferedType(
                 id=kind.id,
                 version=kind.version,
+                workflow_id=kind.workflow_id,
                 label=kind.label,
                 noun=kind.noun,
                 description=kind.description,

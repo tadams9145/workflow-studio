@@ -181,6 +181,7 @@ class AuditRecord(Wire):
 class OfferedType(Wire):
     id: Name
     version: ReleaseVersion
+    workflow_id: Name | None
     label: str
     noun: str
     description: str

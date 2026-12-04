@@ -70,9 +70,19 @@ def release(lab):
 
 
 def test_catalog_template_and_workflow_creation(lab):
-    offered = lab["requester"].get("/api/workflow-types")
+    rule_owner = lab["rule-owner"]
+    offered = rule_owner.get("/api/workflow-types")
     assert offered.status_code == 200, offered.text
-    assert sample_type.TYPE.pin().model_dump() in [item["pin"] for item in offered.json()]
+    _refused(rule_owner.get("/api/workflow-types/pricing-review"), 403, "finance_role_denied")
+    offered_types = offered.json()
+    assert sample_type.TYPE.pin().model_dump() in [item["pin"] for item in offered_types]
+    assert (
+        next(item["workflow_id"] for item in offered_types if item["id"] == "ticket-review") is None
+    )
+    assert (
+        next(item["workflow_id"] for item in offered_types if item["id"] == "pricing-review")
+        == "finance-acr-demo-v1"
+    )
     detail = lab["requester"].get(TYPE_PATH)
     assert detail.status_code == 200, detail.text
     detail = detail.json()
