@@ -17,25 +17,39 @@ the sample ticket type or the release format changes; never edit the table by ha
 import argparse
 import copy
 import json
+import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from eva_workflow_sdk import ReleaseContract, WorkflowBundle, compare_releases
-from eva_workflow_sdk import certified_types as types
-from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable
-from eva_workflow_sdk.contracts import Operation, Workflow, digest, encoded, loads_document
-from eva_workflow_sdk.integration import generate_integration_project
-from eva_workflow_sdk.logic_contract import LOGIC_ARTIFACT_MAX_BYTES, definition_digest
-from eva_workflow_sdk.validation import approved_result, validate, validate_graph
-
-from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import finance_domain, fixtures, pricing_demo
-from studio_tests import sample_type
-from studio_tests import test_certified_types as type_tests
-from studio_tests import test_pricing_validation as pricing_tests
-
 ROOT = Path(__file__).resolve().parents[1]
+# Read this checkout's own SDK, Studio, examples and tests, wherever the script is run from
+# and whichever checkout the environment was installed from.
+sys.path[:0] = [str(ROOT / "packages/eva-workflow-sdk/src"), str(ROOT)]
+
+from eva_workflow_sdk import ReleaseContract, WorkflowBundle, compare_releases  # noqa: E402
+from eva_workflow_sdk import certified_types as types  # noqa: E402
+from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable  # noqa: E402
+from eva_workflow_sdk.contracts import (  # noqa: E402
+    Operation,
+    Workflow,
+    digest,
+    encoded,
+    loads_document,
+)
+from eva_workflow_sdk.integration import generate_integration_project  # noqa: E402
+from eva_workflow_sdk.logic_contract import (  # noqa: E402
+    LOGIC_ARTIFACT_MAX_BYTES,
+    definition_digest,
+)
+from eva_workflow_sdk.validation import approved_result, validate, validate_graph  # noqa: E402
+
+from examples.supplier_approval.build_bundle import make_bundle  # noqa: E402
+from studio_lab import finance_domain, fixtures, pricing_demo  # noqa: E402
+from studio_tests import sample_type  # noqa: E402
+from studio_tests import test_certified_types as type_tests  # noqa: E402
+from studio_tests import test_pricing_validation as pricing_tests  # noqa: E402
+
 FIXTURE = ROOT / "studio_tests/fixtures/certified_types_parity.json"
 
 TICKETS = sample_type.TYPE
@@ -1964,8 +1978,9 @@ def main(arguments: list[str] | None = None) -> int:
     expected = fixture_text()
     rows = json.loads(expected)["rows"]
     if args.check:
-        current = args.output.read_text(encoding="utf-8") if args.output.is_file() else None
-        drift = [args.output.name] if current != expected else []
+        # Compared as bytes, so a file that differs only in its line endings is stale too.
+        current = args.output.read_bytes() if args.output.is_file() else None
+        drift = [args.output.name] if current != expected.encode("utf-8") else []
         print(json.dumps({"schema_version": 1, "drift": drift, "rows": len(rows)}))
         return int(bool(drift))
     args.output.write_text(expected, encoding="utf-8", newline="\n")

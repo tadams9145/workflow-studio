@@ -5,6 +5,8 @@ that changes in one language and not the other fails one of the two suites.
 """
 
 import json
+import runpy
+import sys
 from collections import Counter
 from typing import Any
 
@@ -42,6 +44,33 @@ def test_the_table_is_exactly_what_the_generator_writes_now(tmp_path, capsys):
     assert build_type_parity.main(["--check", "--output", str(copy)]) == 1
     assert copy.read_text(encoding="utf-8") == edited  # the check writes nothing
     capsys.readouterr()
+
+
+def test_a_table_that_differs_only_in_its_line_endings_is_stale(tmp_path, capsys):
+    copy = tmp_path / "table.json"
+    current = build_type_parity.FIXTURE.read_bytes()
+    assert b"\r" not in current
+    copy.write_bytes(current.replace(b"\n", b"\r\n"))
+    assert build_type_parity.main(["--check", "--output", str(copy)]) == 1
+    assert json.loads(capsys.readouterr().out)["drift"] == [copy.name]
+    copy.write_bytes(current)
+    assert build_type_parity.main(["--check", "--output", str(copy)]) == 0
+    capsys.readouterr()
+
+
+def test_the_generator_finds_this_checkout_with_no_python_path(monkeypatch):
+    script = build_type_parity.ROOT / "scripts" / "build_type_parity.py"
+    root = str(build_type_parity.ROOT)
+    # As `python scripts/build_type_parity.py` starts: the script's own directory on the
+    # path, and neither the repository root nor anything first-party loaded from it.
+    elsewhere = [entry for entry in sys.path if entry not in ("", ".", root)]
+    monkeypatch.setattr(sys, "path", [str(script.parent), *elsewhere])
+    for name in [name for name in sys.modules if name.split(".")[0] == "examples"]:
+        monkeypatch.delitem(sys.modules, name)
+    loaded = runpy.run_path(str(script), run_name="build_type_parity")
+    assert loaded["FIXTURE"] == build_type_parity.FIXTURE
+    assert sys.path[:2] == [f"{root}/packages/eva-workflow-sdk/src", root]
+    assert sys.modules["examples.supplier_approval.build_bundle"].__file__.startswith(root)
 
 
 @pytest.mark.parametrize("name", sorted(ROWS))

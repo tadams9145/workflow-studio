@@ -12,17 +12,22 @@ or checks that one alone.
 import argparse
 import json
 import re
+import sys
 from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
 from pkgutil import iter_modules
 
-from eva_workflow_sdk.certified_types import CertifiedType
-from eva_workflow_sdk.contracts import encoded
-
-from studio_lab import packs
-
 ROOT = Path(__file__).resolve().parents[1]
+# Read this checkout's own SDK and Studio, wherever the script is run from and whichever
+# checkout the environment was installed from.
+sys.path[:0] = [str(ROOT / "packages/eva-workflow-sdk/src"), str(ROOT)]
+
+from eva_workflow_sdk.certified_types import CertifiedType  # noqa: E402
+from eva_workflow_sdk.contracts import encoded  # noqa: E402
+
+from studio_lab import packs  # noqa: E402
+
 SHIPPED = ROOT / "packages/eva-workflow-sdk/src/eva_workflow_sdk/certified_types.json"
 CLIENT = ROOT / "packages/eva-workflow-client/src/certified-types.generated.ts"
 
@@ -103,10 +108,11 @@ def main(arguments: list[str] | None = None) -> int:
         if path is not None
     ]
     if args.check:
+        # Compared as bytes, so a file that differs only in its line endings is stale too.
         drift = [
             path.name
             for path, text in expected
-            if not path.is_file() or path.read_text(encoding="utf-8") != text
+            if not path.is_file() or path.read_bytes() != text.encode("utf-8")
         ]
         print(json.dumps({"schema_version": 1, "drift": drift}))
         return int(bool(drift))

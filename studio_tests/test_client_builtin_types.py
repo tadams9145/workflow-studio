@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -94,6 +95,33 @@ def test_the_check_fails_when_either_output_is_stale_and_names_it(tmp_path, caps
     client.write_bytes(CLIENT.read_bytes())
     package.write_text(package.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     assert _run(capsys, "--check", *both) == (1, {"schema_version": 1, "drift": [package.name]})
+
+
+def test_a_file_that_differs_only_in_its_line_endings_is_stale(tmp_path, capsys):
+    package, client = tmp_path / "certified_types.json", tmp_path / "types.generated.ts"
+    both = ("--output", str(package), "--client-output", str(client))
+    for path, shipped in ((package, SHIPPED), (client, CLIENT)):
+        assert b"\r" not in shipped.read_bytes()
+        path.write_bytes(shipped.read_bytes().replace(b"\n", b"\r\n"))
+    assert _run(capsys, "--check", *both) == (
+        1,
+        {"schema_version": 1, "drift": [package.name, client.name]},
+    )
+    client.write_bytes(CLIENT.read_bytes())
+    assert _run(capsys, "--check", *both) == (1, {"schema_version": 1, "drift": [package.name]})
+    package.write_bytes(SHIPPED.read_bytes())
+    assert _run(capsys, "--check", *both)[0] == 0
+
+
+def test_the_generator_reads_this_checkout_s_own_sdk_and_studio():
+    root = str(build_certified_types.ROOT)
+    source = (build_certified_types.ROOT / "scripts/build_certified_types.py").read_text(
+        encoding="utf-8"
+    )
+    # The path is set before the first import of the SDK or the Studio.
+    assert source.index("sys.path[:0] = ") < source.index("from eva_workflow_sdk")
+    assert f"{root}/packages/eva-workflow-sdk/src" in sys.path and root in sys.path
+    assert types.__file__.startswith(root) and pricing_pack.__file__.startswith(root)
 
 
 def test_naming_one_output_writes_and_checks_that_one_alone(tmp_path, capsys):
