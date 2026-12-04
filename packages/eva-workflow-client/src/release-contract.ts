@@ -7,6 +7,7 @@ import {
 } from "./canonical.js";
 import {
   aiDraftField,
+  builtinTypes,
   certifiedIssues,
   deepFreeze,
   draftOutput,
@@ -1170,6 +1171,31 @@ export async function validateCertifiedBundle(
   workflowId?: string,
 ): Promise<WorkflowBundle> {
   return validateBundle(value, workflowId);
+}
+
+/**
+ * Whether a version-1 bundle that names no type fits the built-in type that reserves its
+ * workflow ID. Such a workflow belongs to its type by its ID alone, so the bundle has no
+ * entry that says so. It is read as the SDK stores it, so one that leaves its defaults
+ * out is held to the type all the same. A bundle of any other workflow is not looked at.
+ */
+export function fitsReservedType(bundle: unknown): boolean {
+  const id = entry(entry(entry(bundle, "content"), "workflow"), "id");
+  if (!builtinTypes().some((kind) => kind.definition.workflow_id === id))
+    return true;
+  try {
+    const content = object(object(storedBundle(bundle)).content);
+    const operations = array(content.operations, 20).map(
+      (item) => object(item) as unknown as Operation,
+    );
+    const issues = certifiedIssues(
+      object(content.workflow) as unknown as Workflow,
+      new Map(operations.map((item) => [item.id, item])),
+    );
+    return issues.length === 0;
+  } catch {
+    return false;
+  }
 }
 
 export async function parseWorkflowBundle(
