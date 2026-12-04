@@ -17,6 +17,8 @@ export function useReleaseVersions(
   /** The version submitted in this session, if any. It is shown until another is chosen. */
   submitted: Release | null,
   report: (message: string) => void,
+  /** What is reported when the versions cannot be read. */
+  unavailable = "Unable to load submitted pricing reviews.",
 ) {
   const [versions, setVersions] = useState<Listed[]>([]);
   const [chosen, setChosen] = useState<string>();
@@ -38,13 +40,13 @@ export function useReleaseVersions(
             setVersions(orderVersions(listed, workflowId, submitted));
         },
         () => {
-          if (current) report("Unable to load submitted pricing reviews.");
+          if (current) report(unavailable);
         },
       );
     return () => {
       current = false;
     };
-  }, [api, enabled, workflowId, submitted, report]);
+  }, [api, enabled, workflowId, submitted, report, unavailable]);
   const onStatus = useCallback((id: string, status: unknown) => {
     setRead({ id, status });
     if (typeof status === "string")

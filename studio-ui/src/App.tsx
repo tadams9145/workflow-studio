@@ -20,7 +20,9 @@ import {
   type TypeCatalog,
 } from "./workflow-types";
 import { TypeBuilder } from "./TypeBuilder";
-import { TypeCases } from "./TypeCases";
+import { TypeCaseResults, TypeCases } from "./TypeCases";
+import { typeEvidencePath, type TypeCaseRun } from "./type-cases";
+import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -692,10 +694,20 @@ function StudioApp() {
     };
   }, [api, loading, canRead, reviewIdentity, inBuilder]);
   // The release panel's versions. The heading describes the one the panel shows.
-  const pricingVersions = useReleaseVersions(api, pricingWorkflowId,
-    isPricing && !loading && view === "build" &&
+  // A typed workflow's versions use the same panel, with its own evidence and results.
+  const pricingVersions = useReleaseVersions(api,
+    typedType && spec ? spec.id : pricingWorkflowId,
+    (isPricing || !!typedType) && !loading && view === "build" &&
       (canAuthor || canActivate || canManageReleases),
-    release, setError);
+    release, setError,
+    typedType ? "Unable to load submitted versions." : undefined);
+  const typedRelease: TypedRelease | undefined = typedType && {
+    evidencePath: typeEvidencePath,
+    results: (run) => (
+      <TypeCaseResults run={run as TypeCaseRun} observed={typedType.observed} />
+    ),
+    subject: identity.subject,
+  };
   const [pricingHistoryRelease, setPricingHistoryRelease] = useState<string>();
   useEffect(() => {
     let current = true;
@@ -2055,6 +2067,34 @@ function StudioApp() {
                   }}
                 />
               )}
+              {pricingVersions.panel && (
+                <PricingRelease
+                  api={api}
+                  {...pricingVersions.panel}
+                  canActivate={canActivate}
+                  canManage={canManageReleases}
+                  typed={typedRelease}
+                />
+              )}
+            </>
+          ) : view === "build" && typedType && (canSubmit || canActivate || canManageReleases) ? (
+            // Each part a person is permitted is shown; one does not take the place of another.
+            <>
+              {(canActivate || canManageReleases) &&
+                (pricingVersions.panel ? (
+                  <PricingRelease
+                    api={api}
+                    {...pricingVersions.panel}
+                    canActivate={canActivate}
+                    canManage={canManageReleases}
+                    typed={typedRelease}
+                  />
+                ) : (
+                  <p className="section-description">
+                    No {typedType.definition.noun} has been submitted for
+                    activation.
+                  </p>
+                ))}
             </>
           ) : view === "build" && isPricing && canAuthor ? (
             <>

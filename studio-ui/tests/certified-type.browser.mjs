@@ -260,6 +260,36 @@ try {
     await analyst.getByText("Version 1 submitted for activation.").waitFor({ timeout: 30000 });
   });
 
+  const release = (page) =>
+    page.locator("section", {
+      has: page.getByRole("heading", { name: "Release for activation", exact: true }),
+    });
+
+  await part("the analyst who submitted is told why they cannot activate", async () => {
+    const panel = release(analyst);
+    await panel.getByText("Submitted, waiting for activation").waitFor({ timeout: 30000 });
+    await panel
+      .getByText(
+        "Your role cannot activate versions. A release owner activates this version after reading its evidence.",
+      )
+      .waitFor();
+    assert.equal(await button(panel, "Activate").count(), 0);
+  });
+
+  const releaseOwner = await signIn("release-owner");
+  await part("a release owner reads the stored evidence and activates the version", async () => {
+    await releaseOwner.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = release(releaseOwner);
+    await panel.waitFor({ timeout: 30000 });
+    const evidence = panel.getByRole("region", { name: "Case results" });
+    await evidence.getByRole("row", { name: /aging-ticket/ }).getByText("Passed").waitFor({ timeout: 30000 });
+    await panel.getByText(/^Evidence recorded at .* for draft revision 2\. Summary confirmed by analyst at /).waitFor();
+    await panel.getByText(/reads severity, queue through the scripted-model connection/).first().waitFor();
+    await button(panel, "Activate").click();
+    await panel.getByText("Active", { exact: true }).first().waitFor({ timeout: 30000 });
+    assert.equal(await button(panel, "Activate").count(), 0);
+  });
+
   await part("a draft missing a required block shows the server's problems where they belong", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-broken`);

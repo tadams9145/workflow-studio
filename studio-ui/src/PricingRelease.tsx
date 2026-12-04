@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
   type PricingSummary,
 } from "./PricingCases";
 import {
+  activationNote,
   releaseStanding,
   suspensionControl,
   versionStatusWords,
@@ -28,14 +29,14 @@ export interface ReleaseGovernance {
   changed_by?: string | null;
   changed_at?: string | null;
 }
-export interface ReleaseEvidence {
+export interface ReleaseEvidence<Run = CaseRun, Case = PricingCase> {
   release_id: string;
   workflow_id: string;
   version: number;
   release_digest: string;
   revision: number;
-  cases: PricingCase[];
-  run: CaseRun;
+  cases: Case[];
+  run: Run;
   confirmation: Confirmation;
   summary: PricingSummary;
   access: string[];
@@ -46,7 +47,7 @@ export interface ReleaseEvidence {
 export function activateVisible(
   canActivate: boolean,
   governance: ReleaseGovernance | null,
-  evidence: ReleaseEvidence | null,
+  evidence: ReleaseEvidence<unknown, unknown> | null,
 ): boolean {
   return (
     canActivate &&
@@ -88,12 +89,26 @@ export function GovernanceView({
   );
 }
 
-export function ReleaseEvidenceView({
+/**
+ * What a certified type other than the pricing review changes on this panel: where its
+ * evidence is read, how its case results are shown, and who is on screen, so a person who
+ * cannot activate is told why. Without it the panel is the pricing review's.
+ */
+export interface TypedRelease {
+  evidencePath: (releaseId: string) => string;
+  results: (run: unknown) => ReactNode;
+  subject: string;
+}
+
+export function ReleaseEvidenceView<Run = CaseRun>({
   evidence,
   governance,
+  results,
 }: {
-  evidence: ReleaseEvidence;
+  evidence: ReleaseEvidence<Run, unknown>;
   governance: ReleaseGovernance;
+  /** How the case results are shown; by default, the pricing review's table. */
+  results?: (run: Run) => ReactNode;
 }) {
   const matches = evidence.release_digest === governance.release_digest;
   return (
@@ -121,7 +136,11 @@ export function ReleaseEvidenceView({
       </section>
       <section>
         <h4>Case results</h4>
-        <CaseResults run={evidence.run} />
+        {results ? (
+          results(evidence.run)
+        ) : (
+          <CaseResults run={evidence.run as CaseRun} />
+        )}
       </section>
       <SummaryView summary={evidence.summary} />
     </div>
@@ -158,10 +177,12 @@ function ReleaseVersion({
   onStatus,
   onChanging,
   onChanged,
+  typed,
 }: {
   api: Api;
   releaseId: string;
   version: number;
+  typed?: TypedRelease;
   canActivate: boolean;
   canManage: boolean;
   onActivated?: (governance: ReleaseGovernance) => void;
@@ -171,7 +192,7 @@ function ReleaseVersion({
   onChanged?: () => void;
 }) {
   const [governance, setGovernance] = useState<ReleaseGovernance | null>(null);
-  const [evidence, setEvidence] = useState<ReleaseEvidence | null>(null);
+  const [evidence, setEvidence] = useState<ReleaseEvidence<unknown, unknown> | null>(null);
   const [evidenceFailed, setEvidenceFailed] = useState(false);
   const [error, setError] = useState("");
   // True when the status could not be read after a change, so no further change is offered.
@@ -202,7 +223,9 @@ function ReleaseVersion({
         if (shown.current) setError(failure.message);
       },
     );
-    api<ReleaseEvidence>(`${base}/pricing-cases`).then(
+    api<ReleaseEvidence<unknown, unknown>>(
+      typed ? typed.evidencePath(releaseId) : `${base}/pricing-cases`,
+    ).then(
       (read) => {
         if (shown.current) setEvidence(read);
       },
@@ -290,7 +313,11 @@ function ReleaseVersion({
       {governance && (
         <>
           {evidence ? (
-            <ReleaseEvidenceView evidence={evidence} governance={governance} />
+            <ReleaseEvidenceView
+              evidence={evidence}
+              governance={governance}
+              results={typed?.results}
+            />
           ) : (
             <div className="pricing-release-evidence">
               <GovernanceView governance={governance} version={version} />
@@ -319,6 +346,11 @@ function ReleaseVersion({
           {note && (
             <p className="pricing-notice" role="status">
               {note}
+            </p>
+          )}
+          {typed && activationNote(canActivate, typed.subject, governance) && (
+            <p className="pricing-notice" role="note">
+              {activationNote(canActivate, typed.subject, governance)}
             </p>
           )}
           {activateVisible(canActivate, governance, evidence) && (
@@ -413,8 +445,10 @@ export function PricingRelease({
   onActivated,
   onStatus,
   onChanged,
+  typed,
 }: {
   api: Api;
+  typed?: TypedRelease;
   /** Every version of the workflow, newest first. */
   versions: readonly ListedVersion[];
   /** The version shown. */
@@ -487,6 +521,7 @@ export function PricingRelease({
         onStatus={onStatus}
         onChanging={setChanging}
         onChanged={onChanged}
+        typed={typed}
       />
     </section>
   );

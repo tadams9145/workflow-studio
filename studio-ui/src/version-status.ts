@@ -196,3 +196,20 @@ export function panelHeading<T extends ListedVersion>(
   const readNow = read?.id === selected.id && read.status !== undefined;
   return { release: selected, status: readNow ? read.status : selected.status };
 }
+
+/**
+ * Why the person on screen cannot activate a version that is waiting for activation, or null
+ * when they may, or when it is not waiting. The server refuses activation all the same.
+ */
+export function activationNote(
+  canActivate: boolean,
+  subject: string,
+  governance: { status: string; authors: readonly string[] } | null,
+): string | null {
+  if (governance?.status !== "published") return null;
+  if (!canActivate)
+    return "Your role cannot activate versions. A release owner activates this version after reading its evidence.";
+  if (governance.authors.includes(subject))
+    return "You wrote or submitted this version, so another person must activate it.";
+  return null;
+}

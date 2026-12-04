@@ -242,3 +242,8 @@ export function confirmCases(api: TypesApi, workflowId: string, state: TypeCaseS
     summary_digest: state.summary.digest,
   });
 }
+
+/** Where the evidence stored for a submitted version of a typed workflow is read. */
+export function typeEvidencePath(releaseId: string): string {
+  return `/releases/${encodeURIComponent(releaseId)}/evidence`;
+}
