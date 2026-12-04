@@ -1682,6 +1682,11 @@ def _supplier_rows(table: _Table, catalog: dict[str, Document]) -> None:
             False,
             "Nor a fraction outside it, which two clients would write differently.",
         ),
+        "expecting-a-number-of-310-digits": (
+            10**309,
+            False,
+            "Nor a whole number too long for any fraction to hold, refused in the ordinary way.",
+        ),
     }
     for name, (value, accepted, about) in scenarios.items():
         folder = "bundle" if accepted else "refused"
@@ -2205,6 +2210,12 @@ def _number_rows(table: _Table) -> None:
             False,
             "Nor a fraction outside that range, which two clients would write differently.",
         ),
+        (
+            "number-of-310-digits-in-another-graph",
+            10**309,
+            False,
+            "Nor a whole number too long for any fraction to hold, refused in the ordinary way.",
+        ),
     ):
         definition = kind.document()
         _node(definition["variants"][0], id="gate")["equals"] = equals
@@ -2418,6 +2429,13 @@ def _difference_rows(table: _Table, catalog: dict[str, Document]) -> None:
         "unpinned/supplier/bundle/expecting-a-number-no-client-reads-exactly",
         "A version-1 bundle with no type whose expected result is 2 to the power 53.",
         _bundle(expecting(supplier, 2**53)),
+        range_of_numbers,
+    )
+    table.difference(
+        "bundle",
+        "unpinned/supplier/bundle/expecting-a-number-of-310-digits",
+        "A version-1 bundle with no type whose expected result is a whole number of 310 digits.",
+        _bundle(expecting(supplier, 10**309)),
         range_of_numbers,
     )
     tickets = _content(_material(_stored(sample_type.workflow()), catalog))

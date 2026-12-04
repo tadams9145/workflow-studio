@@ -22,7 +22,9 @@ from scripts import build_type_parity as table
 from studio_tests import test_certified_types as type_tests
 
 LARGEST = 2**53 - 1
-OUT_OF_RANGE = [2**53, -(2**53), 2**53 + 1, 2**63, 1e16, -1e16, 1.5e300]
+# The last two are whole numbers too long for any fraction to hold.
+OUT_OF_RANGE = [2**53, -(2**53), 2**53 + 1, 2**63, 1e16, -1e16, 1.5e300, 10**309, -(10**309)]
+NAMED = ["2^53", "-2^53", "2^53+1", "2^63", "1e16", "-1e16", "1.5e300", "10^309", "-10^309"]
 GATE = table._gate_type()
 LOOKUP = {"score.lookup.v1": table._score_lookup("integer", 1)}
 
@@ -44,7 +46,7 @@ def _definition(equals: Any) -> dict[str, Any]:
     return definition
 
 
-@pytest.mark.parametrize("value", OUT_OF_RANGE)
+@pytest.mark.parametrize("value", OUT_OF_RANGE, ids=NAMED)
 def test_a_definition_holds_no_number_outside_that_range(value):
     # The condition reads an operation the definition cannot see, so nothing else has
     # held the value it compares with to the range.
@@ -76,7 +78,7 @@ def _supplier(pinned: bool, amount: Any) -> dict[str, Any]:
     return content
 
 
-@pytest.mark.parametrize("value", OUT_OF_RANGE)
+@pytest.mark.parametrize("value", OUT_OF_RANGE, ids=NAMED)
 def test_a_bundle_that_carries_a_type_expects_no_number_outside_that_range(value):
     with pytest.raises(ValueError, match="outside the portable JSON range"):
         BundleContent.model_validate(_supplier(True, value))

@@ -67,7 +67,9 @@ def portable(value: Any) -> None:
     A definition and the document that carries it are read by every client.
     """
     if type(value) in (int, float):
-        if not math.isfinite(value) or abs(value) > 2**53 - 1:
+        # The size is tested first: a whole number too long for any fraction to hold
+        # cannot be asked whether it is finite.
+        if abs(value) > 2**53 - 1 or not math.isfinite(value):
             raise ValueError("Number is outside the portable JSON range.")
     elif type(value) is dict:
         for item in value.values():
