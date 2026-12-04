@@ -16,6 +16,7 @@ import {
 import {
   createTypedDraft,
   draftType,
+  hasPin,
   readTypeCatalog,
   type TypeCatalog,
 } from "./workflow-types";
@@ -494,6 +495,8 @@ function StudioApp() {
   // The offered certified types, read once per session and again each time Builder opens.
   // Null until they have been read, or when they cannot be.
   const [typeCatalog, setTypeCatalog] = useState<TypeCatalog | null>(null);
+  // True once the first read of the offered types has been answered or has failed.
+  const [typesSettled, setTypesSettled] = useState(false);
   // A draft of a certified type carries its pin, or has an ID an offered type reserves. Any
   // other workflow is read-only for a person who may build certified types only.
   const rights = authoringRights(
@@ -504,6 +507,8 @@ function StudioApp() {
   // The offered type of the open draft, other than the pricing review, which keeps its own
   // screens. A draft pinned to a type this Studio does not offer opens in the general builder.
   const typedType = isPricing ? undefined : draftType(typeCatalog, spec);
+  // A pinned draft waits for the offered types rather than opening in the general builder.
+  const typeUnread = !isPricing && !typesSettled && hasPin(spec ?? {});
   // An import is judged by the workflow being imported, whatever workflow is open.
   const importRefused = importPreview &&
     importRefusal(
@@ -681,18 +686,20 @@ function StudioApp() {
     // Read once for each identity, and again whenever Builder is opened.
     if (!inBuilder && typesReadFor.current === reviewIdentity) return;
     typesReadFor.current = reviewIdentity;
-    let current = true;
+    const readFor = reviewIdentity;
     readTypeCatalog(api).then(
       (read) => {
-        if (current) setTypeCatalog(read);
+        // An answer read for an identity that has since changed is dropped.
+        if (typesReadFor.current === readFor) {
+          setTypeCatalog(read);
+          setTypesSettled(true);
+        }
       },
       () => {
         // What was read before stays; without it, only pins and the built-in reservation count.
+        if (typesReadFor.current === readFor) setTypesSettled(true);
       },
     );
-    return () => {
-      current = false;
-    };
   }, [api, loading, canRead, reviewIdentity, inBuilder]);
   // The release panel's versions. The heading describes the one the panel shows.
   // A typed workflow's versions use the same panel, with its own evidence and results.
@@ -2032,6 +2039,10 @@ function StudioApp() {
                 )}
               </div>
             </section>
+          ) : view === "build" && typeUnread ? (
+            <p role="status" className="run-empty">
+              Opening the workflow type…
+            </p>
           ) : view === "build" && typedType && canAuthor ? (
             <>
               <TypeBuilder
