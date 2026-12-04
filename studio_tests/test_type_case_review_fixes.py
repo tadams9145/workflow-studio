@@ -68,3 +68,17 @@ def test_suspended_release_still_replays_accepted_request_and_keeps_conflicts_re
     assert lab.studio.items("type_request", TEAM) == rows
     assert len(lab.studio.items("finance_case", TEAM)) == 1
     assert len(lab.studio.items("run", TEAM)) == 1
+
+
+def test_every_case_must_set_every_observed_expectation(lab):
+    from studio_tests.test_type_cases_api import CASES, create, panel
+
+    create(lab)
+    cases = panel(lab)["cases"]
+    cases[0]["form"] = {"age_minutes": "90"}
+    cases[0]["expected"] = {}
+    response = lab["analyst"].post(f"{CASES}/test", json={"revision": 1, "cases": cases})
+    assert response.status_code == 422, response.text
+    refused = _refused(response, 422, "type_invalid_cases")
+    assert "queue" in refused["message"] and cases[0]["name"] in refused["message"]
+    assert panel(lab)["run"] is None

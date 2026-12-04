@@ -155,6 +155,12 @@ def run_cases(
 ) -> list[TypeCaseResult]:
     known = {field.name for field in pack.observed}
     for case in cases:
+        missing = known - case.expected.keys()
+        if missing:
+            fields = ", ".join(sorted(missing))
+            raise Denied(
+                "type_invalid_cases", f"Case “{case.name}” needs expected values for {fields}."
+            )
         if not case.expected.keys() <= known:
             raise Denied(
                 "type_invalid_cases", f"Case “{case.name}” names an unknown observed field."
