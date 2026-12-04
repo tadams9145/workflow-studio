@@ -211,3 +211,26 @@ test("the builder is read-only while an action such as a save is in flight", () 
   assert.equal(ui.builderEditable(true, true), false);
   assert.equal(ui.builderEditable(false, false), false);
 });
+
+test("each typed panel is shown by the right it needs, independently of the others", () => {
+  assert.deepEqual(ui.typedPanels({ canAuthor: true, canSubmit: true, canActivate: false, canManage: false }), {
+    builder: true,
+    request: true,
+    release: true,
+  });
+  assert.deepEqual(ui.typedPanels({ canAuthor: false, canSubmit: true, canActivate: false, canManage: false }), {
+    builder: false,
+    request: true,
+    release: false,
+  });
+  assert.deepEqual(ui.typedPanels({ canAuthor: false, canSubmit: false, canActivate: true, canManage: false }), {
+    builder: false,
+    request: false,
+    release: true,
+  });
+  assert.deepEqual(ui.typedPanels({ canAuthor: false, canSubmit: false, canActivate: false, canManage: false }), {
+    builder: false,
+    request: false,
+    release: false,
+  });
+});

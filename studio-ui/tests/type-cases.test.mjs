@@ -211,8 +211,11 @@ test("the screen follows the server's state and never runs ahead of unsaved case
   assert.deepEqual(ui.caseStateView(state(), false), {
     blockers: ["Read and confirm the summary for these results."],
     canConfirm: true,
-    canSubmit: true,
+    canSubmit: false,
   });
+  // Submit is offered only when the server says the draft is ready, as on the pricing review.
+  assert.equal(ui.caseStateView(state({ ready: true, blockers: [] }), false).canSubmit, true);
+  assert.equal(ui.caseStateView(state({ ready: true, blockers: [] }), true).canSubmit, false);
   // Edited cases must be run again before anything else.
   assert.deepEqual(ui.caseStateView(state(), true), {
     blockers: ["Run the changed cases."],

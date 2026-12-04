@@ -12,6 +12,7 @@ import {
 } from "./PricingCases";
 import {
   activationNote,
+  activationOffered,
   releaseStanding,
   suspensionControl,
   versionStatusWords,
@@ -353,7 +354,11 @@ function ReleaseVersion({
               {activationNote(canActivate, typed.subject, governance)}
             </p>
           )}
-          {activateVisible(canActivate, governance, evidence) && (
+          {activationOffered(
+            activateVisible(canActivate, governance, evidence),
+            typed,
+            governance,
+          ) && (
             <Button
               type="button"
               disabled={stopped}

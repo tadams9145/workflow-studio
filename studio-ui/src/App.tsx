@@ -28,6 +28,7 @@ import { TypeBuilder } from "./TypeBuilder";
 import { TypeCaseResults, TypeCases } from "./TypeCases";
 import { TypeRequester } from "./TypeRequester";
 import { historyKind } from "./type-run";
+import { typedPanels } from "./type-builder";
 import {
   submissionBelongs,
   submissionContext,
@@ -735,6 +736,12 @@ function StudioApp() {
     release, setError,
     typedType ? "Unable to load submitted versions." : undefined,
     typedType ? reviewIdentity : undefined);
+  const typedShown = typedPanels({
+    canAuthor,
+    canSubmit,
+    canActivate,
+    canManage: canManageReleases,
+  });
   const typedRelease: TypedRelease | undefined = typedType && {
     evidencePath: typeEvidencePath,
     results: (run) => (
@@ -2125,29 +2132,32 @@ function StudioApp() {
             <p role="status" className="run-empty">
               Opening the workflow type…
             </p>
-          ) : view === "build" && typedType && canAuthor ? (
+          ) : view === "build" && typedType && (typedShown.builder || typedShown.request || typedShown.release) ? (
+            // Each panel is shown by the right it needs; one does not take the place of another.
             <>
-              <TypeBuilder
-                key={identity.subject + spec.id}
-                api={api}
-                type={typedType}
-                spec={spec}
-                editable
-                dirty={dirty}
-                busy={!!busy}
-                onChange={(next) => {
-                  setDraft((previous) => previous && { ...previous, spec: next });
-                  setDirty(true);
-                  setRelease(null);
-                }}
-                onSave={() =>
-                  void work("Saving", async () => {
-                    await save();
-                    setNotice("Draft saved in Studio.");
-                  })
-                }
-              />
-              {draft && draft.revision > 0 && !dirty && (
+              {typedShown.builder && (
+                <TypeBuilder
+                  key={identity.subject + spec.id}
+                  api={api}
+                  type={typedType}
+                  spec={spec}
+                  editable
+                  dirty={dirty}
+                  busy={!!busy}
+                  onChange={(next) => {
+                    setDraft((previous) => previous && { ...previous, spec: next });
+                    setDirty(true);
+                    setRelease(null);
+                  }}
+                  onSave={() =>
+                    void work("Saving", async () => {
+                      await save();
+                      setNotice("Draft saved in Studio.");
+                    })
+                  }
+                />
+              )}
+              {typedShown.builder && draft && draft.revision > 0 && !dirty && (
                 <TypeCases
                   key={spec.id + draft.revision}
                   api={api}
@@ -2160,20 +2170,7 @@ function StudioApp() {
                   held={heldWork.slot(reviewIdentity, `cases:${spec.id}`)}
                 />
               )}
-              {pricingVersions.panel && (
-                <PricingRelease
-                  api={api}
-                  {...pricingVersions.panel}
-                  canActivate={canActivate}
-                  canManage={canManageReleases}
-                  typed={typedRelease}
-                />
-              )}
-            </>
-          ) : view === "build" && typedType && (canSubmit || canActivate || canManageReleases) ? (
-            // Each part a person is permitted is shown; one does not take the place of another.
-            <>
-              {canSubmit && (
+              {typedShown.request && (
                 <TypeRequester
                   key={identity.subject + spec.id}
                   api={api}
@@ -2185,7 +2182,7 @@ function StudioApp() {
                   held={heldWork.slot(reviewIdentity, `request:${spec.id}`)}
                 />
               )}
-              {(canActivate || canManageReleases) &&
+              {typedShown.release &&
                 (pricingVersions.panel ? (
                   <PricingRelease
                     api={api}
@@ -2195,10 +2192,12 @@ function StudioApp() {
                     typed={typedRelease}
                   />
                 ) : (
-                  <p className="section-description">
-                    No {typedType.definition.noun} has been submitted for
-                    activation.
-                  </p>
+                  !typedShown.builder && (
+                    <p className="section-description">
+                      No {typedType.definition.noun} has been submitted for
+                      activation.
+                    </p>
+                  )
                 ))}
             </>
           ) : view === "build" && isPricing && canAuthor ? (

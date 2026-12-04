@@ -233,3 +233,15 @@ export function holdVersions<T>(key: string, list: T[]): HeldVersions<T> {
 export function heldVersions<T>(held: HeldVersions<T>, key: string): T[] {
   return held.key === key ? held.list : [];
 }
+
+/**
+ * Whether Activate is offered. On a typed version it is not offered to a person who wrote or
+ * submitted it, whom the server refuses. Without a type, what is visible stays offered.
+ */
+export function activationOffered(
+  visible: boolean,
+  typed: { subject: string } | undefined,
+  governance: { authors: readonly string[] } | null,
+): boolean {
+  return visible && !(typed && governance?.authors.includes(typed.subject));
+}

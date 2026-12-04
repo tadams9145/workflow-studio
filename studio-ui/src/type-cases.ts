@@ -186,10 +186,7 @@ export interface CaseStateView {
   blockers: string[];
   /** The server's threshold is met and these results have no confirmed summary yet. */
   canConfirm: boolean;
-  /**
-   * Submit is offered once the shown cases are the ones the server holds. Whether the draft
-   * may be submitted is the server's to say; its blockers are shown beside the button.
-   */
+  /** Submit is offered when the server says the draft is ready and no case edit is unrun. */
   canSubmit: boolean;
 }
 
@@ -211,7 +208,8 @@ export function caseStateView(
       !!run &&
       state.can_confirm &&
       state.confirmation?.results_digest !== run.results_digest,
-    canSubmit: true,
+    // As on the pricing review, only when the server says the draft is ready.
+    canSubmit: state.ready,
   };
 }
 

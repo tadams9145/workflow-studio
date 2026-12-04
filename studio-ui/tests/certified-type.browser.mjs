@@ -334,8 +334,30 @@ try {
     await summary.getByText("Written by code from the workflow definition. No model wrote it.").waitFor();
   });
 
-  await part("submitting before the summary is confirmed is refused by the gate in plain words", async () => {
+  await part("submitting is offered only once the server says the draft is ready", async () => {
     await cases.getByText("Read and confirm the summary for these results.").waitFor();
+    assert.equal(await button(cases, "Submit for activation").isDisabled(), true);
+  });
+
+  await part("an analyst confirms the summary and submits the draft", async () => {
+    await button(cases, "I have read the summary and it does what I meant").click();
+    await cases.getByText(/^Summary confirmed by analyst at /).waitFor({ timeout: 30000 });
+    await cases.getByText("Ready to submit for activation.").waitFor();
+    // Elsewhere, the cases are run again with one renamed, so the confirmed summary no longer
+    // matches the results. The screen still shows the draft as ready; the gate refuses it.
+    const held = await studio("analyst", "GET", "/api/workflows/ticket-desk/cases?revision=2");
+    const renamed = held.body.cases.map((item) =>
+      item.name === "new-ticket" ? { ...item, name: "fresh-ticket" } : item,
+    );
+    const rerun = await studio(
+      "analyst",
+      "POST",
+      "/api/workflows/ticket-desk/cases/test",
+      JSON.stringify({ revision: 2, cases: renamed }),
+    );
+    assert.equal(rerun.status, 200, JSON.stringify(rerun.body));
+    assert.equal(rerun.body.ready, false);
+    assert.equal(await button(cases, "Submit for activation").isDisabled(), false);
     await button(cases, "Submit for activation").click();
     await cases
       .getByRole("alert")
@@ -343,12 +365,11 @@ try {
         "This workflow cannot be submitted yet. Read and confirm the summary for these results.",
       )
       .waitFor({ timeout: 30000 });
-  });
-
-  await part("an analyst confirms the summary and submits the draft", async () => {
+    // The panel reads the server's state again, so the new results can be confirmed.
+    await results().getByRole("row", { name: /fresh-ticket/ }).waitFor({ timeout: 30000 });
+    assert.equal(await button(cases, "Submit for activation").isDisabled(), true);
     await button(cases, "I have read the summary and it does what I meant").click();
-    await cases.getByText(/^Summary confirmed by analyst at /).waitFor({ timeout: 30000 });
-    await cases.getByText("Ready to submit for activation.").waitFor();
+    await cases.getByText("Ready to submit for activation.").waitFor({ timeout: 30000 });
     // The submission's answer is held while the analyst asks for another draft.
     const submitting = holdNext((item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/publish");
     await button(cases, "Submit for activation").click();
@@ -591,6 +612,14 @@ try {
     // The reviewer may not build or request it: the analyst's builder is not shown.
     assert.equal(await typeHeading(page).count(), 0);
     assert.equal(await page.getByRole("region", { name: "Example cases" }).count(), 0);
+    await page.context().close();
+  });
+
+  await part("a person with the rights to build and to request sees both panels", async () => {
+    const page = await signIn("developer");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await typeHeading(page).waitFor({ timeout: 30000 });
+    await page.getByRole("heading", { name: "Ticket review request", exact: true }).waitFor({ timeout: 30000 });
     await page.context().close();
   });
 

@@ -197,3 +197,17 @@ export function shownCheck(check: DraftCheck | null, spec: Workflow): ShownCheck
 export function builderEditable(canEdit: boolean, busy: boolean): boolean {
   return canEdit && !busy;
 }
+
+/** Which typed panels a person sees: each by the right it needs, independently of the others. */
+export function typedPanels(rights: {
+  canAuthor: boolean;
+  canSubmit: boolean;
+  canActivate: boolean;
+  canManage: boolean;
+}): { builder: boolean; request: boolean; release: boolean } {
+  return {
+    builder: rights.canAuthor,
+    request: rights.canSubmit,
+    release: rights.canAuthor || rights.canActivate || rights.canManage,
+  };
+}

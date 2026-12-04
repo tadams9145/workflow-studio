@@ -356,8 +356,15 @@ export function TypeCases({
     });
   const submit = () =>
     act("submit", async () => {
-      const release = await onSubmit();
-      setSubmitted(`Version ${release.version} submitted for activation.`);
+      try {
+        const release = await onSubmit();
+        setSubmitted(`Version ${release.version} submitted for activation.`);
+      } catch (failure) {
+        // Something changed elsewhere: read the server's state again, then say why.
+        if (refusal(failure).code === "type_cases_required")
+          accept(await readCases(api, workflowId, revision));
+        throw failure;
+      }
       accept(await readCases(api, workflowId, revision));
     });
 

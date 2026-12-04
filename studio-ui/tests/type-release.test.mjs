@@ -129,3 +129,12 @@ test("the evidence of a typed version shows the type's results, summary and acce
   // The pricing review's own columns are not shown for another type.
   assert.doesNotMatch(shown, /Rules chose/);
 });
+
+test("Activate is not offered on a typed version to a person who wrote or submitted it", () => {
+  const published = governance("published", ["analyst"]);
+  assert.equal(ui.activationOffered(true, { subject: "release-owner" }, published), true);
+  assert.equal(ui.activationOffered(true, { subject: "analyst" }, published), false);
+  assert.equal(ui.activationOffered(false, { subject: "release-owner" }, published), false);
+  // The pricing review's panel is unchanged: without a type, what was visible stays visible.
+  assert.equal(ui.activationOffered(true, undefined, published), true);
+});
