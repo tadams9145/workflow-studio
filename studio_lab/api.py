@@ -1106,7 +1106,7 @@ def create_app(
                 raise Denied(
                     "certified_type_unavailable",
                     "This release's certified type is unavailable.",
-                    409,
+                    422,
                 )
             try:
                 form = type_packs.form_values(pack, body.form)

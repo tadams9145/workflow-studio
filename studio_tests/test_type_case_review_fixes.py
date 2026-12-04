@@ -156,3 +156,25 @@ def test_summary_identifies_the_exact_pinned_rule_digest(lab):
     summary = panel(lab)["summary"]
     rule = next(block for block in summary["blocks"] if block["kind"] == "logic")
     assert f"Pinned dependency {sample_type.rule().digest}" in rule["settings"]
+
+
+def test_request_to_a_withdrawn_type_uses_the_engine_refusal(lab, monkeypatch):
+    from studio_tests.certified_support import offer
+    from studio_tests.test_type_cases_api import release
+
+    published = release(lab)
+    release_id = published["id"]
+    assert lab.activate(release_id).status_code == 200
+    offer(monkeypatch)
+    response = lab["requester"].post(
+        f"/api/releases/{release_id}/requests",
+        json={"form": {}, "idempotency_key": "withdrawn-type-request"},
+    )
+    _refused(response, 422, "certified_type_unavailable")
+    assert lab.studio.items("type_request", TEAM) == []
+    _refused(
+        lab["requester"].get("/api/workflow-types/ticket-review"),
+        404,
+        "certified_type_unavailable",
+    )
+    assert lab["requester"].get(f"/api/releases/{release_id}/contract").status_code == 200
