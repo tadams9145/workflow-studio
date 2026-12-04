@@ -40,3 +40,48 @@ def test_unknown_adapter_is_refused_before_the_listener_starts(tmp_path, monkeyp
     monkeypatch.setattr(server, "ThreadingHTTPServer", lambda *a, **kw: pytest.fail("listener"))
     with pytest.raises(server.DevServerError, match="Unknown model adapter"):
         server.run_server(8787, tmp_path, None)
+
+
+def test_the_local_server_accepts_a_burst_of_page_requests(tmp_path, monkeypatch):
+    """A page reads several records at once; the default backlog of five refused some."""
+    import pytest
+
+    (tmp_path / "index.html").write_text("Workflow Studio")
+    seen = {}
+
+    class Listener:
+        """Stands in for the listener, so the test opens no socket."""
+
+        request_queue_size = 5
+
+        def __init__(self, address, _handler, bind_and_activate=True):
+            seen["address"], seen["activated_at_once"] = address, bind_and_activate
+
+        def server_bind(self):
+            seen["backlog"] = self.request_queue_size
+            raise OSError("stop before binding")
+
+        def server_close(self):
+            pass
+
+    monkeypatch.setattr(server, "ThreadingHTTPServer", Listener)
+    with pytest.raises(server.DevServerError):
+        server.run_server(8799, tmp_path, None, new_database=True)
+    assert seen == {"backlog": 128, "address": ("127.0.0.1", 8799), "activated_at_once": False}
+
+
+def test_a_seed_that_fails_part_way_leaves_no_workspace_behind(tmp_path, monkeypatch):
+    import pytest
+
+    from scripts import seed_demo_workspace as seed
+
+    database = tmp_path / "demo.sqlite"
+    monkeypatch.setattr(sys, "argv", ["seed", "--database", str(database)])
+
+    def refuse(*_args, **_kwargs):
+        raise SystemExit("A route refused the seed.")
+
+    monkeypatch.setattr(seed, "create_app", refuse)
+    with pytest.raises(SystemExit, match="refused the seed"):
+        seed.main()
+    assert list(tmp_path.iterdir()) == []
