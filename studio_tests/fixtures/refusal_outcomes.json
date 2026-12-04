@@ -662,7 +662,7 @@
   "rule_unapproved": {
     "statuses": [409],
     "outcome": "rejected",
-    "reason": "Publication, admission and activation check rule approvals before their writes, and a worker records it as the run's reason.",
+    "reason": "A type request may already have retained its key and inputs when admission refuses to create a run. Publication and activation check rule approvals before writing their records. A worker can record this as the reason a run was blocked.",
     "sources": ["studio_lab/runtime.py:104", "studio_lab/runtime.py:736", "studio_lab/runtime.py:935", "studio_lab/runtime.py:1144", "studio_lab/type_cases.py:139"]
   },
   "service_unavailable": {

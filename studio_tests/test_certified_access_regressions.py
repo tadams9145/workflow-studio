@@ -324,3 +324,48 @@ def test_rule_scope_is_checked_before_a_case_route_discloses_the_revision(lab):
         for response in (panel, tested, confirmed):
             _refused(response, 403, "logic_scope")
     assert documents(lab.studio) == before
+
+
+def _withdraw_approval(lab):
+    from studio_lab import custom_logic
+
+    rule = sample_type.rule()
+    with lab.studio.lock, lab.studio.db:
+        lab.studio.db.execute(
+            "DELETE FROM documents WHERE team = ? AND kind = 'logic_approval' AND id = ?",
+            (TEAM, custom_logic._key(rule.id, rule.version)),
+        )
+
+
+def test_request_api_describes_how_to_resume_or_replace_a_retained_key(lab):
+    response = lab["analyst"].get("/api/openapi.json")
+    assert response.status_code == 200, response.text
+    route = next(
+        row
+        for row in response.json()["x-eva-schema-audit"]["operations"]
+        if row["path"] == "/api/releases/{release_id}/requests" and row["method"] == "POST"
+    )
+    notes = " ".join(route["notes"])
+    assert "Resend the identical form to the same release with the same key" in notes
+    assert "Use a new key for a changed form or another release" in notes
+    assert "abandon the key after the 30-minute source window" in notes
+
+
+def test_admission_can_reject_a_rule_after_retaining_the_intent(lab):
+    import json
+    from pathlib import Path
+
+    release = lab.active(sample_type.pinned_document(workflow_id="approval-intent-ticket"))
+    _withdraw_approval(lab)
+    response = lab["requester"].post(
+        f"/api/releases/{release['id']}/requests",
+        json={"form": {}, "idempotency_key": "refused-approved-rule"},
+    )
+    _refused(response, 409, "rule_unapproved")
+    assert len(lab.studio.items("type_request", TEAM)) == 1
+    assert not lab.studio.items("run", TEAM)
+    row = json.loads((Path(__file__).parent / "fixtures" / "refusal_outcomes.json").read_text())[
+        "rule_unapproved"
+    ]
+    assert row["outcome"] == "rejected"
+    assert "type request may already have retained" in row["reason"]
