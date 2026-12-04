@@ -77,6 +77,32 @@ contract, or `parseReleaseContract(rawJson)` to load one from disk. An injected
 transport should expose the original response via `text()` so the client can
 verify the digest of Python-compatible number tokens.
 
+## Certified workflow types
+
+A workflow can name the certified type it was built as with `certified_type`, a
+pin of the type's ID, version and digest. A release or a bundle whose workflow is
+pinned carries that exact definition in its own `certified_type` entry, and one
+whose workflow has no pin carries none. The client reads, verifies and writes
+back both entries, and refuses a release or a bundle that departs from the type
+that governs it: the definition it carries, or a built-in type that reserves its
+workflow ID, such as the pricing review. The rules are those of the Python SDK,
+so the same bytes are accepted or refused in both, with the same digest.
+
+- A workflow with no type leaves the entry out. An empty entry is refused.
+- A carried definition is written exactly as it is stored, with every entry
+  present and each number in its stored form. Its digest is the pin's digest.
+- An unknown pin, a pin for another definition, and a definition beside a
+  workflow that has no pin are refused. An unknown type is never treated as no type.
+- An approval of a certified workflow saves what the reviewer saw less its one
+  labelled AI draft, and every saved field must come from the caller, a
+  synthetic source, a derived value or a human decision. A workflow that no type
+  governs saves the exact packet.
+- Any operation ID may use the `scripted-model` connection if it returns exactly
+  one required, non-null text field. `model.summary.v1` keeps its earlier rule.
+
+The built-in definitions are generated into the package from the same source as
+the Python SDK's and cannot be changed by a caller.
+
 ## Check a release candidate offline
 
 `compareReleases(pinnedContract, candidateContract)` returns a versioned
@@ -87,6 +113,8 @@ contract JSON or contracts previously loaded with `parseReleaseContract` or
 candidate and whether candidate branch outputs still fit the existing
 consumer. A route, binding, review policy, or pinned operation, logic definition,
 child release, or extension change can require behavioral review with compatible IO.
+A certified type that is added, removed or replaced is reported as
+`certified_type_changed` at `/workflow/certified_type` and requires review.
 
 `validateReleaseLock(rawLock, pinnedContract)` checks the exact manifest,
 including operation digests. Pass `{ generatorVersion }` as the third argument

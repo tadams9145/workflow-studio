@@ -1,0 +1,601 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { canonicalJson, parseWireJson, sha256 } from "./dist/canonical.js";
+import {
+  applicable,
+  builtinTypes,
+  carriedTypes,
+  certifiedIssues,
+  TypeUnavailable,
+} from "./dist/certified-types.js";
+import { approvedResult } from "./dist/dependency-contract.js";
+import {
+  bindWorkflow,
+  Client,
+  compareReleases,
+  parseReleaseContract,
+  parseWorkflowBundle,
+  StudioRequestError,
+} from "./dist/index.js";
+import { certifiedType, getVerifiedShape } from "./dist/release-contract.js";
+
+// The table of documents that the Python SDK answered, written by
+// scripts/build_type_parity.py. It sits beside this file when the tests run from a
+// staged copy, and in the Python tests' fixtures when they run in the repository.
+const here = dirname(fileURLToPath(import.meta.url));
+const tablePath = [
+  join(here, "certified_types_parity.json"),
+  join(here, "../../studio_tests/fixtures/certified_types_parity.json"),
+].find(existsSync);
+assert.ok(tablePath, "Copy certified_types_parity.json beside this test.");
+// Numbers keep their written form, so 50.0 and 50 stay different in a digest.
+const table = parseWireJson(readFileSync(tablePath, "utf8"));
+const rows = new Map(table.rows.map((row) => [row.name, row]));
+const textOf = (row) =>
+  row.text
+    .map((piece) =>
+      typeof piece === "string" ? piece : table.parts[piece.part],
+    )
+    .join("");
+const documents = table.rows.filter(
+  (row) => row.kind === "release" || row.kind === "bundle",
+);
+const ofKind = (kind) => table.rows.filter((row) => row.kind === kind);
+
+async function read(row) {
+  const parse =
+    row.kind === "release" ? parseReleaseContract : parseWorkflowBundle;
+  return parse(textOf(row));
+}
+
+function partsOf(row) {
+  const wire = parseWireJson(textOf(row));
+  if (row.kind === "release") {
+    const material = wire.release.material;
+    return [material.spec, Object.values(material.operations), material];
+  }
+  return [wire.content.workflow, wire.content.operations, wire.content];
+}
+
+test("the table holds every row the Python SDK answered", () => {
+  assert.equal(table.schema_version, 1);
+  assert.ok(table.rows.length >= 60);
+  assert.equal(rows.size, table.rows.length);
+  for (const kind of ["release", "bundle", "saved_result", "comparison"])
+    assert.ok(ofKind(kind).length > 0, kind);
+});
+
+test("the client ships the built-in types the SDK ships, and no caller can change them", async () => {
+  const shipped = builtinTypes();
+  assert.deepEqual(
+    shipped.map((kind) => [kind.pin.id, kind.definition.workflow_id]),
+    [["pricing-review", "finance-acr-demo-v1"]],
+  );
+  for (const kind of shipped) {
+    // The pin is the digest of the definition, computed here as Python computes it.
+    assert.equal(await sha256(kind.definition), kind.pin.digest);
+    assert.equal(kind.definition.id, kind.pin.id);
+    assert.equal(kind.definition.version, kind.pin.version);
+    const again = await certifiedType(
+      parseWireJson(canonicalJson(kind.definition)),
+    );
+    assert.deepEqual(again.pin, kind.pin);
+  }
+  // The same pin and the same definition as the SDK recorded for the pricing review.
+  const carried = rows.get("pricing/pinned-and-carried");
+  assert.deepEqual(shipped[0].pin, carried.expect.carried.pin);
+  assert.equal(
+    canonicalJson(shipped[0].definition),
+    canonicalJson(partsOf(carried)[2].certified_type),
+  );
+
+  const before = canonicalJson(shipped);
+  const spoil = [
+    () => shipped.pop(),
+    () => (shipped[0].pin.digest = "0".repeat(64)),
+    () => (shipped[0].definition.noun = "something else"),
+    () => shipped[0].definition.roles.pop(),
+    () => (shipped[0].definition.roles[0].required = false),
+    () => shipped[0].definition.variants[0].nodes.pop(),
+    () =>
+      (shipped[0].definition.variants[0].nodes[0].equals = "something else"),
+    () => delete shipped[0].definition.variants[0].nodes[0].bindings.value,
+    () => shipped[0].definition.variants[1].edges.splice(0),
+  ];
+  for (const change of spoil) assert.throws(change, TypeError);
+  assert.equal(canonicalJson(builtinTypes()), before);
+  assert.equal(builtinTypes()[0], shipped[0]);
+  const pricing = await read(rows.get("pricing/release/with-summary"));
+  assert.equal(
+    applicable(pricing.release.material.spec, builtinTypes()),
+    shipped[0],
+  );
+});
+
+test("the client accepts and refuses every release and bundle exactly as the SDK does", async (t) => {
+  for (const row of documents)
+    await t.test(row.name, async () => {
+      const text = textOf(row);
+      if (!row.expect.accepted) {
+        await assert.rejects(read(row), StudioRequestError);
+        return;
+      }
+      const document = await read(row);
+      const [material, recorded] =
+        row.kind === "release"
+          ? [document.release.material, document.release.digest]
+          : [document.content, document.digest];
+      // The digest the SDK took of these bytes is the one the client takes.
+      assert.equal(recorded, row.expect.digest);
+      assert.equal(await sha256(material), row.expect.digest);
+      assert.equal(
+        createHash("sha256").update(canonicalJson(material)).digest("hex"),
+        row.expect.digest,
+      );
+      // What was read is written back as the same canonical bytes.
+      assert.equal(canonicalJson(document), canonicalJson(parseWireJson(text)));
+      if (text === canonicalJson(parseWireJson(text)))
+        assert.equal(canonicalJson(document), text);
+      assert.equal(
+        Object.hasOwn(material, "certified_type"),
+        row.expect.carried !== undefined,
+      );
+    });
+});
+
+test("a carried definition is held to every rule of a certified type, and pinned as the SDK pins it", async (t) => {
+  const carrying = documents.filter((row) => row.expect.carried);
+  assert.ok(carrying.some((row) => !row.expect.carried.valid));
+  assert.ok(carrying.some((row) => row.expect.carried.stored_form === false));
+  for (const row of carrying)
+    await t.test(row.name, async () => {
+      const definition = partsOf(row)[2].certified_type;
+      const { valid, stored_form: stored, pin } = row.expect.carried;
+      if (!valid || !stored) {
+        await assert.rejects(certifiedType(definition), StudioRequestError);
+        return;
+      }
+      const kind = await certifiedType(definition);
+      assert.deepEqual(kind.pin, pin);
+      assert.equal(kind.definition, definition);
+      assert.ok(Object.isFrozen(kind) && Object.isFrozen(definition.variants));
+    });
+});
+
+test("the client finds the same departures from a governing type as the SDK", async (t) => {
+  // A definition written any other way than it is stored is not read at all.
+  const checked = documents.filter(
+    (row) =>
+      row.expect.type_issues && row.expect.carried?.stored_form !== false,
+  );
+  const codes = new Set(
+    checked.flatMap((row) => row.expect.type_issues.map(([code]) => code)),
+  );
+  for (const code of [
+    "certified_type_unavailable",
+    "cycle",
+    "draft_authority",
+    "pricing_block_duplicate",
+    "pricing_block_missing",
+    "pricing_block_settings",
+    "pricing_connection",
+    "pricing_inputs",
+    "pricing_operation_forbidden",
+    "pricing_part_origin",
+    "tickets_block_settings",
+    "type_block_combination",
+    "type_block_forbidden",
+    "type_block_missing",
+    "type_block_settings",
+    "type_connection",
+    "type_inputs",
+    "type_operation_forbidden",
+    "type_part_origin",
+  ])
+    assert.ok(codes.has(code), code);
+  for (const row of checked)
+    await t.test(row.name, async () => {
+      const [spec, operations, holder] = partsOf(row);
+      const carried = holder.certified_type
+        ? await certifiedType(holder.certified_type)
+        : undefined;
+      const found = certifiedIssues(
+        spec,
+        new Map(operations.map((operation) => [operation.id, operation])),
+        carriedTypes(spec, carried),
+      );
+      assert.deepEqual(
+        found.map((issue) => [issue.code, issue.node_id, issue.field]),
+        row.expect.type_issues,
+      );
+    });
+});
+
+test("a pin names a type only when exactly that definition is known", async () => {
+  const [spec, , holder] = partsOf(rows.get("tickets/release/with-summary"));
+  const tickets = await certifiedType(holder.certified_type);
+  assert.equal(applicable(spec, [tickets, ...builtinTypes()]), tickets);
+  assert.equal(applicable(spec, [tickets, tickets]), tickets);
+  // An unknown type is refused, never treated as uncertified.
+  assert.throws(() => applicable(spec, builtinTypes()), TypeUnavailable);
+  assert.throws(() => applicable(spec, []), TypeUnavailable);
+  assert.throws(() => carriedTypes(spec, undefined));
+  assert.throws(() => carriedTypes(spec, builtinTypes()[0]));
+  assert.deepEqual(carriedTypes(spec, tickets), [tickets]);
+  const plain = partsOf(rows.get("unpinned/tickets/release/with-summary"))[0];
+  assert.equal(applicable(plain, [tickets, ...builtinTypes()]), undefined);
+  assert.deepEqual(carriedTypes(plain, undefined), []);
+  assert.throws(() => carriedTypes(plain, tickets));
+});
+
+test("an approval saves what the governing type allows, as the SDK decides it", async (t) => {
+  const contracts = new Map();
+  for (const row of ofKind("saved_result"))
+    await t.test(row.name, async () => {
+      if (!contracts.has(row.release))
+        contracts.set(row.release, await read(rows.get(row.release)));
+      const contract = contracts.get(row.release);
+      const saved = approvedResult(
+        contract.release.material.spec,
+        row.fields,
+        row.origins,
+        getVerifiedShape(contract).types,
+      );
+      if (row.expect.refused) {
+        assert.equal(saved, undefined);
+        return;
+      }
+      assert.deepEqual(saved, row.expect.saved);
+      assert.equal(canonicalJson(saved), canonicalJson(row.expect.saved));
+    });
+});
+
+test("a pinned workflow whose type is not known saves nothing", async () => {
+  const [spec, , holder] = partsOf(rows.get("tickets/release/with-summary"));
+  const packet = rows.get("saved/tickets-with-summary/reviewed-fields");
+  const tickets = await certifiedType(holder.certified_type);
+  assert.ok(approvedResult(spec, packet.fields, packet.origins, [tickets]));
+  assert.equal(approvedResult(spec, packet.fields, packet.origins), undefined);
+  assert.equal(
+    approvedResult(spec, packet.fields, packet.origins, builtinTypes()),
+    undefined,
+  );
+});
+
+test("gaining, losing or changing a certified type is reported as the SDK reports it", async (t) => {
+  for (const row of ofKind("comparison"))
+    await t.test(row.name, async () => {
+      const report = await compareReleases(
+        textOf(rows.get(row.before)),
+        textOf(rows.get(row.after)),
+      );
+      assert.deepEqual(report, row.expect);
+    });
+  const added = await compareReleases(
+    await read(rows.get("unpinned/tickets/release/with-summary")),
+    await read(rows.get("tickets/release/second-release")),
+  );
+  assert.deepEqual(
+    added.changes.map(({ kind, code, path }) => [kind, code, path]),
+    [["review_required", "certified_type_changed", "/workflow/certified_type"]],
+  );
+});
+
+// A run of a pinned release, as the Studio would return it once a reviewer approved.
+const runId = "run_" + "2".repeat(24);
+const resultId = "rcp_" + "3".repeat(24);
+const reviewId = "rev_" + "4".repeat(24);
+const stamp = "2026-11-17T00:00:00+00:00";
+const reviewed = {
+  remaining_minutes: 60,
+  queue: "standard",
+  reason: "within_target",
+};
+const derived = {
+  remaining_minutes: "derived",
+  queue: "derived",
+  reason: "derived",
+};
+
+function approvedRun(
+  contract,
+  packetFields,
+  packetOrigins,
+  saved,
+  savedOrigins,
+) {
+  const { release } = contract;
+  const packet = {
+    schema_version: 1,
+    id: reviewId,
+    run_id: runId,
+    workflow_id: release.workflow_id,
+    release_id: release.id,
+    release_digest: release.digest,
+    node_id: "review",
+    submitter: "author",
+    fields: packetFields,
+    origins: packetOrigins,
+    receipt_digests: {},
+    created_at: stamp,
+    expires_at: "2026-11-17T01:00:00Z",
+    evidence_max_age_seconds: 3600,
+  };
+  const packet_digest = createHash("sha256")
+    .update(canonicalJson(packet))
+    .digest("hex");
+  const review = {
+    packet,
+    packet_digest,
+    status: "approved",
+    decision: {
+      id: "dec_" + "6".repeat(24),
+      reviewer: "reviewer",
+      role: "reviewer",
+      decision: "approve",
+      reason: "Verified fixture.",
+      idempotency_key: "review-key",
+      packet_digest,
+      decided_at: "2026-11-17T00:01:00Z",
+    },
+  };
+  const run = {
+    id: runId,
+    release_id: release.id,
+    release_digest: release.digest,
+    version: release.version,
+    workflow_name: release.material.spec.name,
+    status: "completed",
+    inputs: release.material.spec.example_input,
+    created_at: stamp,
+    finished_at: stamp,
+    reason: null,
+    approval: { review_id: reviewId, status: "approved", packet_digest },
+    receipts: { review: "rcp_" + "5".repeat(24), publish: resultId },
+    steps: [
+      {
+        sequence: 1,
+        node_id: "publish",
+        label: "publish",
+        status: "completed",
+        time: stamp,
+        receipt_id: resultId,
+      },
+    ],
+    result: {
+      fields: saved,
+      origins: savedOrigins,
+      review: "approved",
+      receipt_id: resultId,
+    },
+  };
+  const respond = (body) => ({
+    status: 200,
+    text: async () => JSON.stringify(body),
+    json: async () => structuredClone(body),
+  });
+  return new Client(async (path) =>
+    respond(path.includes("/reviews/") ? review : run),
+  );
+}
+
+test("a run of a pinned release is bound by the type its release carries", async () => {
+  const text = textOf(rows.get("tickets/release/with-summary"));
+  const contract = await parseReleaseContract(text);
+  const shown = { ...reviewed, ai_summary: "A draft." };
+  const labelled = { ...derived, ai_summary: "ai_draft" };
+  const observe = (source, ...packet) =>
+    bindWorkflow(approvedRun(contract, ...packet), source)
+      .reopen(runId)
+      .observe();
+
+  // The result is what the reviewer saw less the one labelled AI draft.
+  for (const source of [text, contract]) {
+    const outcome = await observe(source, shown, labelled, reviewed, derived);
+    assert.equal(outcome.approved, true);
+    assert.deepEqual(outcome.fields, reviewed);
+  }
+  assert.equal(
+    (await observe(text, reviewed, derived, reviewed, derived)).approved,
+    true,
+  );
+  // The draft itself cannot be saved: the result has no such field.
+  await assert.rejects(observe(text, shown, labelled, shown, labelled), {
+    message: "The Studio run did not match the pinned workflow schema.",
+  });
+  const gateway = { ...derived, queue: "model-gateway" };
+  const refused = [
+    // A reviewed field came from a producer the shared policy has never admitted.
+    [reviewed, gateway, reviewed, gateway],
+    [{ ...reviewed, ai_summary: 7 }, labelled, reviewed, derived],
+    [shown, { ...derived, ai_summary: "derived" }, reviewed, derived],
+    [
+      { ...reviewed, note: "x" },
+      { ...derived, note: "ai_draft" },
+      reviewed,
+      derived,
+    ],
+    // What was saved is not what was reviewed.
+    [shown, labelled, { ...reviewed, queue: "urgent" }, derived],
+  ];
+  for (const packet of refused)
+    await assert.rejects(observe(text, ...packet), {
+      message: "The Studio result did not match the recorded approval.",
+    });
+
+  // The same graph with no pin saves the exact packet, whatever its origins are.
+  const plain = await parseReleaseContract(
+    textOf(rows.get("unpinned/tickets/release/with-summary")),
+  );
+  const kept = await bindWorkflow(
+    approvedRun(plain, reviewed, gateway, reviewed, gateway),
+    plain,
+  )
+    .reopen(runId)
+    .observe();
+  assert.equal(kept.approved, true);
+  await assert.rejects(
+    bindWorkflow(approvedRun(plain, shown, labelled, reviewed, derived), plain)
+      .reopen(runId)
+      .observe(),
+  );
+});
+
+test("the client reads and sends pinned releases and bundles through the Studio API", async () => {
+  const respond = (text) => ({
+    status: 200,
+    text: async () => text,
+    json: async () => JSON.parse(text),
+  });
+  const serving = (row) => new Client(async () => respond(textOf(row)));
+  const release = rows.get("tickets/release/with-summary");
+  const fetched = await serving(release).getReleaseContract(
+    "rel_" + "0".repeat(23) + "1",
+  );
+  assert.equal(fetched.release.digest, release.expect.digest);
+  assert.deepEqual(
+    fetched.release.material.spec.certified_type,
+    release.expect.carried.pin,
+  );
+  assert.ok(Object.isFrozen(fetched.release.material.certified_type));
+  await assert.rejects(
+    serving(rows.get("tickets/refused/draft-saved")).getReleaseContract(
+      "rel_" + "0".repeat(23) + "1",
+    ),
+    StudioRequestError,
+  );
+
+  for (const [name, id] of [
+    ["tickets/bundle/with-summary", "ticket-review"],
+    ["supplier/bundle/pinned", "supplier-approval"],
+    ["unpinned/supplier/bundle", "supplier-approval"],
+  ]) {
+    const exported = await serving(rows.get(name)).exportBundle(id);
+    assert.equal(exported.digest, rows.get(name).expect.digest);
+  }
+  for (const name of [
+    "tickets/refused/reviewed-field-dropped/bundle",
+    "supplier/refused/definition-in-another-form",
+    "supplier/refused/empty-entry-on-the-workflow",
+    "forms/refused/empty-entry-on-the-bundle-content",
+    "pins/refused/pinned-with-nothing-carried/bundle",
+  ]) {
+    const row = rows.get(name);
+    const id = parseWireJson(textOf(row)).content.workflow.id;
+    await assert.rejects(serving(row).exportBundle(id), StudioRequestError);
+  }
+
+  // A version-1 bundle that names or carries a type is checked before it is sent.
+  const sent = [];
+  const receiving = new Client(async (path, options) => {
+    sent.push(path);
+    const { document } = JSON.parse(options.body);
+    const spec = JSON.parse(document).content.workflow;
+    return respond(
+      JSON.stringify({ spec, revision: 1, saved_at: "2026-11-17T00:00:00Z" }),
+    );
+  });
+  const pinned = parseWireJson(textOf(rows.get("supplier/bundle/pinned")));
+  assert.equal((await receiving.importBundle(pinned)).revision, 1);
+  const unpinned = parseWireJson(textOf(rows.get("unpinned/supplier/bundle")));
+  assert.equal((await receiving.importBundle(unpinned)).revision, 1);
+  assert.deepEqual(sent, ["/api/imports", "/api/imports"]);
+  for (const name of [
+    "supplier/refused/definition-in-another-form",
+    "supplier/refused/empty-entry-on-the-workflow",
+  ])
+    await assert.rejects(
+      receiving.importBundle(parseWireJson(textOf(rows.get(name)))),
+      { outcome: "not_sent" },
+    );
+  assert.equal(sent.length, 2);
+});
+
+test("the TypeScript project exported from a pinned release loads and passes its own release check", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "eva-pinned-project-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const [name, content] of Object.entries(table.project.files))
+    writeFileSync(join(directory, name), content);
+  // The project imports the client by its package name; this copy is that package.
+  mkdirSync(join(directory, "node_modules/@eva"), { recursive: true });
+  symlinkSync(
+    here,
+    join(directory, "node_modules/@eva/workflow-client"),
+    "dir",
+  );
+
+  const baseline = textOf(rows.get(table.project.release));
+  assert.equal(table.project.files["release-contract.json"], baseline);
+  const candidates = {
+    "same.json": [baseline, 0, "compatible", []],
+    "published-again.json": [
+      textOf(rows.get("tickets/release/second-release")),
+      0,
+      "compatible",
+      [],
+    ],
+    "unpinned.json": [
+      textOf(rows.get("unpinned/tickets/release/with-summary")),
+      3,
+      "review_required",
+      ["certified_type_changed"],
+    ],
+    "refused.json": [
+      textOf(rows.get("tickets/refused/draft-saved")),
+      1,
+      undefined,
+      [],
+    ],
+  };
+  for (const [name, [text, status, verdict, codes]] of Object.entries(
+    candidates,
+  )) {
+    writeFileSync(join(directory, name), text);
+    const ran = spawnSync(process.execPath, ["check-release.mjs", name], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+    assert.equal(ran.status, status, `${name}: ${ran.stderr}`);
+    if (verdict === undefined) continue;
+    const report = JSON.parse(ran.stdout);
+    assert.equal(report.status, verdict);
+    assert.deepEqual(
+      report.changes.map((change) => change.code),
+      codes,
+    );
+  }
+
+  // Its generated module binds the pinned release, definition included.
+  const generated = await import(
+    pathToFileURL(join(directory, "workflow.ts")).href
+  );
+  assert.equal(generated.releaseContractJson, baseline);
+  const contract = await parseReleaseContract(generated.releaseContractJson);
+  const outcome = await generated
+    .bind(
+      approvedRun(
+        contract,
+        { ...reviewed, ai_summary: "A draft." },
+        { ...derived, ai_summary: "ai_draft" },
+        reviewed,
+        derived,
+      ),
+    )
+    .reopen(runId)
+    .observe();
+  assert.deepEqual([outcome.state, outcome.approved], ["completed", true]);
+});
