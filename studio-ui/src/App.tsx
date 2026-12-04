@@ -665,10 +665,6 @@ function StudioApp() {
             new Set(),
             new Set(),
           );
-          // Codes the client's table does not list, such as a certified type's own, are kept
-          // beside it so a screen can still tell one refusal from another.
-          if (typeof data?.code === "string")
-            Object.assign(failure, { detailCode: data.code });
           failure.message =
             unreadable ||
             (typeof data?.message === "string"

@@ -94,8 +94,8 @@ test("a request is prepared once, with a key the server accepts, and retried unc
 });
 
 /** A failure as the Studio's request helper throws it. */
-const answered = (statusCode, detailCode, message = "Server words.") =>
-  Object.assign(new Error(message), { statusCode, code: "request_failed", detailCode });
+const answered = (statusCode, code, message = "Server words.") =>
+  Object.assign(new Error(message), { statusCode, code });
 
 test("a refused value lets the requester change the form and send it again", () => {
   assert.deepEqual(ui.requestFailure(answered(422, "invalid_inputs")), {

@@ -14,15 +14,14 @@ export interface Refusal {
 }
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
-/** Codes the client's own table does not know arrive in `detailCode`. */
+/** What the client's error says when the server's code is not one it lists. */
 const UNNAMED = new Set(["request_failed", "invalid_response"]);
 
-/** The refusal code a failure carries, or null when it carries none that can be trusted. */
+/** The refusal code the client's error carries, or null when it names none it knows. */
 export function refusalCode(failure: unknown): string | null {
   if (!failure || typeof failure !== "object") return null;
-  const { code, detailCode } = failure as { code?: unknown; detailCode?: unknown };
-  const named = typeof code === "string" && !UNNAMED.has(code) ? code : detailCode;
-  return typeof named === "string" && CODE.test(named) ? named : null;
+  const { code } = failure as { code?: unknown };
+  return typeof code === "string" && !UNNAMED.has(code) && CODE.test(code) ? code : null;
 }
 
 type Wording = {
@@ -35,7 +34,7 @@ type Wording = {
 const wording: Record<string, Wording> = {
   certified_type_unavailable: {
     field: "type",
-    words: "This workflow type is no longer offered. Choose another type.",
+    words: "This workflow type is no longer offered here, so it cannot be used.",
   },
   workflow_exists: {
     field: "id",
