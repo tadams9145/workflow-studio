@@ -78,6 +78,10 @@ function changed(left, right, preserveFloats = false) {
 function compareBehavior(before, after, review) {
     const left = before.release.material;
     const right = after.release.material;
+    // The type decides which checks a release passed and whether an approval saves the
+    // reviewed packet exactly or less its AI draft. The wire shapes stay the same.
+    if (changed(left.spec.certified_type, right.spec.certified_type))
+        review("certified_type_changed", "/workflow/certified_type");
     compareEntries(new Map(left.spec.nodes.map((node) => [node.id, node])), new Map(right.spec.nodes.map((node) => [node.id, node])), (id, oldNode, newNode) => {
         const path = `/workflow/nodes/${id}`;
         if (!oldNode || !newNode || oldNode.kind !== newNode.kind)

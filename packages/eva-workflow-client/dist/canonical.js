@@ -43,6 +43,22 @@ function numberText(value, floating) {
 export function wireFloat(value, key) {
     return floatFields.get(value)?.has(key) ?? false;
 }
+/** Record that a number is written with a fraction, as 50.0 is, and digested that way. */
+export function markWireFloat(value, key) {
+    const fields = floatFields.get(value) ?? new Set();
+    fields.add(key);
+    floatFields.set(value, fields);
+}
+/** A copy of some entries of an object in which each number keeps its written form. */
+export function wireEntries(source, keys) {
+    const copy = {};
+    for (const key of keys) {
+        copy[key] = source[key];
+        if (wireFloat(source, key))
+            markWireFloat(copy, key);
+    }
+    return copy;
+}
 function encodeJson(value, preserveFloats, canonical) {
     if (value === null || typeof value === "boolean")
         return String(value);
@@ -80,6 +96,10 @@ export function canonicalJson(value, preserveFloats = true) {
 }
 export function compactWireJson(value) {
     return encodeJson(value, true, false);
+}
+/** A copy of plain JSON that shares nothing with it and keeps each number's written form. */
+export function wireCopy(value) {
+    return parseWireJson(compactWireJson(value));
 }
 export async function sha256(value) {
     const bytes = new TextEncoder().encode(canonicalJson(value));

@@ -1,11 +1,9 @@
 import { canonicalJson, sha256 } from "./canonical.js";
+import { governingType, savedFields, TypeUnavailable, } from "./certified-types.js";
 import { digestPattern } from "./logic-contract.js";
 import { array, boundedText, integer, logicFieldList, matches, namePattern, object, requireValid, } from "./schema-wire.js";
 export const releaseIdPattern = /^rel_[a-f0-9]{24}$/;
 const financeWorkflows = ["finance-acr-business-v1", "finance-acr-demo-v1"];
-const pricingReview = "finance-acr-demo-v1";
-const summaryOperation = "model.summary.v1";
-const summaryField = "ai_summary";
 const financeOperations = [
     "finance.acr.business.assess.v1",
     "finance.acr.business.opa-in-flight.v1",
@@ -15,43 +13,24 @@ export function isFinanceWorkflow(id) {
     return typeof id === "string" && financeWorkflows.includes(id);
 }
 /**
- * What an approval lets a workflow save. A pricing review saves what the reviewer saw
- * less its one labelled AI draft; whether a draft may be present comes from the pinned
- * graph, never from the packet. Every other workflow keeps the exact-packet rule.
- * Returns undefined when the packet does not fit the pinned review.
+ * What an approval lets a workflow save. A certified workflow saves what the reviewer
+ * saw less its one labelled AI draft; whether a draft may be present comes from the
+ * pinned graph and the governing type, never from the packet. A workflow that no type
+ * governs keeps the exact-packet rule. `types` are the definitions known here besides
+ * the built-in ones, such as the one a release carries. Returns undefined when the
+ * packet does not fit the pinned review, or the workflow names a type not known here.
  */
-export function approvedResult(spec, fields, origins) {
-    if (spec.id !== pricingReview)
-        return { fields, origins };
-    const reviews = spec.nodes.filter((node) => node.kind === "review");
-    const models = spec.nodes.filter((node) => node.kind === "operation" && node.operation === summaryOperation);
-    const before = reviews.length === 1
-        ? spec.edges
-            .filter((edge) => edge.target === reviews[0].id)
-            .map((edge) => edge.source)
-        : [];
-    const drafted = models.length === 1 && before.length === 1 && before[0] === models[0].id;
-    const bound = reviews[0]?.bindings ?? {};
-    const names = Object.keys(fields);
-    if (names.length !== Object.keys(origins).length ||
-        !names.every((name) => Object.hasOwn(origins, name)))
-        return undefined;
-    const approved = { fields: {}, origins: {} };
-    for (const name of names) {
-        const draft = origins[name] === "ai_draft";
-        if (Object.hasOwn(bound, name)) {
-            if (draft)
-                return undefined;
-            approved.fields[name] = fields[name];
-            approved.origins[name] = origins[name];
-        }
-        else if (!drafted ||
-            name !== summaryField ||
-            !draft ||
-            typeof fields[name] !== "string")
-            return undefined;
+export function approvedResult(spec, fields, origins, types = []) {
+    let kind;
+    try {
+        kind = governingType(spec, types);
     }
-    return approved;
+    catch (error) {
+        if (!(error instanceof TypeUnavailable))
+            throw error;
+        return undefined;
+    }
+    return kind ? savedFields(spec, kind, fields, origins) : { fields, origins };
 }
 /** Check the optional model evidence on a receipt: who answered, and with what status. */
 export function modelReceipt(value, origin, payload) {
@@ -164,6 +143,14 @@ export class Dependencies {
         requireValid(this.team === child.material.team);
         this.children.set(child.id, child);
         this.checks.push({ digest: child.digest, material: child.material });
+    }
+    /** Hold content to the digest its pin claims, checked with the other digests. */
+    expect(digest, material) {
+        this.checks.push({ digest, material });
+    }
+    /** Take over the digest checks of content that was bounded on its own. */
+    adopt(other) {
+        this.checks.push(...other.checks);
     }
     async verifyDigests() {
         for (const { digest, material } of this.checks)

@@ -80,8 +80,9 @@ export function bindWorkflow(client, source) {
                 throw invalidRelease("The Studio result did not match the required approval.");
             const saved = await client.getReview(run.approval.review_id, signal);
             const packet = saved.packet;
-            // A pricing review saves what was reviewed less its labelled AI draft.
-            const approved = approvedResult(release.material.spec, packet.fields, packet.origins);
+            // A certified workflow saves what was reviewed less its labelled AI draft. The
+            // type is the one the release carries, or a built-in one for a reserved ID.
+            const approved = approvedResult(release.material.spec, packet.fields, packet.origins, shape.types);
             if (!approved ||
                 saved.status !== "approved" ||
                 saved.packet_digest !== run.approval.packet_digest ||

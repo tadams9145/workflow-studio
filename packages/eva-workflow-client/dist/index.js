@@ -7,7 +7,7 @@ import { invalidRequest, responseError, StudioRequestError } from "./errors.js";
 import { observe, settled, StudioWaitTimeout, watchSnapshots, } from "./observation.js";
 import { walkEvidence } from "./trace.js";
 import { jsonData, reviewTime, runStatus } from "./wire.js";
-import { checkReleaseContract, matches, parseReleaseJson, parseReleaseDocument, releaseIdPattern, maxExtendedReleaseBytes, validateExtendedBundle, validateWorkflowPins, } from "./release-contract.js";
+import { checkReleaseContract, matches, parseReleaseJson, parseReleaseDocument, releaseIdPattern, maxExtendedReleaseBytes, fitsReservedType, namesCertifiedType, validateCertifiedBundle, validateExtendedBundle, validateWorkflowPins, } from "./release-contract.js";
 import { acknowledgement, childReceipt, childRuns, extensionReceipt, logicDraft, logicReceipt, logicRevisionRequest, logicSummaries, logicTestResult, logicUsage, logicVersion, logicVersions, serviceIntent, validateSaveRequest, } from "./logic-client-wire.js";
 import { checkEventPage, iterateEventPages, runEventsPath } from "./events.js";
 import { instrument } from "./instrumentation.js";
@@ -775,6 +775,9 @@ export class Client {
             const result = record(await this.call(`/workflows/${workflowId}/bundle`), ["format", "version", "content", "digest"]);
             if (result.version === 2)
                 return validateExtendedBundle(result, workflowId);
+            // A bundle that names or carries a certified type is held to that type.
+            if (namesCertifiedType(result))
+                return validateCertifiedBundle(result, workflowId);
             const content = record(result.content, [
                 "workflow",
                 "operations",
@@ -792,6 +795,9 @@ export class Client {
                 content.tests.length > 12 ||
                 canonicalJson(result).length > 65536 ||
                 (await sha256(content)) !== result.digest)
+                throw new StudioRequestError("Invalid Studio bundle response.");
+            // A workflow with a reserved ID belongs to its type with no entry that says so.
+            if (!fitsReservedType(result))
                 throw new StudioRequestError("Invalid Studio bundle response.");
             return result;
         });
@@ -915,9 +921,18 @@ export class Client {
                 bundle = logicRequest(bundle, maxExtendedReleaseBytes);
                 await validateExtendedBundle(bundle);
             }
+            else if (namesCertifiedType(bundle)) {
+                // A bundle that names or carries a certified type is checked before it is sent,
+                // from a copy of its own, so what is sent is what was checked.
+                bundle = logicRequest(bundle, maxExtendedReleaseBytes);
+                await validateCertifiedBundle(bundle);
+            }
             else {
                 jsonData(bundle);
                 if (bundle.content.workflow.schema_version === 4)
+                    throw new Error();
+                // A workflow with a reserved ID belongs to its type with no entry that says so.
+                if (!fitsReservedType(bundle))
                     throw new Error();
             }
             workflowId = requestId(bundle.content.workflow.id);

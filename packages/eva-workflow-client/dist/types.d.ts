@@ -56,6 +56,41 @@ export type Workflow = {
     example_input: Record<string, JsonValue>;
     nodes: Step[];
     edges: EdgeSpec[];
+    /** The certified type this workflow was built as. Left out when it has none. */
+    certified_type?: TypePin;
+};
+/** Names a certified type and the exact definition a workflow was built with. */
+export type TypePin = {
+    id: string;
+    version: number;
+    digest: string;
+};
+/** One block a workflow of a certified type may contain. */
+export type TypeRole = {
+    role: string;
+    node: string;
+    label: string;
+    detail: string;
+    kind: "condition" | "operation" | "review" | "publish" | "logic";
+    operation: string | null;
+    logic_id: string | null;
+    required: boolean;
+    ai_draft: boolean;
+    connect: string;
+    draft_use: string;
+};
+/** A certified type as it is stored and carried: its blocks and the graphs it accepts. */
+export type CertifiedTypeDefinition = {
+    schema_version: 1;
+    id: string;
+    version: number;
+    label: string;
+    noun: string;
+    description: string;
+    workflow_id: string | null;
+    code_prefix: string;
+    roles: TypeRole[];
+    variants: Workflow[];
 };
 export type LogicExpression = {
     id: string;
@@ -312,6 +347,8 @@ export type FrozenRelease = Release & {
         spec: Workflow;
         operations: Record<string, Operation>;
         team: string;
+        /** The definition the workflow is pinned to, and only then. */
+        certified_type?: CertifiedTypeDefinition;
     };
 };
 export type RunStep = {
@@ -443,6 +480,8 @@ export type WorkflowBundle = {
         workflow: Workflow;
         operations: Operation[];
         tests: Scenario[];
+        /** The definition the workflow is pinned to, and only then. */
+        certified_type?: CertifiedTypeDefinition;
     };
     digest: string;
 };
