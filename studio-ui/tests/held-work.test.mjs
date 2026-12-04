@@ -75,3 +75,25 @@ test("unrun case edits are kept for their revision only", () => {
   assert.equal(ui.heldCaseEdits(slot, 3), undefined);
   assert.equal(ui.heldCaseEdits(slot, 2), undefined);
 });
+
+test("a slot from an earlier sign-in holds nothing, even when the same person signs in again", () => {
+  const memory = new ui.HeldWork();
+  const first = memory.slot("lab:requester", "request:ticket-desk");
+  memory.signOut();
+  memory.slot("lab:reviewer", "request:ticket-desk");
+  memory.signOut();
+  const again = memory.slot("lab:requester", "request:ticket-desk");
+  // A late callback of the first session writes nowhere, and reads nothing.
+  first.hold({ key: "late" });
+  assert.equal(again.get(), undefined);
+  assert.equal(first.get(), undefined);
+  first.drop();
+  again.hold({ key: "new" });
+  assert.deepEqual(again.get(), { key: "new" });
+  assert.equal(first.get(), undefined);
+  // An identity change without a sign-out also ends the earlier session's slots.
+  memory.slot("lab:analyst", "request:ticket-desk");
+  const back = memory.slot("lab:requester", "request:ticket-desk");
+  again.hold({ key: "stale" });
+  assert.equal(back.get(), undefined);
+});

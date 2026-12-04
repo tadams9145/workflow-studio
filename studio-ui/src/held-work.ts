@@ -21,20 +21,25 @@ export interface HeldSlot<T> {
 
 export class HeldWork {
   private identity = "";
+  // Each sign-in is one generation. A sign-out or a change of identity ends it, and a slot
+  // taken in an ended generation reads and writes nothing, even if the same person signs in.
+  private generation = 0;
   private entries = new Map<string, unknown>();
 
-  /** Starts holding for `identity`, dropping whatever another identity left. */
+  /** Starts holding for `identity`, ending the session of whoever held before. */
   private enter(identity: string) {
     if (identity !== this.identity) {
       this.identity = identity;
+      this.generation += 1;
       this.entries.clear();
     }
   }
 
-  /** The slot `name` of `identity`. It stops working once another identity has signed in. */
+  /** The slot `name` of `identity` in the current sign-in. */
   slot<T>(identity: string, name: string): HeldSlot<T> {
     this.enter(identity);
-    const current = () => this.identity === identity;
+    const generation = this.generation;
+    const current = () => this.identity === identity && this.generation === generation;
     return {
       get: () => (current() ? (this.entries.get(name) as T | undefined) : undefined),
       hold: (value: T) => {
@@ -46,8 +51,10 @@ export class HeldWork {
     };
   }
 
+  /** Ends the current sign-in: everything held is dropped and every slot taken stops working. */
   signOut() {
     this.identity = "";
+    this.generation += 1;
     this.entries.clear();
   }
 }
