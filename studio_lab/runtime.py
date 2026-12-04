@@ -944,9 +944,10 @@ class Studio:
         """Apply a certified type's own access rule where its domain needs one.
 
         The original and demo Finance workflows already run the Finance checks at these
-        points, keyed on their IDs, so the hook is applied to every other certified workflow.
+        points, keyed on their IDs. Disposable rehearsals use their own fixture identities
+        and do not have the workspace's domain grants.
         """
-        if pack is not None and not finance.protected(spec):
+        if not self._case_rehearsal and pack is not None and not finance.protected(spec):
             pack.authorize(self, team, actor, right)
 
     def type_read_check(self, team: str, actor: str, release: Mapping[str, Any]) -> None:

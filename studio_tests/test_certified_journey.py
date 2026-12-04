@@ -518,8 +518,6 @@ def test_the_type_s_own_access_rule_is_asked_at_publication_submission_and_revie
     asked: list[tuple[str, str]] = []
 
     def authorize(service, team, actor, permission):
-        if service is not studio:
-            return
         asked.append((actor, permission))
         if actor == "reviewer" and permission == "review":
             raise Denied("ticket_role_denied", "This person cannot review tickets.", 403)

@@ -274,3 +274,26 @@ def test_unverifiable_ticket_release_cannot_fail_the_run_list(lab):
     listed = lab["reviewer"].get("/api/runs")
     assert listed.status_code == 200, listed.text
     assert [row["id"] for row in listed.json()] == [visible["id"]]
+
+
+def test_disposable_rehearsal_qualifies_a_type_requiring_real_workspace_grants(lab, monkeypatch):
+    for actor in ("analyst", "release-owner", "requester", "reviewer"):
+        lab.studio.put("ticket_domain_grant", actor, TEAM, {"allowed": True})
+    asked = []
+
+    def authorize(service, team, actor, permission):
+        if service.get("ticket_domain_grant", actor, team, required=False) is None:
+            raise Denied("workspace_grant_required", "This ticket action needs a grant.", 403)
+        asked.append((actor, permission))
+
+    _replace_pack(monkeypatch, "ticket-review", authorize=authorize)
+    _, _, review = _pending_ticket_review(lab, "real-grants-ticket")
+    response = lab["reviewer"].post(
+        f"/api/reviews/{review['packet']['id']}/decisions", json=_decision_body(review)
+    )
+    assert response.status_code == 200 and response.json()["status"] == "approved", response.text
+    assert [call for call in asked if call[1] in {"publish", "submit", "review"}] == [
+        ("analyst", "publish"),
+        ("requester", "submit"),
+        ("reviewer", "review"),
+    ]
