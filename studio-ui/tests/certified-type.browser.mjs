@@ -339,6 +339,33 @@ try {
     assert.equal(await button(cases, "Submit for activation").isDisabled(), true);
   });
 
+  /** Runs the cases again elsewhere, with one renamed, as another window of the analyst would. */
+  const rerunElsewhere = async (from, to) => {
+    const held = await studio("analyst", "GET", "/api/workflows/ticket-desk/cases?revision=2");
+    const renamed = held.body.cases.map((item) => (item.name === from ? { ...item, name: to } : item));
+    const rerun = await studio(
+      "analyst",
+      "POST",
+      "/api/workflows/ticket-desk/cases/test",
+      JSON.stringify({ revision: 2, cases: renamed }),
+    );
+    assert.equal(rerun.status, 200, JSON.stringify(rerun.body));
+  };
+
+  await part("a confirmation refused because the results changed reloads them", async () => {
+    await rerunElsewhere("disputed-ticket", "disputed-ticket-b");
+    await button(cases, "I have read the summary and it does what I meant").click();
+    await cases
+      .getByRole("alert")
+      .getByText("The case results changed. Read them again before confirming.")
+      .waitFor({ timeout: 30000 });
+    await results().getByRole("row", { name: /disputed-ticket-b/ }).waitFor({ timeout: 30000 });
+    assert.equal(
+      await button(cases, "I have read the summary and it does what I meant").isDisabled(),
+      false,
+    );
+  });
+
   await part("an analyst confirms the summary and submits the draft", async () => {
     await button(cases, "I have read the summary and it does what I meant").click();
     await cases.getByText(/^Summary confirmed by analyst at /).waitFor({ timeout: 30000 });

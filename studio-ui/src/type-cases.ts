@@ -263,3 +263,12 @@ export function submissionBelongs(
 ): boolean {
   return started === now && !now.endsWith("\n");
 }
+
+/** Refusals meaning the server's cases or results changed elsewhere; the panel reads them again. */
+export function reloadsCases(code: string | null): boolean {
+  return (
+    code === "type_results_changed" ||
+    code === "type_summary_changed" ||
+    code === "type_cases_required"
+  );
+}

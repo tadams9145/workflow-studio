@@ -264,3 +264,10 @@ test("a submission's answer is shown only where it was started", () => {
   assert.equal(ui.submissionBelongs(started, ui.submissionContext("lab:reviewer", "ticket-desk")), false);
   assert.equal(ui.submissionBelongs(started, ui.submissionContext("lab:analyst", undefined)), false);
 });
+
+test("a refusal that means the server's cases changed reloads them for a fresh confirmation", () => {
+  for (const code of ["type_results_changed", "type_summary_changed", "type_cases_required"])
+    assert.equal(ui.reloadsCases(code), true, code);
+  for (const code of ["type_cases_failing", "type_invalid_cases", "draft_conflict", null])
+    assert.equal(ui.reloadsCases(code), false, String(code));
+});

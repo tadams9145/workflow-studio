@@ -16,6 +16,7 @@ import {
   newCase,
   outcomeWords,
   readCases,
+  reloadsCases,
   resultRows,
   runCases,
   setExpected,
@@ -352,7 +353,15 @@ export function TypeCases({
     });
   const confirm = () =>
     act("confirm", async () => {
-      if (state?.run) accept(await confirmCases(api, workflowId, state));
+      if (!state?.run) return;
+      try {
+        accept(await confirmCases(api, workflowId, state));
+      } catch (failure) {
+        // The results or summary changed elsewhere: show what is now held, to confirm afresh.
+        if (reloadsCases(refusal(failure).code))
+          accept(await readCases(api, workflowId, revision));
+        throw failure;
+      }
     });
   const submit = () =>
     act("submit", async () => {
@@ -361,7 +370,7 @@ export function TypeCases({
         setSubmitted(`Version ${release.version} submitted for activation.`);
       } catch (failure) {
         // Something changed elsewhere: read the server's state again, then say why.
-        if (refusal(failure).code === "type_cases_required")
+        if (reloadsCases(refusal(failure).code))
           accept(await readCases(api, workflowId, revision));
         throw failure;
       }
