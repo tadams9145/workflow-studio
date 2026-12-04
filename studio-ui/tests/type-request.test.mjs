@@ -8,7 +8,10 @@ const {
   outputFiles: [bundle],
 } = await build({
   stdin: {
-    contents: `export * from "./src/type-request.ts";`,
+    contents: `
+      export * from "./src/type-request.ts";
+      export { responseError } from "../packages/eva-workflow-client/src/errors.ts";
+    `,
     resolveDir: root,
     loader: "ts",
   },
@@ -94,22 +97,29 @@ test("a request is prepared once, with a key the server accepts, and retried unc
 });
 
 /** A failure as the Studio's request helper throws it. */
-const answered = (statusCode, code, message = "Server words.") =>
-  Object.assign(new Error(message), { statusCode, code });
+/** A failed send as the Studio's request helper throws it: the client's own error. */
+const answered = (statusCode, code, message = "Server words.") => {
+  const failure = ui.responseError(statusCode, code === undefined ? "unreadable" : { code, message }, false, new Set(), new Set());
+  failure.message = message;
+  return failure;
+};
 
-test("a refused value lets the requester change the form and send it again", () => {
+test("every definite refusal, a refused value included, offers a new request", () => {
   assert.deepEqual(ui.requestFailure(answered(422, "invalid_inputs")), {
     lost: false,
-    editAgain: true,
-    startNew: false,
+    startNew: true,
     message: "Use values allowed by the request form.",
   });
-});
-
-test("a refusal of the prepared request offers a new one", () => {
-  for (const code of ["release_inactive", "idempotency_conflict", "permission_denied"])
+  for (const [status, code] of [
+    [409, "release_inactive"],
+    [409, "idempotency_conflict"],
+    [403, "permission_denied"],
+    [409, "rule_unapproved"],
+    // The client counts this one as unknown, but on this route it means the type cannot be used.
+    [422, "certified_type_unavailable"],
+  ])
     assert.deepEqual(
-      [ui.requestFailure(answered(409, code)).startNew, ui.requestFailure(answered(409, code)).lost],
+      [ui.requestFailure(answered(status, code)).startNew, ui.requestFailure(answered(status, code)).lost],
       [true, false],
       code,
     );
@@ -117,6 +127,30 @@ test("a refusal of the prepared request offers a new one", () => {
     ui.requestFailure(answered(409, "release_inactive")).message,
     "This version is no longer active, so nothing was submitted. Start a new request to use the active version.",
   );
+});
+
+test("an answer the client cannot class as a refusal keeps the same request for a retry", () => {
+  // A 409 whose body names no refusal: the client reports its outcome as unknown.
+  const unreadable = answered(409, undefined);
+  assert.equal(unreadable.outcome, "unknown");
+  assert.deepEqual(ui.requestFailure(unreadable), {
+    lost: true,
+    startNew: false,
+    message:
+      "The request acknowledgement is unavailable. Retry the same request to recover its status.",
+  });
+  // A code the client does not know, answered with 409, is unknown as well.
+  assert.equal(ui.requestFailure(answered(409, "something_new")).lost, true);
+});
+
+test("a new request after a refusal starts from the values that were refused", () => {
+  const refused = ui.createTypeIntent("rel_1", fields, { age_minutes: "73", severity: "critical" });
+  assert.deepEqual(ui.valuesForNewRequest(fields, refused, ui.formDefaults(fields)), {
+    age_minutes: "73",
+    severity: "critical",
+    amount: "",
+  });
+  assert.deepEqual(ui.valuesForNewRequest(fields, null, { age_minutes: "5" }), { age_minutes: "5" });
 });
 
 test("an answer that never arrived keeps the same request for a retry", () => {
@@ -128,7 +162,6 @@ test("an answer that never arrived keeps the same request for a retry", () => {
   ])
     assert.deepEqual(ui.requestFailure(failure), {
       lost: true,
-      editAgain: false,
       startNew: false,
       message:
         "The request acknowledgement is unavailable. Retry the same request to recover its status.",

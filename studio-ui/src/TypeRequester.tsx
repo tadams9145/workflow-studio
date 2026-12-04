@@ -11,6 +11,7 @@ import {
   requestActions,
   requestFailure,
   submitTypeIntent,
+  valuesForNewRequest,
   valuesFromBody,
   type FormValues,
   type RequestFailure,
@@ -128,8 +129,7 @@ export function TypeRequester({
       slot.drop();
       setError(attempt.message);
       setFailed(attempt.failure);
-      // Values the form does not allow were not recorded, so they may be corrected and sent anew.
-      setRefusedIntent(attempt.failure.editAgain ? null : attempt.intent);
+      setRefusedIntent(attempt.intent);
     }
   }, [attempt, slot]);
 
@@ -189,6 +189,8 @@ export function TypeRequester({
   };
 
   const startNew = () => {
+    // The new request starts from the values that were refused, to be corrected.
+    setValues((current) => valuesForNewRequest(type.form, intent, current));
     setRefusedIntent(null);
     setRun(null);
     clear();

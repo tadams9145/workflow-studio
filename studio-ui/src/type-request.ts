@@ -65,11 +65,9 @@ export function submitTypeIntent(api: TypesApi, intent: TypeIntent): Promise<Run
 }
 
 export interface RequestFailure {
-  /** No answer arrived, so the request may have been recorded; only a retry is offered. */
+  /** No answer could be read as a refusal, so the request may have been recorded; only a retry is offered. */
   lost: boolean;
-  /** The server refused the values; nothing was recorded and the form may be changed. */
-  editAgain: boolean;
-  /** The server refused this prepared request; a new one may be started. */
+  /** The server definitely refused it; a new request may be started from its values. */
   startNew: boolean;
   message: string;
 }
@@ -77,17 +75,29 @@ export interface RequestFailure {
 export const LOST_ACKNOWLEDGEMENT =
   "The request acknowledgement is unavailable. Retry the same request to recover its status.";
 
-/** What a failed submission means for the requester. */
+/**
+ * What a failed send means for the requester. Only what the client classes as a rejection is
+ * a definite refusal, and on this route a type that cannot be used as well; anything else,
+ * an unreadable answer included, may have been recorded and is retried exactly.
+ */
 export function requestFailure(failure: unknown): RequestFailure {
-  const status =
+  const outcome =
     failure && typeof failure === "object"
-      ? (failure as { statusCode?: unknown }).statusCode
+      ? (failure as { outcome?: unknown }).outcome
       : undefined;
-  if (typeof status !== "number" || status < 400 || status >= 500)
-    return { lost: true, editAgain: false, startNew: false, message: LOST_ACKNOWLEDGEMENT };
   const told = refusal(failure);
-  const editAgain = told.code === "invalid_inputs";
-  return { lost: false, editAgain, startNew: !editAgain, message: told.message };
+  if (outcome === "rejected" || told.code === "certified_type_unavailable")
+    return { lost: false, startNew: true, message: told.message };
+  return { lost: true, startNew: false, message: LOST_ACKNOWLEDGEMENT };
+}
+
+/** The values a new request starts from: those of the request that was refused, if any. */
+export function valuesForNewRequest(
+  fields: readonly FormField[],
+  refused: TypeIntent | null,
+  values: FormValues,
+): FormValues {
+  return refused ? valuesFromBody(fields, refused.body) : values;
 }
 
 /**

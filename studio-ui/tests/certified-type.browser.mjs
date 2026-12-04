@@ -567,7 +567,10 @@ try {
     await age.fill("twelve");
     await button(panel, "Submit ticket review request").click();
     await panel.getByRole("alert").getByText("Use values allowed by the request form.").waitFor({ timeout: 30000 });
-    // Nothing was recorded, so the form can be corrected and sent as a new request.
+    // As for any definite refusal, a new request is started from the refused values.
+    assert.equal(await button(panel, "Retry same request").count(), 0);
+    await button(panel, "Start a new request").click();
+    assert.equal(await age.inputValue(), "twelve");
     assert.equal(await age.isEditable(), true);
   });
 
@@ -768,6 +771,64 @@ try {
     assert.equal(flight.sends()[0].status, 422);
     assert.equal(await button(flight.panel(), "Retry same request").count(), 0);
     await flight.page.context().close();
+  });
+
+  await part("an answer whose refusal cannot be read is retried with the same request", async () => {
+    const page = await signIn("requester");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = page.locator("section", {
+      has: page.getByRole("heading", { name: "Ticket review request", exact: true }),
+    });
+    await button(panel, "Submit ticket review request").waitFor({ timeout: 30000 });
+    await panel.getByRole("textbox", { name: "Age in minutes" }).fill("41");
+    const sent = (item) => item.method === "POST" && /\/requests$/.test(item.path) && item.sent.form.age_minutes === "41";
+    // Rewritten here: the Studio recorded the request, and a 409 naming no refusal came back.
+    const unreadable = holdNext(sent);
+    await button(panel, "Submit ticket review request").click();
+    await unreadable.seen;
+    unreadable.release(() => ({ status: 409, body: "Conflict" }));
+    await panel
+      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+      .waitFor({ timeout: 30000 });
+    assert.equal(await button(panel, "Start a new request").count(), 0);
+    await button(panel, "Retry same request").click();
+    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+    const sends = answers.filter(sent);
+    assert.equal(sends.length, 2);
+    assert.deepEqual(sends[1].sent, sends[0].sent);
+    await page.context().close();
+  });
+
+  await part("a restored request whose retry is refused starts anew from its own values", async () => {
+    const page = await signIn("requester");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = () =>
+      page.locator("section", { has: page.getByRole("heading", { name: "Ticket review request", exact: true }) });
+    await button(panel(), "Submit ticket review request").waitFor({ timeout: 30000 });
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("73");
+    const sent = (item) => item.method === "POST" && /\/requests$/.test(item.path) && item.sent.form.age_minutes === "73";
+    // Rewritten here: the first answer is lost, and the retry is refused.
+    const lostAnswer = holdNext(sent);
+    await button(panel(), "Submit ticket review request").click();
+    await lostAnswer.seen;
+    lostAnswer.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await button(panel(), "Retry same request").waitFor({ timeout: 30000 });
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await button(panel(), "Retry same request").waitFor({ timeout: 30000 });
+    const refusedRetry = holdNext(sent);
+    await button(panel(), "Retry same request").click();
+    await refusedRetry.seen;
+    refusedRetry.release(() => ({
+      status: 409,
+      body: { code: "rule_unapproved", message: "A rule this workflow uses is not approved." },
+    }));
+    await panel().getByRole("alert").getByText("A rule this workflow uses is not approved.").waitFor({ timeout: 30000 });
+    await button(panel(), "Start a new request").click();
+    const age = panel().getByRole("textbox", { name: "Age in minutes" });
+    assert.equal(await age.inputValue(), "73");
+    assert.equal(await age.isEditable(), true);
+    await page.context().close();
   });
 
   const reviewer = await signIn("reviewer");
