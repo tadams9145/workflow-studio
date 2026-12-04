@@ -297,3 +297,30 @@ def test_disposable_rehearsal_qualifies_a_type_requiring_real_workspace_grants(l
         ("requester", "submit"),
         ("reviewer", "review"),
     ]
+
+
+def test_rule_scope_is_checked_before_a_case_route_discloses_the_revision(lab):
+    from studio_lab import custom_logic
+
+    workflow = sample_type.pinned_document(workflow_id="private-rule-ticket")
+    saved = lab.save(workflow)
+    assert saved.status_code == 200, saved.text
+    rule = sample_type.rule()
+    key = custom_logic._key(rule.id, rule.version)
+    stored = lab.studio.get("logic_version", key, TEAM)
+    stored["acl"] = {"owner": "developer", "visibility": "private", "workflow_id": "other-ticket"}
+    lab.studio.put("logic_version", key, TEAM, stored)
+    path = f"/api/workflows/{workflow['id']}/cases"
+    analyst = lab["analyst"]
+    cases = [case.model_dump() for case in sample_type.PACK.cases]
+    before = documents(lab.studio)
+    for revision in (1, 2):
+        panel = analyst.get(path, params={"revision": revision})
+        tested = analyst.post(f"{path}/test", json={"revision": revision, "cases": cases})
+        confirmed = analyst.post(
+            f"{path}/confirm",
+            json={"revision": revision, "results_digest": "a" * 64, "summary_digest": "b" * 64},
+        )
+        for response in (panel, tested, confirmed):
+            _refused(response, 403, "logic_scope")
+    assert documents(lab.studio) == before

@@ -175,6 +175,8 @@ def draft_pack(
                 raise Denied(
                     "unavailable", "This item is not available in your workspace.", 404
                 ) from None
+            if spec.schema_version == 4:
+                custom_logic.workflow_access(s, team, actor, spec)
         _require_revision(draft, revision)
     return spec, pack
 
@@ -284,7 +286,7 @@ class CaseRecords[CaseT: Wire, ResultT: Result, SummaryT: TypeSummary]:
         if self.prefix == "pricing":
             # Check the Finance grant before loading the legacy draft or its cases.
             finance.authorize(s, team, actor, permission)
-        spec, pack = draft_pack(
+        return draft_pack(
             s,
             team,
             workflow_id,
@@ -293,9 +295,6 @@ class CaseRecords[CaseT: Wire, ResultT: Result, SummaryT: TypeSummary]:
             actor=actor,
             permission=permission,
         )
-        if self.prefix != "pricing" and spec.schema_version == 4:
-            custom_logic.workflow_access(s, team, actor, spec)
-        return spec, pack
 
     def state(
         self, s: Studio, team: str, actor: str, workflow_id: str, revision: int
