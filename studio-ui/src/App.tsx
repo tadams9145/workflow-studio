@@ -2167,6 +2167,7 @@ function StudioApp() {
               canSubmit={canSubmit}
               releaseChanges={pricingVersions.changes}
               openRun={openRunHistory}
+              held={heldWork.slot(reviewIdentity, `request:${pricingWorkflowId}`)}
             />
             )}
             {(canActivate || canManageReleases) && (pricingVersions.panel ?

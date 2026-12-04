@@ -12,6 +12,14 @@ import {
 import { requesterStatus, sinceOpened } from "./review-status";
 import { useActiveVersion, useRequestProgress } from "./request-progress";
 import type { Run } from "./types";
+import type { HeldSlot } from "./held-work";
+
+type PricingIntent = ReturnType<typeof createPricingIntent>;
+/** A prepared request whose outcome is unknown, with what the requester was told about it. */
+export interface HeldPricingRequest {
+  intent: PricingIntent;
+  message: string;
+}
 
 const statusLabels: Record<Run["status"], string> = {
   queued: "Queued",
@@ -28,21 +36,28 @@ export function PricingRequester({
   canSubmit,
   releaseChanges = 0,
   openRun,
+  held,
 }: {
   api: PricingApi;
   canSubmit: boolean;
   /** How many times a version was suspended, restored or activated elsewhere on this screen. */
   releaseChanges?: number;
   openRun: (id: string) => void;
+  /** Where a request whose outcome is unknown is kept while the person is on another view. */
+  held?: HeldSlot<HeldPricingRequest>;
 }) {
-  const [price, setPrice] = useState("120.00");
-  const [opaStatus, setOpaStatus] = useState<OpaStatus>("none");
-  const [intent, setIntent] = useState<ReturnType<
-    typeof createPricingIntent
-  > | null>(null);
+  // A request whose outcome is unknown, kept from an earlier visit, can only be retried.
+  const [restored] = useState(() => held?.get());
+  const [price, setPrice] = useState(restored?.intent.requested ?? "120.00");
+  const [opaStatus, setOpaStatus] = useState<OpaStatus>(
+    restored?.intent.opaStatus ?? "none",
+  );
+  const [intent, setIntent] = useState<PricingIntent | null>(
+    restored?.intent ?? null,
+  );
   const [run, setRun] = useState<Run | null>(null);
   const [progress, setProgress] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(restored?.message ?? "");
   const [canRestart, setCanRestart] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const { activeReleaseId, lookupError, setLookupError, lookUpActive } =
@@ -80,10 +95,10 @@ export function PricingRequester({
     submitting.current = true;
     setError("");
     setCanRestart(false);
+    // A retry sends the request as it was prepared, with its keys. A new request is prepared
+    // for the version that is active now; with none, nothing is prepared or registered.
+    let current = intent;
     try {
-      // A retry sends the request as it was prepared, with its keys. A new request is prepared
-      // for the version that is active now; with none, nothing is prepared or registered.
-      let current = intent;
       if (!current) {
         setProgress("Checking the active version…");
         const active = await lookUpActive();
@@ -101,16 +116,20 @@ export function PricingRequester({
         current = createPricingIntent(active.id, normalized, opaStatus);
         setIntent(current);
       }
-      setRun(await submitPricingIntent(api, current, setProgress));
+      const answer = await submitPricingIntent(api, current, setProgress);
+      held?.drop();
+      setRun(answer);
     } catch (failure) {
       const refused =
         failure instanceof StudioRequestError && failure.outcome === "rejected";
+      const message = refused
+        ? failure.message
+        : "The request acknowledgement is unavailable. Retry the same request to recover its status.";
       setCanRestart(refused);
-      setError(
-        refused
-          ? failure.message
-          : "The request acknowledgement is unavailable. Retry the same request to recover its status.",
-      );
+      setError(message);
+      // Only a request whose outcome is unknown is kept; a refusal ends it.
+      if (!refused && current) held?.hold({ intent: current, message });
+      else held?.drop();
     } finally {
       submitting.current = false;
       setProgress("");
