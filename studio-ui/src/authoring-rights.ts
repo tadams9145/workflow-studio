@@ -13,11 +13,42 @@ export interface AuthoringRights {
   canImport: boolean;
 }
 
-/** The workflow types every author may build. Today that is the pricing review alone. */
-const certifiedTypes: readonly unknown[] = ["finance-acr-demo-v1"];
+// Type-only, so this module still loads on its own.
+import type { TypeCatalog } from "./workflow-types";
 
+/**
+ * The workflow ID the built-in pricing review type reserves. It is used only until the
+ * offered types have been read, so the pricing review opens as it always has meanwhile.
+ */
+const builtInReservations: readonly unknown[] = ["finance-acr-demo-v1"];
+
+/** True for a workflow ID the built-in type reserves, before the offered types are read. */
 export function isCertifiedType(workflowId: unknown): boolean {
-  return certifiedTypes.includes(workflowId);
+  return builtInReservations.includes(workflowId);
+}
+
+/**
+ * Whether a draft is a certified workflow type: it carries a type pin, or an offered type
+ * reserves its workflow ID. Without the offered types (`catalog` null) only the pin and the
+ * built-in reservation count. The server decides in the end; this only shapes the screen.
+ */
+export function isCertifiedDraft(
+  spec: { id: unknown; certified_type?: unknown } | null | undefined,
+  catalog: TypeCatalog | null,
+): boolean {
+  if (!spec || typeof spec.id !== "string" || !spec.id) return false;
+  const pin = spec.certified_type;
+  if (
+    pin &&
+    typeof pin === "object" &&
+    !Array.isArray(pin) &&
+    typeof (pin as { id?: unknown }).id === "string" &&
+    (pin as { id: string }).id
+  )
+    return true;
+  return catalog
+    ? catalog.types.some((type) => type.definition.workflow_id === spec.id)
+    : isCertifiedType(spec.id);
 }
 
 /**
@@ -53,11 +84,12 @@ export function authoringRights(
 export function importRefusal(
   permissions: readonly string[],
   workflowId: unknown,
+  /** Whether the imported workflow is a certified type; by default, the built-in reservation. */
+  certified: boolean = isCertifiedType(workflowId),
 ): string | null {
   if (!permissions.includes("author"))
     return "Your role cannot import workflows.";
-  return permissions.includes("author_uncertified") ||
-    isCertifiedType(workflowId)
+  return permissions.includes("author_uncertified") || certified
     ? null
     : "Your role can build certified workflow types only, so this workflow cannot be imported.";
 }
@@ -70,8 +102,9 @@ export async function importIfAllowed<T>(
   permissions: readonly string[],
   workflowId: unknown,
   send: () => Promise<T>,
+  certified: boolean = isCertifiedType(workflowId),
 ): Promise<T> {
-  const refused = importRefusal(permissions, workflowId);
+  const refused = importRefusal(permissions, workflowId, certified);
   if (refused) throw new Error(refused);
   return send();
 }

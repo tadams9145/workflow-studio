@@ -7,7 +7,13 @@ import { PricingRequester } from "./PricingRequester";
 import { findActiveRelease } from "./active-release";
 import { VersionBadge } from "./VersionBadge";
 import { useReleaseVersions } from "./pricing-versions";
-import { authoringRights, importIfAllowed, importRefusal } from "./authoring-rights";
+import {
+  authoringRights,
+  importIfAllowed,
+  importRefusal,
+  isCertifiedDraft,
+} from "./authoring-rights";
+import { readTypeCatalog, type TypeCatalog } from "./workflow-types";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -472,16 +478,23 @@ function StudioApp() {
     busyRef = useRef(false);
   const spec = draft?.spec;
   const isPricing = spec?.id === pricingWorkflowId;
-  // The pricing review is the certified type. Any other workflow is read-only for a
-  // person who may build certified types only.
+  // The offered certified types, read once per session and again each time Builder opens.
+  // Null until they have been read, or when they cannot be.
+  const [typeCatalog, setTypeCatalog] = useState<TypeCatalog | null>(null);
+  // A draft of a certified type carries its pin, or has an ID an offered type reserves. Any
+  // other workflow is read-only for a person who may build certified types only.
   const rights = authoringRights(
     identity.permissions,
-    spec ? { certified: isPricing } : null,
+    spec ? { certified: isCertifiedDraft(spec, typeCatalog) } : null,
   );
   const { canAuthor, certifiedOnly } = rights;
   // An import is judged by the workflow being imported, whatever workflow is open.
   const importRefused = importPreview &&
-    importRefusal(identity.permissions, importPreview.workflow?.id);
+    importRefusal(
+      identity.permissions,
+      importPreview.workflow?.id,
+      isCertifiedDraft(importPreview.workflow, typeCatalog),
+    );
   const nodeCount = spec?.nodes.length;
   useEffect(() => {
     const page = loading
@@ -639,6 +652,28 @@ function StudioApp() {
     },
     [],
   );
+  const inBuilder = view === "build";
+  const canRead = identity.permissions.includes("read");
+  // The identity the offered types were last read for.
+  const typesReadFor = useRef("");
+  useEffect(() => {
+    if (loading || !canRead) return;
+    // Read once for each identity, and again whenever Builder is opened.
+    if (!inBuilder && typesReadFor.current === reviewIdentity) return;
+    typesReadFor.current = reviewIdentity;
+    let current = true;
+    readTypeCatalog(api).then(
+      (read) => {
+        if (current) setTypeCatalog(read);
+      },
+      () => {
+        // What was read before stays; without it, only pins and the built-in reservation count.
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, loading, canRead, reviewIdentity, inBuilder]);
   // The release panel's versions. The heading describes the one the panel shows.
   const pricingVersions = useReleaseVersions(api, pricingWorkflowId,
     isPricing && !loading && view === "build" &&
@@ -3634,6 +3669,7 @@ function StudioApp() {
                     const refused = importRefusal(
                       identity.permissions,
                       preview.workflow?.id,
+                      isCertifiedDraft(preview.workflow, typeCatalog),
                     );
                     if (refused) throw new Error(refused);
                     if (!preview.valid)
@@ -3712,6 +3748,7 @@ function StudioApp() {
                               ...importRequest(importText),
                               decodeDraft,
                             ),
+                          isCertifiedDraft(importPreview?.workflow, typeCatalog),
                         );
                         setDraft(imported);
                         setWorkflows((old) => [imported, ...old]);
