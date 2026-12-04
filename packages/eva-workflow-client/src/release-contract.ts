@@ -4,7 +4,16 @@ import {
   sha256,
   wireFloat,
 } from "./canonical.js";
-import { draftOutput } from "./certified-types.js";
+import {
+  aiDraftField,
+  certifiedIssues,
+  deepFreeze,
+  draftOutput,
+  nodeKey,
+  roleKey,
+  sameValue,
+} from "./certified-types.js";
+import type { CertifiedType } from "./certified-types.js";
 import {
   array,
   boundedText,
@@ -18,8 +27,10 @@ import {
   object,
   outputPattern,
   requireValid,
+  safeLogicField,
   scalar,
 } from "./schema-wire.js";
+import type { Data } from "./schema-wire.js";
 import { StudioRequestError } from "./errors.js";
 import {
   digestPattern,
@@ -37,10 +48,13 @@ import {
 import { isWireTimestamp, jsonData } from "./wire.js";
 import type {
   Binding,
+  CertifiedTypeDefinition,
   FieldSpec,
   Operation,
   LogicFrozen,
   FrozenRelease,
+  TypePin,
+  TypeRole,
   WorkflowExtension,
   WorkflowBundle,
   Step,
@@ -232,6 +246,16 @@ function operation(value: unknown, key: string): Operation {
   return op;
 }
 
+function typePin(value: unknown): TypePin {
+  const pin = object(value, "id version digest");
+  requireValid(
+    matches(pin.id, namePattern) &&
+      integer(pin, "version", pin.version, 1, Number.MAX_SAFE_INTEGER) &&
+      matches(pin.digest, digestPattern),
+  );
+  return value as TypePin;
+}
+
 function workflow(
   value: unknown,
   workflowId: string,
@@ -242,8 +266,10 @@ function workflow(
     value,
     "schema_version id name description inputs example_input nodes edges" +
       (v4 ? " logic_definitions" : ""),
-    v4 ? "child_releases extensions" : "",
+    (v4 ? "child_releases extensions " : "") + "certified_type",
   );
+  // A workflow with no type leaves the entry out, so it keeps its digests.
+  if (Object.hasOwn(data, "certified_type")) typePin(data.certified_type);
   requireValid(
     data.id === workflowId &&
       boundedText(data.name, 80, 1) &&
@@ -384,7 +410,11 @@ type GraphShape = {
   review?: Step;
 };
 
-export type WorkflowShape = GraphShape & { dependencies: Dependencies };
+export type WorkflowShape = GraphShape & {
+  dependencies: Dependencies;
+  /** The definition this release carries, as the types known for checking its runs. */
+  types: readonly CertifiedType[];
+};
 
 type NodeContract = {
   inputs: FieldSpec[];
@@ -392,9 +422,12 @@ type NodeContract = {
   publishesDraft?: boolean;
 };
 
+// A certified type does not carry its operations. Its graphs are checked with
+// `operations` undefined: what an unknown operation accepts and returns is left to the
+// check that has it, and every other rule stands.
 function graph(
   spec: Workflow,
-  operations: Map<string, Operation>,
+  operations: Map<string, Operation> | undefined,
   contracts: Map<string, NodeContract>,
 ): GraphShape {
   const nodes = new Map(spec.nodes.map((node) => [node.id, node]));
@@ -462,9 +495,9 @@ function graph(
       review: "approved",
     };
     requireValid(ports === requiredPorts[node.kind]);
-    const op = node.operation ? operations.get(node.operation) : undefined;
+    const op = node.operation ? operations?.get(node.operation) : undefined;
     const contract = contracts.get(node.id);
-    if (node.kind === "operation") {
+    if (node.kind === "operation" && operations) {
       requireValid(op);
       used.add(op.id);
       if (op.connection === "scripted-model") drafts.add(node.id);
@@ -484,9 +517,12 @@ function graph(
       requireValid(nodes.get(edges[0].target)?.kind === "publish");
     const result: FieldSpec[] = [];
     for (const [name, binding] of Object.entries(node.bindings)) {
-      requireValid(
-        requiredSources.has(binding.source) && outputs.has(binding.source),
-      );
+      requireValid(requiredSources.has(binding.source));
+      const target = inputs?.find((field) => field.name === name);
+      requireValid(!inputs || target);
+      if (!operations && nodes.get(binding.source)?.kind === "operation")
+        continue;
+      requireValid(outputs.has(binding.source));
       const draft = drafts.has(binding.source);
       const derivedDraft = derivedDrafts.has(binding.source);
       if (draft || derivedDraft) {
@@ -499,14 +535,10 @@ function graph(
         if (node.kind === "publish") publishesDraft = true;
       }
       const field = resolve(outputs.get(binding.source)!, binding);
-      if (inputs) {
-        const target = inputs.find((field) => field.name === name);
+      if (target)
         requireValid(
-          target &&
-            (!target.required || field.required) &&
-            assignable(field, target),
+          (!target.required || field.required) && assignable(field, target),
         );
-      }
       if (node.kind === "condition") {
         requireValid(
           field.required &&
@@ -531,8 +563,210 @@ function graph(
     if (node.kind === "condition")
       outputs.set(node.id, fieldMap([{ name: "outcome", type: "string" }]));
   }
-  requireValid(used.size === operations.size && publishes.size);
+  requireValid(
+    (!operations || used.size === operations.size) && publishes.size,
+  );
   return { publishes, publishesDraft, review };
+}
+
+function typeRole(value: unknown): TypeRole {
+  const role = object(
+    value,
+    "role node label detail kind operation logic_id required ai_draft connect draft_use",
+  );
+  const named = (item: unknown) => item === null || matches(item, namePattern);
+  requireValid(
+    matches(role.role, namePattern) &&
+      matches(role.node, namePattern) &&
+      boundedText(role.label, 40, 1) &&
+      boundedText(role.detail, 200, 1) &&
+      boundedText(role.connect, 200, 1) &&
+      boundedText(role.draft_use, 200, 1) &&
+      ["condition", "operation", "review", "publish", "logic"].includes(
+        role.kind as string,
+      ) &&
+      named(role.operation) &&
+      named(role.logic_id) &&
+      typeof role.required === "boolean" &&
+      typeof role.ai_draft === "boolean",
+  );
+  // An operation role names its operation and a rule role its rule; no other role does.
+  // Only an operation can write an AI draft. The review and the saved result are required.
+  requireValid(
+    (role.kind === "operation") === (role.operation !== null) &&
+      (role.kind === "logic") === (role.logic_id !== null) &&
+      (!role.ai_draft || role.kind === "operation") &&
+      (role.required || (role.kind !== "review" && role.kind !== "publish")),
+  );
+  return value as TypeRole;
+}
+
+/**
+ * Read a certified type from its stored form and hold it to the policy every type keeps:
+ * each accepted graph is a valid workflow in which exactly one review comes before every
+ * saved result, the saved result carries exactly what the reviewer saw, and at most one
+ * block writes an AI draft, which is the step just before the review and is read by no
+ * block. Every entry is written out, so the digest of what is read is the type's pin.
+ * `dependencies` takes the digest checks of the rules pinned inside its graphs.
+ */
+function typeDefinition(
+  value: unknown,
+  dependencies: Dependencies,
+  strictPositions = true,
+): CertifiedTypeDefinition {
+  const data = object(
+    value,
+    "schema_version id version label noun description workflow_id code_prefix roles variants",
+  );
+  requireValid(
+    integer(data, "schema_version", data.schema_version, 1, 1) &&
+      matches(data.id, namePattern) &&
+      integer(data, "version", data.version, 1, Number.MAX_SAFE_INTEGER) &&
+      boundedText(data.label, 40, 1) &&
+      boundedText(data.noun, 40, 1) &&
+      boundedText(data.description, 400) &&
+      (data.workflow_id === null || matches(data.workflow_id, namePattern)) &&
+      matches(data.code_prefix, namePattern),
+  );
+  const roles = array(data.roles, 12, 2).map(typeRole);
+  const variants = array(data.variants, 4, 1).map((item) => {
+    const id = object(item).id;
+    requireValid(matches(id, namePattern));
+    const variant = workflow(item, id, strictPositions);
+    // Each graph is bounded as a workflow of its own.
+    const pinned = new Dependencies();
+    graph(
+      variant,
+      undefined,
+      dependencyNodes(variant, pinned, new Set(), 0, strictPositions),
+    );
+    dependencies.adopt(pinned);
+    return variant;
+  });
+
+  const distinct = (values: unknown[]) =>
+    new Set(values).size === values.length;
+  const count = (test: (role: TypeRole) => boolean) =>
+    roles.filter(test).length;
+  // Each role has its own name, block ID and kind or operation. A type has exactly one
+  // review and one saved result, and at most one AI draft.
+  requireValid(
+    distinct(roles.map((role) => role.role)) &&
+      distinct(roles.map((role) => role.node)) &&
+      distinct(roles.map(roleKey)) &&
+      count((role) => role.kind === "review") === 1 &&
+      count((role) => role.kind === "publish") === 1 &&
+      count((role) => role.ai_draft) <= 1,
+  );
+  const byNode = new Map(roles.map((role) => [role.node, role]));
+  const review = roles.find((role) => role.kind === "review")!;
+  const draft = roles.find((role) => role.ai_draft);
+  const optional = roles
+    .filter((role) => !role.required)
+    .map((role) => role.node);
+  const seen = new Set<string>();
+  const optionalSets = new Set<string>();
+  for (const variant of variants) {
+    const present = variant.nodes.map((node) => node.id);
+    requireValid(
+      // Every graph uses the reserved workflow ID and has the same request fields.
+      (data.workflow_id === null || variant.id === data.workflow_id) &&
+        sameValue(variant.inputs, variants[0].inputs) &&
+        variant.schema_version === variants[0].schema_version &&
+        // A graph contains exactly the type's blocks.
+        present.every((id) => byNode.has(id)) &&
+        roles.every((role) => !role.required || present.includes(role.node)),
+    );
+    for (const node of variant.nodes) {
+      requireValid(
+        nodeKey(node) === roleKey(byNode.get(node.id)!) &&
+          // The AI draft's place in the review packet is reserved.
+          (node.kind !== "review" ||
+            !Object.hasOwn(node.bindings, aiDraftField)),
+      );
+      // No operation can declare such a field, whatever the catalog says.
+      for (const [name, binding] of Object.entries(node.bindings))
+        requireValid(
+          [name, binding.field, ...(binding.path ?? [])].every(safeLogicField),
+        );
+    }
+    if (draft && present.includes(draft.node)) {
+      const before = variant.edges
+        .filter((edge) => edge.target === review.node)
+        .map((edge) => edge.source);
+      requireValid(
+        // The AI draft is the step just before the review, and no block reads it.
+        before.length === 1 &&
+          before[0] === draft.node &&
+          variant.nodes.every((node) =>
+            Object.values(node.bindings).every(
+              (binding) => binding.source !== draft.node,
+            ),
+          ),
+      );
+    }
+    for (const id of present) seen.add(id);
+    const blocks = optional.filter((id) => present.includes(id)).join("\n");
+    // Each graph has a different set of optional blocks.
+    requireValid(!optionalSets.has(blocks));
+    optionalSets.add(blocks);
+  }
+  requireValid(
+    // Every optional block appears in a graph, and none appears in all of them.
+    optional.every(
+      (id) =>
+        seen.has(id) &&
+        !variants.every((variant) =>
+          variant.nodes.some((node) => node.id === id),
+        ),
+    ),
+  );
+  return value as CertifiedTypeDefinition;
+}
+
+/**
+ * Read a certified type from its stored form and compute the pin a workflow of that type
+ * carries. The definition is frozen, so nothing done to it later changes what it accepts.
+ */
+export async function certifiedType(value: unknown): Promise<CertifiedType> {
+  try {
+    jsonData(value, 0, 64);
+    const dependencies = new Dependencies();
+    const definition = typeDefinition(value, dependencies);
+    await dependencies.verifyDigests();
+    const digest = await sha256(definition);
+    return deepFreeze({
+      pin: { id: definition.id, version: definition.version, digest },
+      definition,
+    });
+  } catch {
+    throw invalidRelease("Invalid certified type.");
+  }
+}
+
+/**
+ * Read the definition carried beside a workflow. A pinned workflow travels with exactly
+ * the definition its pin names, and a workflow with no pin with none, not even an empty
+ * entry. The pin's digest is that of the definition as written here; it is checked with
+ * the other digests.
+ */
+function carriedType(
+  spec: Workflow,
+  holder: Data,
+  dependencies: Dependencies,
+  strictPositions = true,
+): CertifiedType[] {
+  const pin = spec.certified_type;
+  requireValid(Object.hasOwn(holder, "certified_type") === (pin !== undefined));
+  if (!pin) return [];
+  const definition = typeDefinition(
+    holder.certified_type,
+    dependencies,
+    strictPositions,
+  );
+  requireValid(definition.id === pin.id && definition.version === pin.version);
+  dependencies.expect(pin.digest, definition);
+  return [{ pin, definition }];
 }
 
 const verified = new WeakMap<ReleaseContract, WorkflowShape>();
@@ -549,7 +783,11 @@ function releaseRecord(value: unknown): FrozenRelease {
     value,
     "id workflow_id version digest material created_at",
   );
-  const material = object(release.material, "spec operations team");
+  const material = object(
+    release.material,
+    "spec operations team",
+    "certified_type",
+  );
   requireValid(
     matches(release.id, releaseIdPattern) &&
       matches(release.workflow_id, namePattern) &&
@@ -573,7 +811,7 @@ function releaseGraph(
   ancestors: ReadonlySet<string>,
   depth: number,
   strictPositions = true,
-): GraphShape {
+): GraphShape & { types: CertifiedType[] } {
   const spec = workflow(
     release.material.spec,
     release.workflow_id,
@@ -584,11 +822,20 @@ function releaseGraph(
   const operations = new Map(
     entries.map(([id, item]) => [id, operation(item, id)]),
   );
-  return graph(
+  const shape = graph(
     spec,
     operations,
     dependencyNodes(spec, dependencies, ancestors, depth, strictPositions),
   );
+  // The governing type is the one carried here, or a built-in one for a reserved ID.
+  const types = carriedType(
+    spec,
+    object(release.material),
+    dependencies,
+    strictPositions,
+  );
+  requireValid(certifiedIssues(spec, operations, types).length === 0);
+  return { ...shape, types };
 }
 
 function dependencyNodes(
@@ -809,7 +1056,11 @@ async function validateBundle(
       integer(envelope, "version", envelope.version, 1, 2) &&
       matches(envelope.digest, digestPattern),
   );
-  const content = object(envelope.content, "workflow operations tests");
+  const content = object(
+    envelope.content,
+    "workflow operations tests",
+    "certified_type",
+  );
   const workflowData = object(content.workflow);
   requireValid(
     matches(workflowData.id, namePattern) &&
@@ -825,6 +1076,8 @@ async function validateBundle(
   }
   const dependencies = new Dependencies();
   graph(spec, operations, dependencyNodes(spec, dependencies));
+  const types = carriedType(spec, content, dependencies);
+  requireValid(certifiedIssues(spec, operations, types).length === 0);
   const scenarios = new Set<string>();
   for (const item of array(content.tests, 12)) {
     const scenario = object(item, "name inputs status expected_fields reason");
@@ -862,6 +1115,28 @@ export async function validateExtendedBundle(
   workflowId?: string,
 ): Promise<WorkflowBundle> {
   requireValid(object(value).version === 2);
+  return validateBundle(value, workflowId);
+}
+
+/** Whether a bundle names or carries a certified type, however the entry is written. */
+export function namesCertifiedType(bundle: unknown): boolean {
+  const entries = (value: unknown): Data =>
+    value && typeof value === "object" ? (value as Data) : {};
+  const content = entries(entries(bundle).content);
+  return (
+    Object.hasOwn(content, "certified_type") ||
+    Object.hasOwn(entries(content.workflow), "certified_type")
+  );
+}
+
+/**
+ * Check a bundle of either version in full. A version-1 bundle with no type is otherwise
+ * left to the Studio; one that names or carries a type is held to the type here as well.
+ */
+export async function validateCertifiedBundle(
+  value: unknown,
+  workflowId?: string,
+): Promise<WorkflowBundle> {
   return validateBundle(value, workflowId);
 }
 

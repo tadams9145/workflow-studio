@@ -70,6 +70,8 @@ import {
   parseReleaseDocument,
   releaseIdPattern,
   maxExtendedReleaseBytes,
+  namesCertifiedType,
+  validateCertifiedBundle,
   validateExtendedBundle,
   validateWorkflowPins,
 } from "./release-contract.js";
@@ -1113,6 +1115,9 @@ export class Client {
       );
       if (result.version === 2)
         return validateExtendedBundle(result, workflowId);
+      // A bundle that names or carries a certified type is held to that type.
+      if (namesCertifiedType(result))
+        return validateCertifiedBundle(result, workflowId);
       const content = record(result.content, [
         "workflow",
         "operations",
@@ -1272,6 +1277,8 @@ export class Client {
       } else {
         jsonData(bundle);
         if (bundle.content.workflow.schema_version === 4) throw new Error();
+        // A bundle that names or carries a certified type is checked before it is sent.
+        if (namesCertifiedType(bundle)) await validateCertifiedBundle(bundle);
       }
       workflowId = requestId(bundle.content.workflow.id);
     } catch {
