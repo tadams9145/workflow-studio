@@ -2,6 +2,7 @@ import {
   canonicalJson,
   parseWireJson,
   sha256,
+  wireCopy,
   wireFloat,
 } from "./canonical.js";
 import {
@@ -726,13 +727,18 @@ function typeDefinition(
 
 /**
  * Read a certified type from its stored form and compute the pin a workflow of that type
- * carries. The definition is frozen, so nothing done to it later changes what it accepts.
+ * carries. What is read, checked and kept is a private copy taken before the first wait
+ * and frozen all the way down, so nothing its owner does to the object given, then or
+ * later, changes what the type accepts.
  */
 export async function certifiedType(value: unknown): Promise<CertifiedType> {
   try {
     jsonData(value, 0, 64);
     const dependencies = new Dependencies();
-    const definition = typeDefinition(value, dependencies);
+    const definition = typeDefinition(
+      deepFreeze(wireCopy(value)),
+      dependencies,
+    );
     await dependencies.verifyDigests();
     const digest = await sha256(definition);
     return deepFreeze({

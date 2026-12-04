@@ -1277,8 +1277,12 @@ export class Client {
       } else {
         jsonData(bundle);
         if (bundle.content.workflow.schema_version === 4) throw new Error();
-        // A bundle that names or carries a certified type is checked before it is sent.
-        if (namesCertifiedType(bundle)) await validateCertifiedBundle(bundle);
+        if (namesCertifiedType(bundle)) {
+          // A bundle that names or carries a certified type is checked before it is
+          // sent, from a copy of its own, so what is sent is what was checked.
+          bundle = logicRequest(bundle, maxExtendedReleaseBytes);
+          await validateCertifiedBundle(bundle);
+        }
       }
       workflowId = requestId(bundle.content.workflow.id);
     } catch {

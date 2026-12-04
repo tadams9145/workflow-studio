@@ -20,6 +20,7 @@ import {
   builtinTypes,
   carriedTypes,
   certifiedIssues,
+  deepFreeze,
   TypeUnavailable,
 } from "./dist/certified-types.js";
 import { shippedTypes } from "./dist/certified-types.generated.js";
@@ -70,6 +71,33 @@ function partsOf(row) {
     return [material.spec, Object.values(material.operations), material];
   }
   return [wire.content.workflow, wire.content.operations, wire.content];
+}
+
+// A Studio that answers every request with one document, as its exact text.
+const respond = (text) => ({
+  status: 200,
+  text: async () => text,
+  json: async () => JSON.parse(text),
+});
+
+// A Studio that takes an imported bundle and keeps the document it was sent.
+function receiver() {
+  const sent = [];
+  const client = new Client(async (path, options) => {
+    const { document } = JSON.parse(options.body);
+    sent.push({ path, document });
+    const spec = JSON.parse(document).content.workflow;
+    return respond(
+      JSON.stringify({ spec, revision: 1, saved_at: "2026-11-17T00:00:00Z" }),
+    );
+  });
+  return { client, sent };
+}
+
+function everyValue(value, visit) {
+  visit(value);
+  if (value && typeof value === "object")
+    for (const item of Object.values(value)) everyValue(item, visit);
 }
 
 test("the table holds every row the Python SDK answered", () => {
@@ -179,9 +207,66 @@ test("a carried definition is held to every rule of a certified type, and pinned
       }
       const kind = await certifiedType(definition);
       assert.deepEqual(kind.pin, pin);
-      assert.equal(kind.definition, definition);
-      assert.ok(Object.isFrozen(kind) && Object.isFrozen(definition.variants));
+      // What is kept is a copy of its own, in the same bytes, frozen all the way down.
+      assert.notEqual(kind.definition, definition);
+      assert.equal(canonicalJson(kind.definition), canonicalJson(definition));
+      everyValue(kind, (value) => assert.ok(Object.isFrozen(value)));
     });
+});
+
+test("a definition is read from a private copy taken before the first wait", async () => {
+  const row = rows.get("tickets/release/with-summary");
+  const fresh = () => partsOf(row)[2].certified_type;
+  const written = canonicalJson(fresh());
+
+  // The caller changes its object while the digests are still being taken.
+  const mine = fresh();
+  const reading = certifiedType(mine);
+  mine.noun = "something else";
+  mine.roles.pop();
+  mine.variants[0].nodes[0].label = "Something else";
+  mine.variants.length = 1;
+  const kind = await reading;
+  assert.deepEqual(kind.pin, row.expect.carried.pin);
+  assert.equal(canonicalJson(kind.definition), written);
+  assert.equal(await sha256(kind.definition), kind.pin.digest);
+
+  // A container the caller froze is copied like any other, and the copy is frozen
+  // through it; the caller's own object is left as it was.
+  const shallow = Object.freeze(fresh());
+  const kept = await certifiedType(shallow);
+  everyValue(kept, (value) => assert.ok(Object.isFrozen(value)));
+  assert.ok(
+    !Object.isFrozen(shallow.roles) && !Object.isFrozen(shallow.variants),
+  );
+  assert.throws(() => kept.definition.roles.pop(), TypeError);
+  assert.throws(
+    () => (kept.definition.variants[0].nodes[0].equals = "x"),
+    TypeError,
+  );
+  shallow.roles.pop();
+  assert.equal(canonicalJson(kept.definition), written);
+
+  // Freezing goes all the way down, through a container that is frozen already.
+  const nested = deepFreeze(Object.freeze({ roles: [{ kind: "review" }] }));
+  everyValue(nested, (value) => assert.ok(Object.isFrozen(value)));
+});
+
+test("a bundle that names a type is sent as it was checked, whatever its owner does meanwhile", async () => {
+  const bundle = parseWireJson(textOf(rows.get("supplier/bundle/pinned")));
+  const written = canonicalJson(bundle);
+  const { client, sent } = receiver();
+  const importing = client.importBundle(bundle);
+  // These would each be refused, had they been there when the bundle was checked.
+  bundle.content.workflow.nodes.pop();
+  bundle.content.certified_type.noun = "something else";
+  delete bundle.content.workflow.certified_type;
+  assert.equal((await importing).revision, 1);
+  assert.deepEqual(
+    sent.map(({ path }) => path),
+    ["/api/imports"],
+  );
+  assert.equal(sent[0].document, written);
 });
 
 test("the client finds the same departures from a governing type as the SDK", async (t) => {

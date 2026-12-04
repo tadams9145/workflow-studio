@@ -52,8 +52,9 @@ const deterministicConnections: readonly unknown[] = [
   "synthetic-fixture",
 ];
 
+/** Freeze plain JSON all the way down, through containers that are already frozen. */
 export function deepFreeze<Value>(value: Value): Value {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+  if (value && typeof value === "object") {
     for (const item of Object.values(value)) deepFreeze(item);
     Object.freeze(value);
   }

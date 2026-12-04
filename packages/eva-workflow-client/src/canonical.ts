@@ -104,6 +104,11 @@ export function compactWireJson(value: unknown): string {
   return encodeJson(value, true, false);
 }
 
+/** A copy of plain JSON that shares nothing with it and keeps each number's written form. */
+export function wireCopy<Value>(value: Value): Value {
+  return parseWireJson(compactWireJson(value)) as Value;
+}
+
 export async function sha256(value: unknown): Promise<string> {
   const bytes = new TextEncoder().encode(canonicalJson(value));
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
