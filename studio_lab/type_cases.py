@@ -25,7 +25,7 @@ EVIDENCE = "type_release_evidence"
 PRICING = "pricing-review"
 
 
-class CaseRunRequest(Wire):
+class TypeCaseRunRequest(Wire):
     revision: Annotated[int, Field(ge=1)]
     cases: Annotated[list[ExampleCase], Field(min_length=3, max_length=12)]
 
@@ -84,11 +84,11 @@ class Evidence[CaseT: Wire, ResultT: Result, SummaryT: TypeSummary](Wire):
     recorded_at: str
 
 
-class CaseState(State[ExampleCase, TypeCaseResult, TypeSummary]):
+class TypeCaseState(State[ExampleCase, TypeCaseResult, TypeSummary]):
     pass
 
 
-class ReleaseEvidence(Evidence[ExampleCase, TypeCaseResult, TypeSummary]):
+class TypeReleaseEvidence(Evidence[ExampleCase, TypeCaseResult, TypeSummary]):
     pass
 
 
@@ -449,8 +449,8 @@ RECORDS = CaseRecords(
     "type",
     ExampleCase,
     RunRecord[TypeCaseResult],
-    CaseState,
-    ReleaseEvidence,
+    TypeCaseState,
+    TypeReleaseEvidence,
     lambda pack: list(pack.cases),
     type_summary.summarize,
 )
@@ -498,7 +498,7 @@ def snapshot_release(
 
 def release_evidence(
     s: Studio, team: str, actor: str, release_id: str
-) -> ReleaseEvidence | pricing_cases.ReleaseEvidence:
+) -> TypeReleaseEvidence | pricing_cases.ReleaseEvidence:
     from . import pricing_cases
 
     with s.lock:
@@ -512,15 +512,15 @@ def release_evidence(
                 "This release has no case evidence. Submit it again from the case panel.",
                 404,
             )
-        return ReleaseEvidence.model_validate(
+        return TypeReleaseEvidence.model_validate(
             RECORDS.release_evidence(s, team, release, actor).model_dump()
         )
 
 
 def run_type_cases(
-    s: Studio, team: str, actor: str, workflow_id: str, body: CaseRunRequest
-) -> CaseState:
-    return CaseState.model_validate(
+    s: Studio, team: str, actor: str, workflow_id: str, body: TypeCaseRunRequest
+) -> TypeCaseState:
+    return TypeCaseState.model_validate(
         RECORDS.run_tests(
             s, team, actor, workflow_id, body.revision, body.cases, run_cases
         ).model_dump()

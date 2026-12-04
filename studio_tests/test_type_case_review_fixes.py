@@ -118,3 +118,31 @@ def test_a_draft_can_rehearse_an_approved_rule_version_the_pack_does_not_ship(la
         )
     _refused(lab["analyst"].post(f"{CASES}/test", json=body), 409, "rule_unapproved")
     _refused(lab.publish(WORKFLOW, 1), 409, "rule_unapproved")
+
+
+def test_legacy_pricing_openapi_component_names(lab):
+    response = lab["analyst"].get("/api/openapi.json")
+    assert response.status_code == 200, response.text
+    schema = response.json()
+    paths = schema["paths"]
+    root = "/api/workflows/{workflow_id}/pricing-cases"
+    for method, path, model in (
+        ("get", root, "CaseState"),
+        ("post", f"{root}/test", "CaseState"),
+        ("post", f"{root}/confirm", "CaseState"),
+        ("get", "/api/releases/{release_id}/pricing-cases", "ReleaseEvidence"),
+    ):
+        content = paths[path][method]["responses"]["200"]["content"]["application/json"]
+        assert content["schema"]["$ref"] == f"#/components/schemas/{model}"
+    for action, model in (("test", "CaseRunRequest"), ("confirm", "ConfirmRequest")):
+        content = paths[f"{root}/{action}"]["post"]["requestBody"]["content"]["application/json"]
+        assert content["schema"]["$ref"] == f"#/components/schemas/{model}"
+    components = schema["components"]["schemas"]
+    # Finance already had a different CaseRun, so this name was qualified in the legacy API.
+    pricing_run = "studio_lab__pricing_cases__CaseRun"
+    assert components["ReleaseEvidence"]["properties"]["run"]["$ref"] == (
+        f"#/components/schemas/{pricing_run}"
+    )
+    assert components[pricing_run]["properties"]["results"]["items"]["$ref"] == (
+        "#/components/schemas/CaseResult"
+    )

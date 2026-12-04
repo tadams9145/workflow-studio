@@ -110,16 +110,16 @@ class FixtureSignIn(Wire):
     access_code: Annotated[str, Field(min_length=16, max_length=128)]
 
 
-class CasePanelResponse(RootModel[type_cases.CaseState | pricing_cases.CaseState]):
+class CasePanelResponse(RootModel[type_cases.TypeCaseState | pricing_cases.CaseState]):
     pass
 
 
-class CaseTestRequest(RootModel[type_cases.CaseRunRequest | pricing_cases.CaseRunRequest]):
+class CaseTestRequest(RootModel[type_cases.TypeCaseRunRequest | pricing_cases.CaseRunRequest]):
     pass
 
 
 class ReleaseEvidenceResponse(
-    RootModel[type_cases.ReleaseEvidence | pricing_cases.ReleaseEvidence]
+    RootModel[type_cases.TypeReleaseEvidence | pricing_cases.ReleaseEvidence]
 ):
     pass
 
@@ -869,10 +869,10 @@ def create_app(
     )
     def case_panel(
         workflow_id: str, revision: Annotated[int, Query(ge=1)], request: Request, team: Team
-    ) -> type_cases.CaseState | pricing_cases.CaseState:
+    ) -> type_cases.TypeCaseState | pricing_cases.CaseState:
         if pricing_cases.reserves(workflow_id):
             return pricing_cases.state(service, team, subject(request), workflow_id, revision)
-        return type_cases.CaseState.model_validate(
+        return type_cases.TypeCaseState.model_validate(
             type_cases.RECORDS.state(
                 service, team, subject(request), workflow_id, revision
             ).model_dump()
@@ -887,12 +887,12 @@ def create_app(
         payload: CaseTestRequest,
         request: Request,
         team: Team,
-    ) -> type_cases.CaseState | pricing_cases.CaseState:
+    ) -> type_cases.TypeCaseState | pricing_cases.CaseState:
         body = payload.root
         if pricing_cases.reserves(workflow_id):
             with service.lock:
                 finance.authorize(service, team, subject(request), "author")
-            if isinstance(body, type_cases.CaseRunRequest):
+            if isinstance(body, type_cases.TypeCaseRunRequest):
                 cases = []
                 for case in body.cases:
                     if (
@@ -917,7 +917,7 @@ def create_app(
                     )
                 body = pricing_cases.CaseRunRequest(revision=body.revision, cases=cases)
             return pricing_cases.run_tests(service, team, subject(request), workflow_id, body)
-        if not isinstance(body, type_cases.CaseRunRequest):
+        if not isinstance(body, type_cases.TypeCaseRunRequest):
             raise Denied(
                 "type_invalid_cases", "Supply the expectations for this type's observed fields."
             )
@@ -929,10 +929,10 @@ def create_app(
     )
     def confirm_type_cases(
         workflow_id: str, body: type_cases.ConfirmRequest, request: Request, team: Team
-    ) -> type_cases.CaseState | pricing_cases.CaseState:
+    ) -> type_cases.TypeCaseState | pricing_cases.CaseState:
         if pricing_cases.reserves(workflow_id):
             return pricing_cases.confirm(service, team, subject(request), workflow_id, body)
-        return type_cases.CaseState.model_validate(
+        return type_cases.TypeCaseState.model_validate(
             type_cases.RECORDS.confirm(
                 service, team, subject(request), workflow_id, body
             ).model_dump()
@@ -944,7 +944,7 @@ def create_app(
     )
     def type_release_evidence(
         release_id: ReleaseId, request: Request, team: Team
-    ) -> type_cases.ReleaseEvidence | pricing_cases.ReleaseEvidence:
+    ) -> type_cases.TypeReleaseEvidence | pricing_cases.ReleaseEvidence:
         return type_cases.release_evidence(service, team, subject(request), release_id)
 
     @app.get("/api/workflows/{workflow_id}/pricing-cases", response_model=pricing_cases.CaseState)
