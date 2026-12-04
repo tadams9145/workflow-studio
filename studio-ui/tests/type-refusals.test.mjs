@@ -168,3 +168,18 @@ test("a type that cannot be used is a refusal of the request, not an unknown out
   assert.equal(told.lost, false);
   assert.equal(told.message, "This workflow type is no longer offered here, so it cannot be used.");
 });
+
+test("a read the person's role may not make is told apart from a failure", () => {
+  // A type's read rule refuses with 403; a draft it hides answers as if it did not exist.
+  assert.equal(ui.readRefused(answered(403, "permission_denied", "x", false)), true);
+  assert.equal(ui.readRefused(answered(403, "logic_scope", "x", false)), true);
+  assert.equal(ui.readRefused(answered(404, "unavailable", "x", false)), true);
+  // Anything else is a failure to read, to be tried again.
+  assert.equal(ui.readRefused(answered(500, "service_unavailable", "x", false)), false);
+  assert.equal(ui.readRefused(new Error("Studio is unavailable.")), false);
+  assert.equal(ui.readRefused(undefined), false);
+  assert.equal(
+    ui.cannotOpen("This run's details"),
+    "This run's details could not be opened with the current workspace and identity.",
+  );
+});

@@ -18,6 +18,7 @@ import {
   versionStatusWords,
   type ListedVersion,
 } from "./version-status";
+import { cannotOpen, readRefused } from "./type-refusals";
 import "./pricing-cases.css";
 
 export interface ReleaseGovernance {
@@ -195,6 +196,8 @@ function ReleaseVersion({
   const [governance, setGovernance] = useState<ReleaseGovernance | null>(null);
   const [evidence, setEvidence] = useState<ReleaseEvidence<unknown, unknown> | null>(null);
   const [evidenceFailed, setEvidenceFailed] = useState(false);
+  // True when a typed version's evidence was refused for the person signed in.
+  const [evidenceRefused, setEvidenceRefused] = useState(false);
   const [error, setError] = useState("");
   // True when the status could not be read after a change, so no further change is offered.
   const [unchecked, setUnchecked] = useState(false);
@@ -230,8 +233,10 @@ function ReleaseVersion({
       (read) => {
         if (shown.current) setEvidence(read);
       },
-      () => {
-        if (shown.current) setEvidenceFailed(true);
+      (failure: unknown) => {
+        if (!shown.current) return;
+        setEvidenceFailed(true);
+        if (typed && readRefused(failure)) setEvidenceRefused(true);
       },
     );
     return () => {
@@ -322,7 +327,9 @@ function ReleaseVersion({
           ) : (
             <div className="pricing-release-evidence">
               <GovernanceView governance={governance} version={version} />
-              {evidenceFailed ? (
+              {evidenceRefused ? (
+                <p>{cannotOpen("The case evidence for this version")}</p>
+              ) : evidenceFailed ? (
                 <p className="pricing-error" role="alert">
                   The case evidence for this version could not be loaded. A
                   version cannot be activated without it. Reload the page to try

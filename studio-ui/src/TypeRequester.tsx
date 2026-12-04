@@ -4,6 +4,7 @@ import { Choice } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { requesterStatus, sinceOpened } from "./review-status";
 import { useActiveVersion, useRequestProgress } from "./request-progress";
+import { cannotOpen } from "./type-refusals";
 import {
   createTypeIntent,
   formDefaults,
@@ -93,7 +94,7 @@ export function TypeRequester({
       refresh,
       `Unable to check the active ${noun} version.`,
     );
-  const { review, reviewStatus, readError, clear } = useRequestProgress(
+  const { review, reviewStatus, readError, refused, clear } = useRequestProgress(
     api,
     run?.id,
     refresh,
@@ -287,10 +288,14 @@ export function TypeRequester({
                 <strong>Return reason</strong> {review.decision.reason}
               </p>
             )}
-            {readError && (
-              <p className="review-error" role="alert">
-                {readError}
-              </p>
+            {refused ? (
+              <p>{cannotOpen("This request's status")}</p>
+            ) : (
+              readError && (
+                <p className="review-error" role="alert">
+                  {readError}
+                </p>
+              )
             )}
             <div className="review-actions">
               <Button

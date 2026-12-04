@@ -697,6 +697,61 @@ try {
       .waitFor();
   });
 
+  // Hand-written: the ticket review type has no read rule of its own, so the refusal a type's
+  // read rule gives is written here, for one read each.
+  const refuseOnce = (role, test, status = 403, code = "permission_denied") =>
+    instead.push({
+      used: false,
+      test: (item) => item.role === role && item.method === "GET" && test(item.path),
+      answer: {
+        status,
+        body: { code, message: "This fixture identity does not have current permission." },
+      },
+    });
+  const cannotOpen = (thing) => `${thing} could not be opened with the current workspace and identity.`;
+
+  await part("a run's details the type's rule refuses show the plain unavailable state", async () => {
+    await requester.context().close();
+    const page = await signIn("requester");
+    const run = await studio("requester", "GET", `/api/runs/${runId}`);
+    refuseOnce("requester", (path) => path === `/api/releases/${run.body.release_id}/contract`);
+    await page.goto(`${origin}/#/runs/${runId}`);
+    await page.getByText(cannotOpen("This run's details")).waitFor({ timeout: 30000 });
+    assert.equal(await page.getByRole("region", { name: "Ticket review step history" }).count(), 0);
+    await page.context().close();
+  });
+
+  await part("a request status the type's rule refuses shows the plain unavailable state", async () => {
+    const page = await signIn("requester");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = page.locator("section", {
+      has: page.getByRole("heading", { name: "Ticket review request", exact: true }),
+    });
+    await button(panel, "Submit ticket review request").waitFor({ timeout: 30000 });
+    refuseOnce("requester", (path) => /^\/api\/runs\/run_[a-z0-9]+$/.test(path));
+    await button(panel, "Submit ticket review request").click();
+    await page.getByText(cannotOpen("This request's status")).waitFor({ timeout: 30000 });
+    assert.equal(
+      await page.getByText("Status could not be refreshed. Your submitted run remains available in Run history.").count(),
+      0,
+    );
+    await page.context().close();
+  });
+
+  await part("evidence and cases the type's rule refuses show the plain unavailable state", async () => {
+    const owner = await signIn("release-owner");
+    refuseOnce("release-owner", (path) => /^\/api\/releases\/rel_[a-z0-9]+\/evidence$/.test(path));
+    await owner.goto(`${origin}/#/workflows/ticket-desk`);
+    await owner.getByText(cannotOpen("The case evidence for this version")).waitFor({ timeout: 30000 });
+    assert.equal(await owner.getByText(/could not be loaded/).count(), 0);
+    await owner.context().close();
+    const page = await signIn("analyst");
+    refuseOnce("analyst", (path) => path === "/api/workflows/ticket-desk/cases", 404, "unavailable");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await page.getByText(cannotOpen("These cases")).waitFor({ timeout: 30000 });
+    await page.context().close();
+  });
+
   const typeList = (role) => (item) =>
     item.role === role && item.method === "GET" && item.path === "/api/workflow-types";
   const withoutTicket = (answer) => ({

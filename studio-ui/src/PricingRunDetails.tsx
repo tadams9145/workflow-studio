@@ -11,6 +11,7 @@ import {
   typedRelease,
 } from "./type-run";
 import { draftType, type TypeCatalog } from "./workflow-types";
+import { cannotOpen, readRefused } from "./type-refusals";
 import type {
   FrozenRelease,
   JsonValue,
@@ -28,6 +29,8 @@ type ModelEvidence = {
 type PricingReceipt = Receipt & { model?: ModelEvidence };
 type RunEvidence = {
   release?: FrozenRelease;
+  /** True when the release's contract read was refused for the person signed in. */
+  refused?: boolean;
   receipts: Map<string, PricingReceipt>;
   review?: ReviewRecord;
 };
@@ -68,7 +71,7 @@ export function PricingRunDetails({
       const [contract, receipts, review] = await Promise.all([
         api<{ release: FrozenRelease }>(
           `/releases/${run.release_id}/contract`,
-        ).catch(() => undefined),
+        ).catch((failure: unknown) => ({ refused: readRefused(failure) })),
         Promise.all(
           Object.entries(run.receipts).map(async ([node, id]) => {
             const receipt = await api<PricingReceipt>(
@@ -87,7 +90,8 @@ export function PricingRunDetails({
         setReadback({
           runId: run.id,
           evidence: {
-            release: contract?.release,
+            release: contract && "release" in contract ? contract.release : undefined,
+            refused: !!contract && "refused" in contract && contract.refused,
             receipts: new Map(
               receipts.filter(
                 (entry): entry is readonly [string, PricingReceipt] =>
@@ -116,6 +120,9 @@ export function PricingRunDetails({
   useEffect(() => {
     if (pinnedType) need?.(pinnedType);
   }, [pinnedType, need]);
+  // A run whose details its type's read rule refuses is said to be unavailable, plainly.
+  if (typed && evidence?.refused)
+    return <p className="run-empty">{cannotOpen("This run's details")}</p>;
   if (typed && !typedRelease(spec)) return null;
   const title = typed ? historyTitle(type) : "Pricing step history";
   const saved = typed ? savedFields(run) : [];

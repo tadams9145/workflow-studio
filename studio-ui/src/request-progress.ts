@@ -9,6 +9,7 @@ import {
   type ReviewStatusEntry,
 } from "./review-status";
 import type { ReviewRecord, Run } from "./types";
+import { readRefused } from "./type-refusals";
 
 /**
  * Follows a submitted request: reads its run, its review and the review's status until the
@@ -25,6 +26,8 @@ export function useRequestProgress(
     null,
   );
   const [readError, setReadError] = useState("");
+  // True once a read was refused for the person signed in, as a type's read rule may do.
+  const [refused, setRefused] = useState(false);
   // What the status reads made on this screen have established, and how many have started.
   const statuses = useRef(nothingHeld);
   const statusReads = useRef(0);
@@ -96,7 +99,8 @@ export function useRequestProgress(
         ) {
           timer = setTimeout(read, 2000);
         }
-      } catch {
+      } catch (failure) {
+        if (current && readRefused(failure)) setRefused(true);
         if (current)
           setReadError(
             "Status could not be refreshed. Your submitted run remains available in Run history.",
@@ -115,9 +119,10 @@ export function useRequestProgress(
     setReview(null);
     setReviewStatus(null);
     setReadError("");
+    setRefused(false);
   }, []);
 
-  return { review, reviewStatus, readError, clear };
+  return { review, reviewStatus, readError, refused, clear };
 }
 
 /**

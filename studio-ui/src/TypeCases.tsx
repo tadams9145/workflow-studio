@@ -27,7 +27,7 @@ import {
   type TypeCaseRun,
   type TypeCaseState,
 } from "./type-cases";
-import { refusal } from "./type-refusals";
+import { cannotOpen, readRefused, refusal } from "./type-refusals";
 import {
   heldCaseEdits,
   holdCaseEdits,
@@ -304,6 +304,8 @@ export function TypeCases({
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<"" | "run" | "confirm" | "submit">("");
   const [error, setError] = useState("");
+  // True when the cases were refused for the person signed in.
+  const [unreadable, setUnreadable] = useState(false);
   const [submitted, setSubmitted] = useState("");
   // The server's refusal of a missing expectation, placed beside each empty field.
   const [placed, setPlaced] = useState<Map<string, string>>(new Map());
@@ -337,10 +339,11 @@ export function TypeCases({
           setDirty(true);
         } else accept(next);
       })
-      .catch(
-        (failure: unknown) =>
-          current === sequence.current && setError(refusal(failure).message),
-      );
+      .catch((failure: unknown) => {
+        if (current !== sequence.current) return;
+        if (readRefused(failure)) setUnreadable(true);
+        else setError(refusal(failure).message);
+      });
     // Read once for each revision; the slot is looked at when the answer arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, workflowId, revision]);
@@ -425,7 +428,10 @@ export function TypeCases({
           {error}
         </p>
       )}
-      {!state && !error && <p className="pricing-meta">Loading cases…</p>}
+      {unreadable && <p>{cannotOpen("These cases")}</p>}
+      {!state && !error && !unreadable && (
+        <p className="pricing-meta">Loading cases…</p>
+      )}
       <p className="pricing-meta" role="status" aria-live="polite">
         {announced}
       </p>

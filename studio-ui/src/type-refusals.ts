@@ -104,3 +104,18 @@ export function refusal(failure: unknown): Refusal {
       : server;
   return { code, field: known?.field ?? null, message };
 }
+
+/**
+ * True when a read was refused for the person signed in: a type's read rule answers 403, and a
+ * draft or record it hides answers as if it did not exist. Such a read is not tried again.
+ */
+export function readRefused(failure: unknown): boolean {
+  if (!failure || typeof failure !== "object") return false;
+  const { statusCode, code } = failure as { statusCode?: unknown; code?: unknown };
+  return statusCode === 403 || (statusCode === 404 && code === "unavailable");
+}
+
+/** The plain state shown for something the person signed in may not read. */
+export function cannotOpen(thing: string): string {
+  return `${thing} could not be opened with the current workspace and identity.`;
+}
