@@ -1095,6 +1095,11 @@ def create_app(
                 409,
             )
 
+        def authorize_admission(pack: type_packs.TypePack) -> None:
+            reviews.authorize(service, team, actor, "submit")
+            pack.authorize(service, team, actor, "submit")
+            governance.require_active(service, team, release_id)
+
         with service.lock:
             release = service.release(team, release_id)
             kind = service.release_type(release)
@@ -1120,9 +1125,7 @@ def create_app(
                     raise conflict()
                 inputs = prior["inputs"]
             else:
-                reviews.authorize(service, team, actor, "submit")
-                pack.authorize(service, team, actor, "submit")
-                governance.require_active(service, team, release_id)
+                authorize_admission(pack)
                 try:
                     inputs = pack.build_input(form, service.clock())
                     spec = Workflow.model_validate(release["material"]["spec"])
@@ -1133,7 +1136,9 @@ def create_app(
                         "invalid_inputs", "Use values allowed by the request form."
                     ) from None
             # A key also used through the raw submission API must agree before any writes.
-            service._replay(team, release_id, inputs, key, durable=True, actor=actor, parent=None)
+            accepted = service._replay(
+                team, release_id, inputs, key, durable=True, actor=actor, parent=None
+            )
             if prior is None:
                 with service.joined():
                     service._insert(
@@ -1142,6 +1147,8 @@ def create_app(
                         team,
                         {"release_id": release_id, "form_digest": fingerprint, "inputs": inputs},
                     )
+            elif accepted is None:
+                authorize_admission(pack)
             pack.before_submit(service, team, actor, inputs)
             return service.submit(team, release_id, inputs, key, actor=actor)
 
