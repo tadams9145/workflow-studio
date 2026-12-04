@@ -2735,6 +2735,10 @@ summary > .lucide,
   gap: 8px;
   min-width: 0;
 }
+/* A step's status keeps its own width instead of stretching across the row. */
+.acr-evidence-findings > li[data-pricing-step] > [data-slot="badge"] {
+  justify-self: start;
+}
 .acr-route,
 .acr-evidence-findings > li {
   padding: 12px;
