@@ -132,3 +132,74 @@ export function createTypedDraft(
     body,
   );
 }
+
+/**
+ * The offered types as read for one identity. Each read is numbered, and only the latest read
+ * for the identity on screen may change what is held, so an older or another person's answer
+ * never replaces it.
+ */
+export interface TypeReads {
+  identity: string;
+  latest: number;
+  status: "loading" | "read" | "failed";
+  catalog: TypeCatalog | null;
+}
+
+export const noTypeReads: TypeReads = {
+  identity: "",
+  latest: 0,
+  status: "loading",
+  catalog: null,
+};
+
+export function startTypeRead(
+  state: TypeReads,
+  identity: string,
+  number: number,
+): TypeReads {
+  if (state.identity !== identity)
+    return { identity, latest: number, status: "loading", catalog: null };
+  // While the types are read again, what was read stays on screen.
+  return {
+    ...state,
+    latest: number,
+    status: state.catalog && state.status === "read" ? "read" : "loading",
+  };
+}
+
+export function finishTypeRead(
+  state: TypeReads,
+  identity: string,
+  number: number,
+  outcome: { catalog: TypeCatalog } | { failed: true },
+): TypeReads {
+  if (state.identity !== identity || state.latest !== number) return state;
+  return "catalog" in outcome
+    ? { ...state, status: "read", catalog: outcome.catalog }
+    : { ...state, status: "failed" };
+}
+
+/** The types read for this identity, or null when none have been. */
+export function catalogFor(state: TypeReads, identity: string): TypeCatalog | null {
+  return state.identity === identity ? state.catalog : null;
+}
+
+const PRICING_WORKFLOW_ID = "finance-acr-demo-v1";
+
+/**
+ * How a draft with a type pin may be opened: once its type is resolved for the person signed
+ * in ("typed"), not before ("loading"), and not at all when the types could not be read
+ * ("failed") or do not include its type ("not-offered"). A draft without a pin, and the
+ * pricing review, which keeps its own screens, are "none".
+ */
+export function pinnedView(
+  spec: { id: unknown; certified_type?: unknown },
+  state: TypeReads,
+  identity: string,
+): "none" | "loading" | "typed" | "failed" | "not-offered" {
+  if (!hasPin(spec) || spec.id === PRICING_WORKFLOW_ID) return "none";
+  if (state.identity !== identity) return "loading";
+  if (draftType(state.catalog, spec)) return "typed";
+  if (state.status === "loading") return "loading";
+  return state.status === "failed" ? "failed" : "not-offered";
+}

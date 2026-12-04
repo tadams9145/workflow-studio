@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from studio_lab import type_packs  # noqa: E402
 from studio_lab.api import create_app  # noqa: E402
-from studio_lab.demo_identities import seed_demo  # noqa: E402
+from studio_lab.demo_identities import PERMISSIONS, seed_demo  # noqa: E402
 from studio_lab.runtime import Studio  # noqa: E402
 from studio_tests import sample_type  # noqa: E402
 
@@ -48,7 +48,10 @@ try:
             studio, TEAM, sample_type.PACK, author="developer", approver="release-owner"
         )
         marker.write_text("installed")
-    app = create_app(studio)
+    # Each demo role has a synthetic access code, so a page can switch identity as a person would.
+    app = create_app(
+        studio, fixture_access={f"synthetic-{name}-switch": (TEAM, name) for name in PERMISSIONS}
+    )
     with TestClient(app) as client:
         token, session = app.state.sessions.mint(TEAM, role)
         client.cookies.set("studio_session", token)

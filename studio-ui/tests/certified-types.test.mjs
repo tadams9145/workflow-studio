@@ -158,3 +158,54 @@ test("the offered types are read once each, and a type that cannot be read is le
   assert.deepEqual(read.types, [ticket]);
   await assert.rejects(ui.readTypeCatalog(async () => { throw new Error("offline"); }));
 });
+
+test("type reads belong to one identity, and only the latest read for it counts", () => {
+  let state = ui.noTypeReads;
+  state = ui.startTypeRead(state, "lab:analyst", 1);
+  assert.equal(state.status, "loading");
+  state = ui.startTypeRead(state, "lab:analyst", 2);
+  // The later read answers first; the earlier answer, arriving after it, is ignored.
+  state = ui.finishTypeRead(state, "lab:analyst", 2, { catalog });
+  state = ui.finishTypeRead(state, "lab:analyst", 1, { catalog: { offered: [], types: [] } });
+  assert.equal(ui.catalogFor(state, "lab:analyst"), catalog);
+  assert.equal(state.status, "read");
+  // Another identity sees nothing of the first identity's types.
+  assert.equal(ui.catalogFor(state, "lab:reviewer"), null);
+  const next = ui.startTypeRead(state, "lab:reviewer", 3);
+  assert.equal(next.status, "loading");
+  assert.equal(ui.catalogFor(next, "lab:reviewer"), null);
+  // A late answer for the first identity does not land on the second.
+  assert.equal(ui.finishTypeRead(next, "lab:analyst", 2, { catalog }), next);
+});
+
+test("a failed read is told apart from one still loading", () => {
+  let state = ui.startTypeRead(ui.noTypeReads, "lab:analyst", 1);
+  state = ui.finishTypeRead(state, "lab:analyst", 1, { failed: true });
+  assert.equal(state.status, "failed");
+  // Reading again after a failure is loading again.
+  assert.equal(ui.startTypeRead(state, "lab:analyst", 2).status, "loading");
+  // A read again after success keeps what was read while it runs.
+  const read = ui.finishTypeRead(ui.startTypeRead(state, "lab:analyst", 2), "lab:analyst", 2, { catalog });
+  const again = ui.startTypeRead(read, "lab:analyst", 3);
+  assert.equal(again.status, "read");
+  assert.equal(ui.catalogFor(again, "lab:analyst"), catalog);
+});
+
+test("a pinned draft opens only once its type is resolved for the person signed in", () => {
+  const pinned = { id: "ticket-desk", certified_type: pin };
+  const loading = ui.startTypeRead(ui.noTypeReads, "lab:analyst", 1);
+  const read = ui.finishTypeRead(loading, "lab:analyst", 1, { catalog });
+  const failed = ui.finishTypeRead(loading, "lab:analyst", 1, { failed: true });
+  const other = ui.finishTypeRead(loading, "lab:analyst", 1, {
+    catalog: { offered: [pricing.definition], types: [pricing] },
+  });
+  assert.equal(ui.pinnedView(pinned, loading, "lab:analyst"), "loading");
+  assert.equal(ui.pinnedView(pinned, read, "lab:analyst"), "typed");
+  assert.equal(ui.pinnedView(pinned, failed, "lab:analyst"), "failed");
+  assert.equal(ui.pinnedView(pinned, other, "lab:analyst"), "not-offered");
+  // Read for someone else: still loading for this person.
+  assert.equal(ui.pinnedView(pinned, read, "lab:reviewer"), "loading");
+  // Drafts without a pin, and the pricing review, are not held back.
+  assert.equal(ui.pinnedView({ id: "plain" }, loading, "lab:analyst"), "none");
+  assert.equal(ui.pinnedView({ id: "finance-acr-demo-v1", certified_type: pricingPin }, loading, "lab:analyst"), "none");
+});

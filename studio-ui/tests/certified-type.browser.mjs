@@ -104,8 +104,12 @@ async function answered(test, from = 0, timeout = 60000) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
-/** One page signed in as one demo role. `drop` decides which answers are lost on the way. */
-async function signIn(role, drop = () => false) {
+/**
+ * One page signed in as one demo role. `drop` decides which answers are lost on the way. When
+ * the page switches identity, its later requests are answered for the role it switched to.
+ */
+async function signIn(signedIn, drop = () => false) {
+  let role = signedIn;
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },
     serviceWorkers: "block",
@@ -152,6 +156,8 @@ async function signIn(role, drop = () => false) {
       record.body = answer.body;
     }
     answers.push(record);
+    if (url.pathname === "/api/session/identity" && answer.status === 200)
+      role = answer.body.subject;
     if (drop(method, url.pathname, answer.status))
       return route.abort("connectionreset");
     return route.fulfill({ status: answer.status, json: answer.body }).catch(() => undefined);
@@ -482,6 +488,93 @@ try {
     const draft = details.locator(".result-field", { hasText: "AI summary (draft)" });
     await draft.getByText("AI draft", { exact: true }).waitFor();
     await draft.getByText("Shown to the reviewer only. It was not saved.").waitFor();
+  });
+
+  const typeList = (role) => (item) =>
+    item.role === role && item.method === "GET" && item.path === "/api/workflow-types";
+  const withoutTicket = (answer) => ({
+    body: answer.body.filter((item) => item.id !== "ticket-review"),
+  });
+
+  await part("only the latest read of the offered types counts", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await typeHeading(page).waitFor({ timeout: 30000 });
+    // An earlier read is held back; a later one answers first.
+    const earlier = holdNext(typeList("analyst"));
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await earlier.seen;
+    const from = answers.length;
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await answered((item) => item.role === "analyst" && item.path === "/api/workflow-types/ticket-review", from);
+    await typeHeading(page).waitFor();
+    // The earlier answer arrives last and, rewritten here to leave the ticket review out, would
+    // make the draft unavailable if it were used.
+    const after = answers.length;
+    earlier.release(withoutTicket);
+    await answered((item) => item.role === "analyst" && item.path === "/api/workflow-types/pricing-review", after);
+    await page.waitForTimeout(500);
+    assert.equal(await typeHeading(page).count(), 1);
+    assert.equal(await page.getByRole("heading", { name: "Workflow type unavailable" }).count(), 0);
+    await page.context().close();
+  });
+
+  await part("a pinned draft whose type is not offered or cannot be read cannot be edited", async () => {
+    const page = await signIn("analyst");
+    // Rewritten here: this Studio no longer offers the ticket review.
+    const missing = holdNext(typeList("analyst"));
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await missing.seen;
+    missing.release(withoutTicket);
+    await page.getByRole("heading", { name: "Workflow type unavailable" }).waitFor({ timeout: 30000 });
+    await page
+      .getByText("This workflow's type is not offered here, so it cannot be edited.")
+      .waitFor();
+    assert.equal(await button(page, "Save draft").count(), 0);
+    assert.equal(await button(page, "Publish version").count(), 0);
+    assert.equal(await page.getByRole("complementary", { name: "Step library" }).count(), 0);
+    assert.equal(await typeHeading(page).count(), 0);
+    // Rewritten here: the read fails, which is told apart from a type that is not offered.
+    const failing = holdNext(typeList("analyst"));
+    await button(page, "Try again").click();
+    await failing.seen;
+    failing.release(() => ({
+      status: 503,
+      body: { code: "service_unavailable", message: "Studio is unavailable." },
+    }));
+    await page
+      .getByText("The workflow types could not be read, so this workflow cannot be opened yet.")
+      .waitFor({ timeout: 30000 });
+    await button(page, "Try again").click();
+    await typeHeading(page).waitFor({ timeout: 30000 });
+    await page.context().close();
+  });
+
+  await part("after a change of identity the previous person's types are not used", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await typeHeading(page).waitFor({ timeout: 30000 });
+    const theirs = holdNext(typeList("reviewer"));
+    await button(page, "Switch fixture identity").click();
+    const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+    await dialog.getByLabel("Fixture access code").fill("synthetic-reviewer-switch");
+    await button(dialog, "Use fixture identity").click();
+    await dialog.waitFor({ state: "hidden", timeout: 30000 });
+    await theirs.seen;
+    await page.evaluate(() => {
+      window.location.hash = "#/workflows/ticket-desk";
+    });
+    // Until the reviewer's own read answers, the draft waits rather than using the analyst's.
+    await page.getByText("Opening the workflow type…").waitFor({ timeout: 30000 });
+    assert.equal(await typeHeading(page).count(), 0);
+    theirs.release();
+    await page.getByText("Opening the workflow type…").waitFor({ state: "detached", timeout: 30000 });
+    // The reviewer may not build or request it: the analyst's builder is not shown.
+    assert.equal(await typeHeading(page).count(), 0);
+    assert.equal(await page.getByRole("region", { name: "Example cases" }).count(), 0);
+    await page.context().close();
   });
 
   await part("a draft missing a required block shows the server's problems where they belong", async () => {

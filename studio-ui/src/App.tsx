@@ -14,11 +14,15 @@ import {
   isCertifiedDraft,
 } from "./authoring-rights";
 import {
+  catalogFor,
   createTypedDraft,
   draftType,
-  hasPin,
+  finishTypeRead,
+  noTypeReads,
+  pinnedView,
   readTypeCatalog,
-  type TypeCatalog,
+  startTypeRead,
+  type TypeReads,
 } from "./workflow-types";
 import { TypeBuilder } from "./TypeBuilder";
 import { TypeCaseResults, TypeCases } from "./TypeCases";
@@ -496,23 +500,27 @@ function StudioApp() {
     busyRef = useRef(false);
   const spec = draft?.spec;
   const isPricing = spec?.id === pricingWorkflowId;
-  // The offered certified types, read once per session and again each time Builder opens.
-  // Null until they have been read, or when they cannot be.
-  const [typeCatalog, setTypeCatalog] = useState<TypeCatalog | null>(null);
-  // True once the first read of the offered types has been answered or has failed.
-  const [typesSettled, setTypesSettled] = useState(false);
+  // The offered certified types, read once for each identity and again each time Builder
+  // opens. Only the latest read for the identity signed in counts.
+  const [typeReads, setTypeReads] = useState<TypeReads>(noTypeReads);
+  // The types read for the person signed in; null until they have been read.
+  const typeCatalog = catalogFor(typeReads, reviewIdentity);
+  // A pinned draft opens only once its type is resolved for the person signed in.
+  const pinned = spec ? pinnedView(spec, typeReads, reviewIdentity) : "none";
+  const typeUnread = pinned === "loading";
+  const typeUnavailable = pinned === "failed" || pinned === "not-offered";
   // A draft of a certified type carries its pin, or has an ID an offered type reserves. Any
   // other workflow is read-only for a person who may build certified types only.
   const rights = authoringRights(
     identity.permissions,
     spec ? { certified: isCertifiedDraft(spec, typeCatalog) } : null,
   );
-  const { canAuthor, certifiedOnly } = rights;
+  // A pinned draft whose type is not resolved cannot be changed or published from here.
+  const canAuthor = rights.canAuthor && !typeUnread && !typeUnavailable;
+  const { certifiedOnly } = rights;
   // The offered type of the open draft, other than the pricing review, which keeps its own
-  // screens. A draft pinned to a type this Studio does not offer opens in the general builder.
+  // screens.
   const typedType = isPricing ? undefined : draftType(typeCatalog, spec);
-  // A pinned draft waits for the offered types rather than opening in the general builder.
-  const typeUnread = !isPricing && !typesSettled && hasPin(spec ?? {});
   // An import is judged by the workflow being imported, whatever workflow is open.
   const importRefused = importPreview &&
     importRefusal(
@@ -683,28 +691,35 @@ function StudioApp() {
   );
   const inBuilder = view === "build";
   const canRead = identity.permissions.includes("read");
-  // The identity the offered types were last read for.
+  // The identity the offered types were last read for, and how many reads have started.
   const typesReadFor = useRef("");
+  const typeReadNumber = useRef(0);
+  // Raised by Try again on an unavailable workflow type.
+  const [typeRetries, setTypeRetries] = useState(0);
+  const typesRetried = useRef(0);
   useEffect(() => {
     if (loading || !canRead) return;
-    // Read once for each identity, and again whenever Builder is opened.
-    if (!inBuilder && typesReadFor.current === reviewIdentity) return;
+    // Read once for each identity, again whenever Builder is opened, and on Try again.
+    if (
+      !inBuilder &&
+      typesReadFor.current === reviewIdentity &&
+      typesRetried.current === typeRetries
+    )
+      return;
     typesReadFor.current = reviewIdentity;
-    const readFor = reviewIdentity;
+    typesRetried.current = typeRetries;
+    const identity = reviewIdentity;
+    const number = ++typeReadNumber.current;
+    setTypeReads((state) => startTypeRead(state, identity, number));
     readTypeCatalog(api).then(
-      (read) => {
-        // An answer read for an identity that has since changed is dropped.
-        if (typesReadFor.current === readFor) {
-          setTypeCatalog(read);
-          setTypesSettled(true);
-        }
-      },
-      () => {
-        // What was read before stays; without it, only pins and the built-in reservation count.
-        if (typesReadFor.current === readFor) setTypesSettled(true);
-      },
+      (catalog) =>
+        setTypeReads((state) => finishTypeRead(state, identity, number, { catalog })),
+      () =>
+        setTypeReads((state) =>
+          finishTypeRead(state, identity, number, { failed: true }),
+        ),
     );
-  }, [api, loading, canRead, reviewIdentity, inBuilder]);
+  }, [api, loading, canRead, reviewIdentity, inBuilder, typeRetries]);
   // The release panel's versions. The heading describes the one the panel shows.
   // A typed workflow's versions use the same panel, with its own evidence and results.
   const pricingVersions = useReleaseVersions(api,
@@ -1553,7 +1568,8 @@ function StudioApp() {
             </div>
           </div>
         )}
-        {!loading && spec && showWorkflowContext && !isPricing && !typedType && (
+        {!loading && spec && showWorkflowContext && !isPricing && !typedType &&
+          pinned === "none" && (
           <fieldset
             className="heading-actions"
             aria-label="Workflow actions"
@@ -2043,6 +2059,23 @@ function StudioApp() {
                     Return to current draft
                   </Button>
                 )}
+              </div>
+            </section>
+          ) : view === "build" && typeUnavailable ? (
+            <section className="run-empty" aria-labelledby="type-unavailable-title">
+              <div>
+                <h2 id="type-unavailable-title">Workflow type unavailable</h2>
+                <p role="alert">
+                  {pinned === "failed"
+                    ? "The workflow types could not be read, so this workflow cannot be opened yet."
+                    : "This workflow's type is not offered here, so it cannot be edited."}
+                </p>
+                <Button
+                  variant="outline"
+                  onClick={() => setTypeRetries((count) => count + 1)}
+                >
+                  Try again
+                </Button>
               </div>
             </section>
           ) : view === "build" && typeUnread ? (
