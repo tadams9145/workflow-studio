@@ -90,7 +90,9 @@ def _settings(
         if pin is not None:
             if not legacy and node.logic is not None:
                 lines.append(f"Applies the rule {node.logic.id}, version {node.logic.version}")
-            lines.append(f"Pinned dependency {digest(pin)}")
+                lines.append(f"Pinned dependency {node.logic.digest}")
+            else:
+                lines.append(f"Pinned dependency {digest(pin)}")
     return lines
 
 

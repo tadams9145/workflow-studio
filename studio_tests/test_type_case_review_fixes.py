@@ -146,3 +146,13 @@ def test_legacy_pricing_openapi_component_names(lab):
     assert components[pricing_run]["properties"]["results"]["items"]["$ref"] == (
         "#/components/schemas/CaseResult"
     )
+
+
+def test_summary_identifies_the_exact_pinned_rule_digest(lab):
+    from studio_tests import sample_type
+    from studio_tests.test_type_cases_api import create, panel
+
+    create(lab)
+    summary = panel(lab)["summary"]
+    rule = next(block for block in summary["blocks"] if block["kind"] == "logic")
+    assert f"Pinned dependency {sample_type.rule().digest}" in rule["settings"]
