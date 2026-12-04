@@ -1,0 +1,255 @@
+// Editing a certified type's example cases, and reading the server's case state for the screen.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { build } from "../node_modules/esbuild/lib/main.js";
+
+const root = new URL("..", import.meta.url).pathname;
+const {
+  outputFiles: [bundle],
+} = await build({
+  stdin: {
+    contents: `export * from "./src/type-cases.ts";`,
+    resolveDir: root,
+    loader: "ts",
+  },
+  absWorkingDir: root,
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  write: false,
+  logLevel: "silent",
+});
+const ui = await import(
+  `data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}`
+);
+
+const form = [
+  { name: "age_minutes", label: "Age in minutes", kind: "text", default: "10", choices: [] },
+  {
+    name: "severity",
+    label: "Severity",
+    kind: "choice",
+    default: "normal",
+    choices: [
+      { value: "normal", label: "Normal" },
+      { value: "critical", label: "Critical" },
+    ],
+  },
+];
+const observed = [{ name: "queue", label: "Queue", path: ["queue"], choices: [] }];
+const formCase = {
+  name: "new-ticket",
+  form: { age_minutes: "0" },
+  inputs: null,
+  action: "approve",
+  expected_outcome: "approved",
+  expected: { queue: "standard" },
+};
+const requestCase = {
+  name: "stored-request",
+  form: null,
+  inputs: { age_minutes: 5, severity: "normal" },
+  action: "reject",
+  expected_outcome: "returned",
+  expected: {},
+};
+
+test("a case with form values is edited through the form; a complete request is read-only", () => {
+  assert.equal(ui.caseMode(formCase), "form");
+  assert.equal(ui.caseMode(requestCase), "request");
+  assert.deepEqual(ui.editableParts(formCase), [
+    "name",
+    "form",
+    "action",
+    "expected_outcome",
+    "expected",
+  ]);
+  assert.deepEqual(ui.editableParts(requestCase), [
+    "name",
+    "action",
+    "expected_outcome",
+    "expected",
+  ]);
+});
+
+test("a form value left out of a case shows the form's default", () => {
+  assert.equal(ui.formValue(formCase, form[0]), "0");
+  assert.equal(ui.formValue(formCase, form[1]), "normal");
+  const edited = ui.setFormValue(formCase, form[1], "critical");
+  assert.deepEqual(edited.form, { age_minutes: "0", severity: "critical" });
+  assert.deepEqual(formCase.form, { age_minutes: "0" }, "the original is unchanged");
+  // A complete request has no form to change.
+  assert.equal(ui.setFormValue(requestCase, form[0], "3"), requestCase);
+});
+
+test("an expected value can be stated, changed or left unstated", () => {
+  assert.deepEqual(ui.setExpected(formCase, "queue", "urgent").expected, { queue: "urgent" });
+  assert.deepEqual(ui.setExpected(formCase, "queue", "").expected, {});
+  assert.deepEqual(ui.setExpected(requestCase, "queue", "standard").expected, {
+    queue: "standard",
+  });
+});
+
+test("a new case uses the form's defaults and a name no other case has", () => {
+  const added = ui.newCase(form, [formCase, { ...formCase, name: "case-2" }]);
+  assert.deepEqual(added, {
+    name: "case-3",
+    form: { age_minutes: "10", severity: "normal" },
+    inputs: null,
+    action: "approve",
+    expected_outcome: "approved",
+    expected: {},
+  });
+  assert.equal(ui.newCase(form, [{ ...formCase, name: "case-3" }, formCase, formCase]).name, "case-4");
+});
+
+test("the cases sent keep only the request each case has", () => {
+  assert.deepEqual(ui.casesBody(4, [formCase, requestCase]), {
+    revision: 4,
+    cases: [
+      {
+        name: "new-ticket",
+        form: { age_minutes: "0" },
+        action: "approve",
+        expected_outcome: "approved",
+        expected: { queue: "standard" },
+      },
+      {
+        name: "stored-request",
+        inputs: { age_minutes: 5, severity: "normal" },
+        action: "reject",
+        expected_outcome: "returned",
+        expected: {},
+      },
+    ],
+  });
+});
+
+test("problems the screen can name before sending: the number of cases and their names", () => {
+  assert.deepEqual(ui.caseProblems([formCase, formCase]), [
+    "Write between 3 and 12 cases.",
+    "new-ticket: give every case its own name.",
+  ]);
+  assert.deepEqual(
+    ui.caseProblems([formCase, { ...formCase, name: "Bad name" }, { ...formCase, name: "c" }]),
+    ["Bad name: use lower-case letters, digits, dots or dashes for the name."],
+  );
+  assert.deepEqual(ui.caseProblems([formCase, { ...formCase, name: "b" }, { ...formCase, name: "c" }]), []);
+});
+
+const run = {
+  mode: "synthetic/offline",
+  revision: 2,
+  results_digest: "r".repeat(64),
+  ran_by: "analyst",
+  ran_at: "2026-12-04T17:50:00Z",
+  results: [
+    {
+      name: "aging-ticket",
+      passed: false,
+      action: "approve",
+      expected_outcome: "approved",
+      actual_outcome: "approved",
+      status: "completed",
+      failures: ["Expected queue to be standard, but it was urgent."],
+      expected: { queue: "standard" },
+      observed: { queue: "urgent" },
+    },
+    {
+      name: "held",
+      passed: false,
+      action: "reject",
+      expected_outcome: "returned",
+      actual_outcome: null,
+      status: "blocked",
+      failures: ["The run ended as blocked before a decision was recorded."],
+      expected: {},
+      observed: { queue: null },
+    },
+  ],
+};
+
+test("each result is read as the server judged it, with expectations beside observations", () => {
+  assert.deepEqual(ui.resultRows(run, observed), [
+    {
+      name: "aging-ticket",
+      passed: false,
+      action: "Approve",
+      outcome: "Approved",
+      expectedOutcome: "Approved",
+      values: [{ label: "Queue", expected: "standard", observed: "urgent" }],
+      failures: ["Expected queue to be standard, but it was urgent."],
+    },
+    {
+      name: "held",
+      passed: false,
+      action: "Return",
+      outcome: "Not decided (blocked)",
+      expectedOutcome: "Returned",
+      values: [{ label: "Queue", expected: "Not stated", observed: "None" }],
+      failures: ["The run ended as blocked before a decision was recorded."],
+    },
+  ]);
+});
+
+const state = (more = {}) => ({
+  workflow_id: "ticket-desk",
+  revision: 2,
+  cases: [formCase],
+  edited_by: null,
+  edited_at: null,
+  run,
+  confirmation: null,
+  summary: { digest: "s".repeat(64) },
+  can_confirm: true,
+  ready: false,
+  blockers: ["Read and confirm the summary for these results."],
+  ...more,
+});
+
+test("the screen follows the server's state and never runs ahead of unsaved case edits", () => {
+  assert.deepEqual(ui.caseStateView(state(), false), {
+    blockers: ["Read and confirm the summary for these results."],
+    canConfirm: true,
+    canSubmit: true,
+  });
+  // Edited cases must be run again before anything else.
+  assert.deepEqual(ui.caseStateView(state(), true), {
+    blockers: ["Run the changed cases."],
+    canConfirm: false,
+    canSubmit: false,
+  });
+  // The server's threshold decides whether a summary may be confirmed.
+  assert.equal(ui.caseStateView(state({ can_confirm: false }), false).canConfirm, false);
+  // A summary confirmed for these results is not offered again.
+  const confirmed = {
+    revision: 2,
+    results_digest: run.results_digest,
+    summary_digest: "s".repeat(64),
+    confirmed_by: "analyst",
+    confirmed_at: "2026-12-04T17:51:00Z",
+  };
+  assert.equal(ui.caseStateView(state({ confirmation: confirmed }), false).canConfirm, false);
+  assert.equal(ui.caseStateView(state({ run: null }), false).canConfirm, false);
+  assert.deepEqual(ui.caseStateView(null, false), { blockers: [], canConfirm: false, canSubmit: false });
+});
+
+test("each case route is sent where the server expects it", async () => {
+  const sent = [];
+  const api = async (path, method = "GET", body) => {
+    sent.push([path, method, body]);
+    return state();
+  };
+  await ui.readCases(api, "ticket desk", 2);
+  await ui.runCases(api, "ticket desk", 2, [formCase]);
+  await ui.confirmCases(api, "ticket desk", state());
+  assert.deepEqual(sent, [
+    ["/workflows/ticket%20desk/cases?revision=2", "GET", undefined],
+    ["/workflows/ticket%20desk/cases/test", "POST", ui.casesBody(2, [formCase])],
+    [
+      "/workflows/ticket%20desk/cases/confirm",
+      "POST",
+      { revision: 2, results_digest: run.results_digest, summary_digest: "s".repeat(64) },
+    ],
+  ]);
+});

@@ -209,6 +209,57 @@ try {
     await analyst.getByText("Draft saved in Studio.").waitFor();
   });
 
+  const cases = analyst.getByRole("region", { name: "Example cases" }).or(
+    analyst.locator("section", { has: analyst.getByRole("heading", { name: "Example cases", exact: true }) }),
+  );
+  const caseGroup = (number) => cases.getByRole("group", { name: `Case ${number}`, exact: true });
+  const results = () => analyst.getByRole("region", { name: "Case results" });
+
+  await part("an analyst edits a case, runs the rehearsal and reads the server's judgement", async () => {
+    await caseGroup(2).waitFor({ timeout: 30000 });
+    // A starting case keeps form values, so its request is edited through the type's form.
+    const age = caseGroup(2).getByRole("textbox", { name: "Age in minutes" });
+    assert.equal(await age.inputValue(), "50");
+    await age.fill("70");
+    await caseGroup(2).getByRole("combobox", { name: "Severity" }).waitFor();
+    await cases.getByText("Cases changed. Run them again to update results.").waitFor();
+    await button(cases, "Run cases").click();
+    const aging = results().getByRole("row", { name: /aging-ticket/ });
+    await aging.waitFor({ timeout: 60000 });
+    assert.match(await aging.innerText(), /urgent \(expected standard\)/);
+    assert.match(await aging.innerText(), /Failed/);
+    await aging.getByText("Expected queue to be standard, but it was urgent.").waitFor();
+    await cases.getByText("At least three cases must pass.").waitFor();
+    // The expectation is corrected; the server then passes every case.
+    await caseGroup(2).getByRole("textbox", { name: "Expected queue" }).fill("urgent");
+    await button(cases, "Run cases").click();
+    await results().getByRole("row", { name: /aging-ticket/ }).getByText("Passed").waitFor({ timeout: 60000 });
+    assert.equal(await results().getByText("Failed").count(), 0);
+    const summary = analyst.getByRole("region", { name: "Plain-language summary" });
+    await summary.getByRole("heading", { name: "Ticket desk" }).waitFor();
+    await summary.getByText(/Draft a ticket summary \(draft\)/).first().waitFor();
+    await summary.getByText("Written by code from the workflow definition. No model wrote it.").waitFor();
+  });
+
+  await part("submitting before the summary is confirmed is refused by the gate in plain words", async () => {
+    await cases.getByText("Read and confirm the summary for these results.").waitFor();
+    await button(cases, "Submit for activation").click();
+    await cases
+      .getByRole("alert")
+      .getByText(
+        "This workflow cannot be submitted yet. Read and confirm the summary for these results.",
+      )
+      .waitFor({ timeout: 30000 });
+  });
+
+  await part("an analyst confirms the summary and submits the draft", async () => {
+    await button(cases, "I have read the summary and it does what I meant").click();
+    await cases.getByText(/^Summary confirmed by analyst at /).waitFor({ timeout: 30000 });
+    await cases.getByText("Ready to submit for activation.").waitFor();
+    await button(cases, "Submit for activation").click();
+    await analyst.getByText("Version 1 submitted for activation.").waitFor({ timeout: 30000 });
+  });
+
   await part("a draft missing a required block shows the server's problems where they belong", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-broken`);

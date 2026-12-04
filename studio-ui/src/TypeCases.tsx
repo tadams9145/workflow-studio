@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CircleCheck, CircleX, Play, Plus, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Choice, Field } from "@/components/ui/field";
+import { Blockers, SummaryView } from "./PricingCases";
+import {
+  actionWords,
+  caseMode,
+  caseProblems,
+  caseStateView,
+  confirmCases,
+  formValue,
+  MAX_CASES,
+  MIN_CASES,
+  newCase,
+  outcomeWords,
+  readCases,
+  resultRows,
+  runCases,
+  setExpected,
+  setFormValue,
+  type TypeCaseRun,
+  type TypeCaseState,
+} from "./type-cases";
+import { refusal } from "./type-refusals";
+import type {
+  FormField,
+  ObservedField,
+  TypeCase,
+  TypesApi,
+  WorkflowType,
+} from "./workflow-types";
+import "./pricing-cases.css";
+import "./certified-type.css";
+
+/** The server's judgement of each case: what was expected, what was observed, and why it failed. */
+export function TypeCaseResults({
+  run,
+  observed,
+}: {
+  run: TypeCaseRun;
+  observed: readonly ObservedField[];
+}) {
+  return (
+    <div className="pricing-results" role="region" aria-label="Case results">
+      <p className="pricing-meta">
+        Run by {run.ran_by} at {run.ran_at} in a disposable synthetic rehearsal.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Case</th>
+            <th scope="col">Reviewer</th>
+            <th scope="col">Outcome</th>
+            {observed.map((field) => (
+              <th key={field.name} scope="col">
+                {field.label}
+              </th>
+            ))}
+            <th scope="col">Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {resultRows(run, observed).map((row) => (
+            <tr key={row.name} data-passed={row.passed}>
+              <th scope="row">{row.name}</th>
+              <td>{row.action}</td>
+              <td>
+                {row.outcome} (expected {row.expectedOutcome})
+              </td>
+              {row.values.map((value) => (
+                <td key={value.label}>
+                  {value.observed} (expected {value.expected})
+                </td>
+              ))}
+              <td>
+                {row.passed ? (
+                  <span className="pricing-pass">
+                    <CircleCheck aria-hidden /> Passed
+                  </span>
+                ) : (
+                  <span className="pricing-fail">
+                    <CircleX aria-hidden /> Failed
+                    <ul>
+                      {row.failures.map((why) => (
+                        <li key={why}>{why}</li>
+                      ))}
+                    </ul>
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const NOT_STATED = "not-stated";
+
+function FormInput({
+  id,
+  field,
+  value,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  field: FormField | ObservedField;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  return field.choices.length ? (
+    <Choice
+      label={field.label}
+      value={value}
+      disabled={disabled}
+      onChange={onChange}
+      items={field.choices}
+    />
+  ) : (
+    <Input
+      id={id}
+      inputMode={"kind" in field && field.kind === "decimal" ? "decimal" : undefined}
+      value={value}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  );
+}
+
+function TypeCaseRow({
+  item,
+  index,
+  type,
+  disabled,
+  canRemove,
+  onChange,
+  onRemove,
+}: {
+  item: TypeCase;
+  index: number;
+  type: WorkflowType;
+  disabled: boolean;
+  canRemove: boolean;
+  onChange: (next: TypeCase) => void;
+  onRemove: () => void;
+}) {
+  const id = `type-case-${index}`;
+  return (
+    <fieldset className="pricing-case" disabled={disabled}>
+      <legend>Case {index + 1}</legend>
+      <Field label="Name" htmlFor={`${id}-name`}>
+        <Input
+          id={`${id}-name`}
+          value={item.name}
+          onChange={(event) => onChange({ ...item, name: event.target.value })}
+        />
+      </Field>
+      {caseMode(item) === "form" ? (
+        type.form.map((field) => (
+          <Field
+            key={field.name}
+            label={field.label}
+            htmlFor={`${id}-form-${field.name}`}
+            hint="Made-up value"
+          >
+            <FormInput
+              id={`${id}-form-${field.name}`}
+              field={field}
+              value={formValue(item, field)}
+              disabled={disabled}
+              onChange={(value) => onChange(setFormValue(item, field, value))}
+            />
+          </Field>
+        ))
+      ) : (
+        <Field label="Request (kept as written)">
+          <pre className="type-request-value" tabIndex={0}>
+            {JSON.stringify(item.inputs, null, 2)}
+          </pre>
+        </Field>
+      )}
+      <Field label="Reviewer's action">
+        <Choice
+          label="Reviewer's action"
+          value={item.action}
+          disabled={disabled}
+          onChange={(value) =>
+            onChange({ ...item, action: value === "reject" ? "reject" : "approve" })
+          }
+          items={[
+            { value: "approve", label: actionWords.approve },
+            { value: "reject", label: actionWords.reject },
+          ]}
+        />
+      </Field>
+      <Field label="Expected outcome">
+        <Choice
+          label="Expected outcome"
+          value={item.expected_outcome}
+          disabled={disabled}
+          onChange={(value) =>
+            onChange({
+              ...item,
+              expected_outcome: value === "returned" ? "returned" : "approved",
+            })
+          }
+          items={[
+            { value: "approved", label: outcomeWords.approved },
+            { value: "returned", label: outcomeWords.returned },
+          ]}
+        />
+      </Field>
+      {type.observed.map((field) => {
+        const label = `Expected ${field.label.toLowerCase()}`;
+        const value = item.expected[field.name] ?? "";
+        return (
+          <Field
+            key={field.name}
+            label={label}
+            htmlFor={`${id}-expected-${field.name}`}
+            hint={field.choices.length ? undefined : "Leave empty to state no expectation."}
+          >
+            {field.choices.length ? (
+              <Choice
+                label={label}
+                value={value || NOT_STATED}
+                disabled={disabled}
+                onChange={(next) =>
+                  onChange(setExpected(item, field.name, next === NOT_STATED ? "" : next))
+                }
+                items={[{ value: NOT_STATED, label: "Not stated" }, ...field.choices]}
+              />
+            ) : (
+              <Input
+                id={`${id}-expected-${field.name}`}
+                value={value}
+                disabled={disabled}
+                onChange={(event) =>
+                  onChange(setExpected(item, field.name, event.target.value.trim()))
+                }
+              />
+            )}
+          </Field>
+        );
+      })}
+      {canRemove && (
+        <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
+          <Trash2 aria-hidden /> Remove case
+        </Button>
+      )}
+    </fieldset>
+  );
+}
+
+/**
+ * Example cases, the plain-language summary and Submit for activation for one revision of a
+ * draft of a certified type. The server runs the cases and decides pass, readiness and
+ * confirmation; this panel shows its answer.
+ */
+export function TypeCases({
+  api,
+  workflowId,
+  revision,
+  type,
+  canAuthor,
+  canPublish,
+  onSubmit,
+}: {
+  api: TypesApi;
+  workflowId: string;
+  revision: number;
+  type: WorkflowType;
+  canAuthor: boolean;
+  canPublish: boolean;
+  onSubmit: () => Promise<void>;
+}) {
+  const [state, setState] = useState<TypeCaseState | null>(null);
+  const [cases, setCases] = useState<TypeCase[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState<"" | "run" | "confirm" | "submit">("");
+  const [error, setError] = useState("");
+  const sequence = useRef(0);
+
+  const accept = useCallback((next: TypeCaseState) => {
+    setState(next);
+    setCases(next.cases);
+    setDirty(false);
+  }, []);
+
+  useEffect(() => {
+    const current = ++sequence.current;
+    setState(null);
+    setError("");
+    readCases(api, workflowId, revision)
+      .then((next) => current === sequence.current && accept(next))
+      .catch(
+        (failure: unknown) =>
+          current === sequence.current && setError(refusal(failure).message),
+      );
+  }, [api, workflowId, revision, accept]);
+
+  const act = async (kind: "run" | "confirm" | "submit", work: () => Promise<void>) => {
+    setBusy(kind);
+    setError("");
+    try {
+      await work();
+    } catch (failure) {
+      setError(refusal(failure).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const run = () =>
+    act("run", async () => {
+      const problems = caseProblems(cases);
+      if (problems.length) throw new Error(problems.join(" "));
+      accept(await runCases(api, workflowId, revision, cases));
+    });
+  const confirm = () =>
+    act("confirm", async () => {
+      if (state?.run) accept(await confirmCases(api, workflowId, state));
+    });
+  const submit = () =>
+    act("submit", async () => {
+      await onSubmit();
+      accept(await readCases(api, workflowId, revision));
+    });
+
+  const edit = (index: number, next: TypeCase) => {
+    setCases((all) => all.map((item, i) => (i === index ? next : item)));
+    setDirty(true);
+  };
+  const editable = canAuthor && !busy;
+  const view = caseStateView(state, dirty);
+
+  return (
+    <section className="pricing-cases" aria-labelledby="type-cases-title">
+      <h3 id="type-cases-title">Example cases</h3>
+      <p className="pricing-notice" role="note">
+        Cases must use made-up data. Never enter real customers, tickets or
+        people.
+      </p>
+      {error && (
+        <p className="pricing-error" role="alert">
+          {error}
+        </p>
+      )}
+      {!state && !error && <p className="pricing-meta">Loading cases…</p>}
+      {state && (
+        <>
+          <div className="pricing-case-list">
+            {cases.map((item, index) => (
+              <TypeCaseRow
+                key={index}
+                item={item}
+                index={index}
+                type={type}
+                disabled={!editable}
+                canRemove={editable && cases.length > MIN_CASES}
+                onChange={(next) => edit(index, next)}
+                onRemove={() => {
+                  setCases((all) => all.filter((_, i) => i !== index));
+                  setDirty(true);
+                }}
+              />
+            ))}
+          </div>
+          {canAuthor && (
+            <div className="pricing-actions">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!editable || cases.length >= MAX_CASES}
+                onClick={() => {
+                  setCases((all) => [...all, newCase(type.form, all)]);
+                  setDirty(true);
+                }}
+              >
+                <Plus aria-hidden /> Add case
+              </Button>
+              <Button type="button" disabled={!editable} onClick={run}>
+                <Play aria-hidden /> {busy === "run" ? "Running cases…" : "Run cases"}
+              </Button>
+            </div>
+          )}
+          {dirty && (
+            <p className="pricing-meta">
+              Cases changed. Run them again to update results.
+            </p>
+          )}
+          {state.run && !dirty && (
+            <TypeCaseResults run={state.run} observed={type.observed} />
+          )}
+          <SummaryView summary={state.summary} />
+          {state.confirmation && !dirty && !view.canConfirm ? (
+            <p className="pricing-meta">
+              Summary confirmed by {state.confirmation.confirmed_by} at{" "}
+              {state.confirmation.confirmed_at}.
+            </p>
+          ) : (
+            canAuthor && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!!busy || !view.canConfirm}
+                onClick={confirm}
+              >
+                I have read the summary and it does what I meant
+              </Button>
+            )
+          )}
+          <Blockers items={view.blockers} />
+          {canPublish && (
+            <Button
+              type="button"
+              disabled={!!busy || !view.canSubmit}
+              onClick={submit}
+            >
+              {busy === "submit" ? "Submitting…" : "Submit for activation"}
+            </Button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

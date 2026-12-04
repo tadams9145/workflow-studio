@@ -20,6 +20,7 @@ import {
   type TypeCatalog,
 } from "./workflow-types";
 import { TypeBuilder } from "./TypeBuilder";
+import { TypeCases } from "./TypeCases";
 import { refusal, type Refusal } from "./type-refusals";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -2040,6 +2041,20 @@ function StudioApp() {
                   })
                 }
               />
+              {draft && draft.revision > 0 && !dirty && (
+                <TypeCases
+                  key={spec.id + draft.revision}
+                  api={api}
+                  workflowId={spec.id}
+                  revision={draft.revision}
+                  type={typedType}
+                  canAuthor={canAuthor}
+                  canPublish={identity.permissions.includes("publish")}
+                  onSubmit={async () => {
+                    await publish();
+                  }}
+                />
+              )}
             </>
           ) : view === "build" && isPricing && canAuthor ? (
             <>
