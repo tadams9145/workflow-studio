@@ -46,6 +46,7 @@ import {
   projectedFields,
   releaseIdPattern,
 } from "./dependency-contract.js";
+import { storedBundle } from "./stored-form.js";
 import { isWireTimestamp, jsonData } from "./wire.js";
 import type {
   Binding,
@@ -1046,13 +1047,31 @@ export async function validateWorkflowPins(spec: Workflow): Promise<void> {
   await dependencies.verifyDigests();
 }
 
+// How many lists and objects deep a document goes. An empty one is a level too.
+function levels(value: unknown): number {
+  if (!value || typeof value !== "object") return 0;
+  let deepest = 0;
+  for (const item of Object.values(value))
+    deepest = Math.max(deepest, levels(item));
+  return deepest + 1;
+}
+
 async function validateBundle(
   value: unknown,
   workflowId?: string,
 ): Promise<WorkflowBundle> {
   const v2 =
     Object.getOwnPropertyDescriptor(value ?? {}, "version")?.value === 2;
-  jsonData(value, 0, v2 ? 64 : 24);
+  // A bundle that names or carries a type is read as the SDK reads it: to 64 levels,
+  // counted as the SDK counts, and, at version 1, in the form the SDK stores, in which
+  // an ordinary entry that was left out has its default. That form is what its digest
+  // covers. A version-1 bundle with no type is read as written, as it always was.
+  const typed = namesCertifiedType(value);
+  jsonData(value, 0, v2 || typed ? 64 : 24);
+  if (typed) {
+    requireValid(levels(value) <= 64);
+    if (!v2) value = storedBundle(value);
+  }
   requireValid(
     canonicalJson(value).length <= (v2 ? maxExtendedReleaseBytes : 65536),
   );
@@ -1124,15 +1143,22 @@ export async function validateExtendedBundle(
   return validateBundle(value, workflowId);
 }
 
+// Read an entry of a document that may not have been checked yet, without running
+// anything the document brings with it.
+function entry(value: unknown, key: string): unknown {
+  return value && typeof value === "object"
+    ? Object.getOwnPropertyDescriptor(value, key)?.value
+    : undefined;
+}
+
 /** Whether a bundle names or carries a certified type, however the entry is written. */
 export function namesCertifiedType(bundle: unknown): boolean {
-  const entries = (value: unknown): Data =>
-    value && typeof value === "object" ? (value as Data) : {};
-  const content = entries(entries(bundle).content);
-  return (
-    Object.hasOwn(content, "certified_type") ||
-    Object.hasOwn(entries(content.workflow), "certified_type")
-  );
+  const content = entry(bundle, "content");
+  const has = (value: unknown) =>
+    !!value &&
+    typeof value === "object" &&
+    Object.hasOwn(value, "certified_type");
+  return has(content) || has(entry(content, "workflow"));
 }
 
 /**
