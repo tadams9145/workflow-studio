@@ -19,6 +19,7 @@ whether that version was approved by a second person is checked where approvals 
 """
 
 import json
+import math
 from collections.abc import Iterable
 from functools import cache
 from importlib.resources import files
@@ -55,6 +56,24 @@ _FROM_AN_OPERATION = frozenset({"binding_field", "binding_type", "condition_type
 
 class TypeUnavailable(ValueError):
     """A workflow names a certified type that is unknown, ambiguous or not the pinned one."""
+
+
+def portable(value: Any) -> None:
+    """Refuse a number that no other client reads exactly, wherever it sits in plain JSON.
+
+    A whole number beyond 2**53 - 1 changes when another client reads it, and each client
+    writes a fraction that large differently, so a digest over either cannot be reproduced.
+    A definition and the document that carries it are read by every client.
+    """
+    if type(value) in (int, float):
+        if not math.isfinite(value) or abs(value) > 2**53 - 1:
+            raise ValueError("Number is outside the portable JSON range.")
+    elif type(value) is dict:
+        for item in value.values():
+            portable(item)
+    elif type(value) is list:
+        for item in value:
+            portable(item)
 
 
 class TypeRole(Wire):
@@ -183,6 +202,9 @@ class CertifiedType(Wire):
         if everywhere & optional:
             raise ValueError("A block that every variant contains is required, not optional.")
         self._snapshot = encoded(self)
+        # A graph may compare with a value before the operation that returns it is known,
+        # so nothing else has held that value to the range yet.
+        portable(json.loads(self._snapshot))
         self._pin = TypePin(id=self.id, version=self.version, digest=digest(self))
         self._templates = tuple(
             Workflow.model_validate(item) for item in json.loads(self._snapshot)["variants"]

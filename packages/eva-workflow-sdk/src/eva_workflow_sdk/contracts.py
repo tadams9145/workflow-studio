@@ -839,6 +839,10 @@ class ReleaseRecord(Wire):
         self.material.spec.transitive_workflows(team=self.material.team, release_id=self.id)
         if self.material.spec.id != self.workflow_id:
             raise ValueError("The release workflow ID does not match its pinned workflow.")
+        if self.material.certified_type is not None and self.version > 2**53 - 1:
+            # A release that carries a type is read by every client, and no other client
+            # reads a larger whole number exactly.
+            raise ValueError("The release version is outside the portable JSON range.")
         if digest(self.material) != self.digest:
             raise ValueError("The release digest does not match the validated material.")
         return self

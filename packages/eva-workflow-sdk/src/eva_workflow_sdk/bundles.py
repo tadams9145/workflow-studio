@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_serializer, model_validator
 
-from .certified_types import CertifiedType, carried
+from .certified_types import CertifiedType, carried, portable
 from .contracts import (
     Name,
     Operation,
@@ -80,6 +80,10 @@ class BundleContent(Wire):
             raise ValueError("Include exactly the unique operations used by this workflow.")
         if validate(self.workflow, catalog, types=carried(self.workflow, self.certified_type)):
             raise ValueError("The bundled workflow is not valid.")
+        if self.certified_type is not None:
+            # A bundle that carries a type holds only numbers every client reads exactly,
+            # an expected result included, which no schema holds to the range.
+            portable([test.expected_fields for test in self.tests])
         if len({test.name for test in self.tests}) != len(self.tests):
             raise ValueError("Scenario names must be unique.")
         for test in self.tests:

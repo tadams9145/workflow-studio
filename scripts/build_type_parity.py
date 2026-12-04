@@ -12,6 +12,9 @@ written by hand: each one is what the SDK returns when the row is built.
 Long parts that many rows share, such as an operation or a rule, are stored once under
 `parts`; a row's text is the concatenation of its pieces. Run this after a certified type,
 the sample ticket type or the release format changes; never edit the table by hand.
+
+`differences` holds the few documents the two languages answer differently on purpose, all
+of them documents with no certified type, with what each answers and why.
 """
 
 import argparse
@@ -29,8 +32,10 @@ sys.path[:0] = [str(ROOT / "packages/eva-workflow-sdk/src"), str(ROOT)]
 
 from eva_workflow_sdk import ReleaseContract, WorkflowBundle, compare_releases  # noqa: E402
 from eva_workflow_sdk import certified_types as types  # noqa: E402
+from eva_workflow_sdk.bundles import BundleContent  # noqa: E402
 from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable  # noqa: E402
 from eva_workflow_sdk.contracts import (  # noqa: E402
+    Extension,
     Operation,
     Workflow,
     digest,
@@ -45,7 +50,7 @@ from eva_workflow_sdk.logic_contract import (  # noqa: E402
 from eva_workflow_sdk.validation import approved_result, validate, validate_graph  # noqa: E402
 
 from examples.supplier_approval.build_bundle import make_bundle  # noqa: E402
-from studio_lab import finance_domain, fixtures, pricing_demo  # noqa: E402
+from studio_lab import finance_domain, fixtures, logic_extensions, pricing_demo  # noqa: E402
 from studio_tests import sample_type  # noqa: E402
 from studio_tests import test_certified_types as type_tests  # noqa: E402
 from studio_tests import test_pricing_validation as pricing_tests  # noqa: E402
@@ -183,19 +188,26 @@ def _parts_of(kind: str, wire: Document) -> tuple[Any, Any, Any]:
 def _document_answer(kind: str, text: str) -> Document:
     """Whether the SDK accepts a document, and what it finds in the parts it can read."""
     answer: Document
+    stored = None
     try:
         if kind == "release":
             contract = ReleaseContract.load(text)
             answer = {"accepted": True, "digest": contract.release.digest}
+            stored = encoded(contract)
         else:
             bundle = WorkflowBundle.load(text)
             answer = {"accepted": True, "digest": bundle.digest}
+            stored = encoded(bundle)
     except ValueError:
         answer = {"accepted": False}
     try:
         wire = loads_document(text, max_bytes=LOGIC_ARTIFACT_MAX_BYTES, max_depth=64)
     except ValueError:
         return {**answer, "refused_by": "text"}
+    if stored is not None and stored != encoded(wire):
+        # A version-1 bundle read from another way of writing it: what is kept, and what
+        # the digest covers, is the stored form.
+        answer["as_stored"] = False
     raw_spec, raw_operations, holder = _parts_of(kind, wire)
     carried: CertifiedType | None = None
     if type(holder) is dict and holder.get("certified_type") is not None:
@@ -280,6 +292,7 @@ class _Table:
     def __init__(self) -> None:
         self.rows: dict[str, Document] = {}
         self.parts: dict[str, str] = {}
+        self.differences: dict[str, Document] = {}
 
     def share(self, name: str, value: Any) -> None:
         """Store the text of a long value once; rows refer to it by name."""
@@ -338,6 +351,18 @@ class _Table:
         recorded: str | None = None,
     ) -> Document:
         return self.document("bundle", name, about, encoded(_bundle(content, recorded)), accepted)
+
+    def difference(self, kind: str, name: str, about: str, wire: Document, why: str) -> None:
+        """Record a document the client answers differently from the SDK, and why."""
+        if name in self.differences:
+            raise ValueError(f"Two differences are named {name}.")
+        text = self._pieces(encoded(wire))
+        row: Document = {"name": name, "kind": kind, "about": about, "text": text}
+        row["expect"] = answer(row, self.rows, self.parts)
+        # The client was not run here; its tests hold it to the answer written down.
+        row["client"] = {"accepted": not row["expect"]["accepted"]}
+        row["why"] = why
+        self.differences[name] = row
 
     def saved(
         self, name: str, about: str, release: str, fields: Document, origins: Document
@@ -407,6 +432,18 @@ def _pricing_rows(table: _Table, catalog: dict[str, Document]) -> None:
                 _content(material),
                 accepted=False,
             )
+
+    changed, _ = type_tests._recorded("changed-condition", True)
+    bare = _content(_material(_stored(changed), catalog))
+    stored = digest(bare)
+    _without_defaults(bare)
+    table.bundle(
+        "pricing/refused/changed-condition/with-summary/bundle-with-defaults-left-out",
+        "The same refused change in a version-1 bundle that leaves its defaults out.",
+        bare,
+        accepted=False,
+        recorded=stored,
+    )
 
     pinned = {**_pricing(True), "certified_type": pricing.pin().model_dump()}
     table.release(
@@ -630,6 +667,27 @@ def _ticket_rows(table: _Table, catalog: dict[str, Document]) -> None:
         _material(_ticket(), catalog, carried),
         accepted=True,
         number=2,
+    )
+    expects = {
+        "name": "expects",
+        "inputs": _ticket()["example_input"],
+        "status": "completed",
+        "expected_fields": {"amount": 2**53},
+        "reason": None,
+    }
+    table.bundle(
+        "tickets/refused/bundle-expecting-a-number-no-client-reads-exactly",
+        "A version-2 bundle that carries a type holds no number outside the range every "
+        "client reads exactly either.",
+        {**_content(_material(_ticket(), catalog, carried)), "tests": [expects]},
+        accepted=False,
+    )
+    table.release(
+        "tickets/refused/release-numbered-beyond-every-client",
+        "Nor may a version-2 release that carries a type have a version beyond that range.",
+        _material(_ticket(), catalog, carried),
+        accepted=False,
+        number=2**53,
     )
     table.release(
         "tickets/release/rule-version-2",
@@ -903,7 +961,102 @@ def _version_as_a_fraction(d: Document) -> None:
 
 
 def _unknown_kind_of_block(d: Document) -> None:
-    _roles(d, kind="logic")["kind"] = "subworkflow"
+    # Nothing else is wrong with it: every graph has an extension block for the role, and a
+    # block is matched to a role by its kind.
+    extension = _stored(Extension.model_validate(logic_extensions.catalog()[0]))
+    pin = {"id": extension["id"], "version": extension["version"], "digest": digest(extension)}
+    d["roles"].append(
+        {
+            **_roles(d, kind="review"),
+            "role": "sum",
+            "node": "sum",
+            "label": "Sum",
+            "kind": "extension",
+        }
+    )
+    for index, graph in enumerate(d["variants"]):
+        after = next(edge for edge in graph["edges"] if edge["source"] == "calculate")
+        graph["nodes"].append(
+            {
+                "id": "sum",
+                "kind": "extension",
+                "label": "Add the minutes",
+                "extension": pin,
+                "bindings": {
+                    "left": {"source": "input", "field": "age_minutes"},
+                    "right": {"source": "calculate", "field": "remaining_minutes"},
+                },
+            }
+        )
+        graph["edges"].append({"source": "sum", "target": after["target"], "port": "next"})
+        after["target"] = "sum"
+        graph["extensions"] = {pin["digest"]: extension}
+        d["variants"][index] = _normal(graph)
+
+
+def _step_role(d: Document, number: int, *, required: bool) -> None:
+    d["roles"].append(
+        {
+            **_roles(d, kind="operation"),
+            "role": f"step{number}",
+            "node": f"step{number}",
+            "label": f"Step {number}",
+            "operation": f"extra.step-{number}.v1",
+            "required": required,
+            "ai_draft": False,
+        }
+    )
+
+
+def _with_steps(graph: Document, numbers: list[int]) -> Document:
+    """A graph with extra operation blocks, which read nothing, straight after the rule."""
+    graph = copy.deepcopy(graph)
+    for number in numbers:
+        name = f"step{number}"
+        before = next(edge for edge in graph["edges"] if edge["source"] == "calculate")
+        graph["nodes"].append(
+            {
+                "id": name,
+                "kind": "operation",
+                "label": f"Step {number}",
+                "operation": f"extra.step-{number}.v1",
+                "bindings": {},
+            }
+        )
+        graph["edges"].append({"source": name, "target": before["target"], "port": "next"})
+        before["target"] = name
+    return _normal(graph)
+
+
+def _description_of(length: int) -> Change:
+    def change(d: Document) -> None:
+        d["description"] = "d" * length
+
+    return change
+
+
+def _roles_numbering(count: int) -> Change:
+    def change(d: Document) -> None:
+        # Nothing else is wrong with it: each extra role is a required block of every graph.
+        numbers = list(range(1, count - len(d["roles"]) + 1))
+        for number in numbers:
+            _step_role(d, number, required=True)
+        d["variants"] = [_with_steps(graph, numbers) for graph in d["variants"]]
+
+    return change
+
+
+def _graphs_numbering(count: int) -> Change:
+    def change(d: Document) -> None:
+        # Nothing else is wrong with it: two more optional blocks give a graph for each
+        # alone and, as the fifth, one for both, so every graph has its own set of them.
+        for number in (1, 2):
+            _step_role(d, number, required=False)
+        plain = d["variants"][1]
+        together = [[1, 2]] if count == 5 else []
+        d["variants"].extend(_with_steps(plain, numbers) for numbers in ([1], [2], *together))
+
+    return change
 
 
 def _roles_in_no_fixed_order(d: Document) -> None:
@@ -1001,7 +1154,16 @@ BROKEN_DEFINITIONS: dict[str, tuple[Change, str]] = {
     "unknown-entry": (_unknown_entry, "An entry the format does not have."),
     "another-format-version": (_another_format_version, "A format version other than 1."),
     "version-as-a-fraction": (_version_as_a_fraction, "A version written as 1.0."),
-    "unknown-kind-of-block": (_unknown_kind_of_block, "A role for a kind of block no type has."),
+    "unknown-kind-of-block": (
+        _unknown_kind_of_block,
+        "A role for a kind of block no type has, with that block in every graph.",
+    ),
+    "description-of-401-characters": (
+        _description_of(401),
+        "A description one character longer than the format allows.",
+    ),
+    "thirteen-roles": (_roles_numbering(13), "One role more than a type may have."),
+    "five-graphs": (_graphs_numbering(5), "One accepted graph more than a type may have."),
     "roles-in-no-fixed-order": (_roles_in_no_fixed_order, "Roles given as a mapping."),
     "graph-with-no-blocks": (_graph_with_no_blocks, "An accepted graph with no blocks."),
     "malformed-code-prefix": (_malformed_code_prefix, "A refusal prefix that is not a name."),
@@ -1044,6 +1206,12 @@ OTHER_DEFINITIONS: dict[str, tuple[Change, str]] = {
         _described_beyond_ascii,
         "A description outside ASCII, which the digest covers in its escaped form.",
     ),
+    "description-of-400-characters": (
+        _description_of(400),
+        "The longest description the format allows.",
+    ),
+    "twelve-roles": (_roles_numbering(12), "As many roles as a type may have."),
+    "four-graphs": (_graphs_numbering(4), "As many accepted graphs as a type may have."),
     "reserving-its-own-id": (
         _reserving_its_own_id,
         "A carried type that reserves the workflow ID its graphs use.",
@@ -1064,9 +1232,17 @@ def _spec_for(definition: Document) -> Document:
 
 
 def _definition_rows(table: _Table, catalog: dict[str, Document]) -> None:
+    step = {
+        **_score_lookup("string", "done"),
+        "inputs": [],
+        "example_input": {},
+        "outputs": [_field("done")],
+        "fixture_response": {"done": "yes"},
+    }
     catalog = {
         **catalog,
         **{name: {**catalog[MODEL.id], "id": name} for name in ("model.other.v1", "model.b.v1")},
+        **{name: {**step, "id": name} for name in (f"extra.step-{n}.v1" for n in range(1, 10))},
     }
     for name, (change, about) in BROKEN_DEFINITIONS.items():
         definition = TICKETS.document()
@@ -1356,6 +1532,207 @@ def _supplier_rows(table: _Table, catalog: dict[str, Document]) -> None:
         accepted=False,
     )
 
+    # A version-1 bundle is verified against its content as the SDK stores it, so ordinary
+    # entries may be left out; the carried definition alone keeps its one form.
+    def content() -> Document:
+        return _content(copy.deepcopy(material))
+
+    tested = {**content(), "tests": [_stored(test) for test in make_bundle().content.tests]}
+    table.bundle(
+        "supplier/bundle/pinned-with-tests",
+        "The pinned version-1 bundle with the example's saved tests.",
+        tested,
+        accepted=True,
+    )
+    left_out: dict[str, tuple[Change, str]] = {
+        "workflow-default-left-out": (
+            lambda c: c["workflow"]["inputs"][0].pop("nullable"),
+            "A request field without an entry that has a default.",
+        ),
+        "operation-default-left-out": (
+            lambda c: c["operations"][0]["inputs"][0].pop("nullable"),
+            "An operation field without an entry that has a default.",
+        ),
+        "every-default-left-out": (_without_defaults, "Every entry that has a default left out."),
+        "whole-number-positions-and-an-empty-review-entry": (
+            _other_ordinary_forms,
+            "Block positions written as whole numbers, and blocks that say they have no review.",
+        ),
+    }
+    for name, (change, about) in left_out.items():
+        other = copy.deepcopy(tested)
+        change(other)
+        table.bundle(
+            f"supplier/bundle/{name}",
+            f"{about[:-1]}, under the digest of the content as it is stored.",
+            other,
+            accepted=True,
+            recorded=_stored_digest(other),
+        )
+    other = copy.deepcopy(tested)
+    _without_defaults(other)
+    bare = {"content": other, "digest": _stored_digest(other)}
+    table.document(
+        "bundle",
+        "supplier/bundle/format-and-version-left-out",
+        "A version-1 bundle may leave out its format and version as well.",
+        encoded(bare),
+        True,
+    )
+    other = content()
+    other["workflow"]["inputs"][0].pop("nullable")
+    table.bundle(
+        "supplier/refused/default-left-out-under-the-digest-of-the-text",
+        "The recorded digest is that of the stored content, not of the text as written.",
+        other,
+        accepted=False,
+    )
+    other = content()
+    other["workflow"]["nodes"][0]["position"]["x"] = 7
+    table.bundle(
+        "supplier/refused/changed-position-under-the-stored-digest",
+        "A position that differs from the stored one is a different bundle.",
+        other,
+        accepted=False,
+        recorded=digest(content()),
+    )
+
+    def expecting(value: Any) -> Document:
+        scenario = {
+            "name": "expects",
+            "inputs": pinned["example_input"],
+            "status": "completed",
+            "expected_fields": {"amount": value},
+            "reason": None,
+        }
+        return {**content(), "tests": [scenario]}
+
+    scenarios: dict[str, tuple[Any, bool, str]] = {
+        "expecting-a-nested-result": (
+            _nested(29),
+            True,
+            "An expected result may be nested deeper than 24 levels in a bundle that carries a type.",
+        ),
+        "expecting-a-result-nested-as-deep-as-the-format-allows": (
+            _nested(59),
+            True,
+            "The document as a whole may nest 64 levels.",
+        ),
+        "expecting-a-result-nested-too-deep": (_nested(60), False, "It may not nest 65 levels."),
+        "expecting-an-empty-list-nested-too-deep": (
+            _nested(59, []),
+            False,
+            "An empty list at the 65th level is a level too.",
+        ),
+        "expecting-the-largest-number-every-client-reads": (
+            2**53 - 1,
+            True,
+            "An expected result may hold the largest whole number every client reads exactly.",
+        ),
+        "expecting-a-number-no-client-reads-exactly": (
+            2**53,
+            False,
+            "A bundle that carries a type holds no number outside that range.",
+        ),
+        "expecting-a-fraction-no-client-writes-alike": (
+            1e16,
+            False,
+            "Nor a fraction outside it, which two clients would write differently.",
+        ),
+    }
+    for name, (value, accepted, about) in scenarios.items():
+        folder = "bundle" if accepted else "refused"
+        table.bundle(f"supplier/{folder}/{name}", about, expecting(value), accepted=accepted)
+    table.release(
+        "supplier/release/numbered-as-high-as-every-client-reads",
+        "A release that carries a type may have the largest version every client reads exactly.",
+        material,
+        accepted=True,
+        number=2**53 - 1,
+    )
+    table.release(
+        "supplier/refused/release-numbered-beyond-every-client",
+        "It may not have a version beyond that.",
+        material,
+        accepted=False,
+        number=2**53,
+    )
+
+
+def _stored_digest(content: Document) -> str:
+    """The digest a version-1 bundle records: that of its content as the SDK stores it."""
+    return digest(BundleContent.model_validate(content))
+
+
+def _nested(levels: int, inside: Any = 0) -> Any:
+    for _ in range(levels):
+        inside = [inside]
+    return inside
+
+
+_FIELD_DEFAULTS: Document = {
+    "type": "string",
+    "nullable": False,
+    "enum": [],
+    "format": None,
+    "properties": [],
+    "items": None,
+    "max_items": 50,
+    "required": True,
+}
+
+
+def _drop(entries: Document, defaults: Document) -> None:
+    for key, value in defaults.items():
+        if key in entries and entries[key] == value and type(entries[key]) is type(value):
+            del entries[key]
+
+
+def _field_without_defaults(field: Document) -> None:
+    for inner in field.get("properties", []):
+        _field_without_defaults(inner)
+    if field.get("items") is not None:
+        _field_without_defaults(field["items"])
+    _drop(field, _FIELD_DEFAULTS)
+
+
+def _without_defaults(content: Document) -> None:
+    """Leave out every entry of a bundle's content that the SDK would fill in itself."""
+    workflow = content["workflow"]
+    _drop(workflow, {"schema_version": 1, "description": ""})
+    for field in workflow["inputs"]:
+        _field_without_defaults(field)
+    for node in workflow["nodes"]:
+        _drop(node, {"operation": None, "equals": None, "position": {"x": 0.0, "y": 0.0}})
+        _drop(node.get("position", {}), {"x": 0.0, "y": 0.0})
+        _drop(node.get("review", {}), {"expires_after_seconds": 3600})
+        _drop(node.get("review", {}), {"evidence_max_age_seconds": 86400})
+        for binding in node["bindings"].values():
+            _drop(binding, {"path": []})
+        _drop(node, {"bindings": {}})
+    for edge in workflow["edges"]:
+        _drop(edge, {"port": "next"})
+    for operation in content["operations"]:
+        for field in (*operation["inputs"], *operation["outputs"]):
+            _field_without_defaults(field)
+        for case in operation["fixture_cases"]:
+            _drop(case, {"response": None})
+            _drop(case, {"error": None})
+        _drop(operation, {"schema_version": 1, "description": "", "fixture_cases": []})
+    for test in content["tests"]:
+        _drop(test, {"expected_fields": {}, "reason": None})
+    _drop(content, {"tests": []})
+
+
+def _other_ordinary_forms(content: Document) -> None:
+    for node in content["workflow"]["nodes"]:
+        position = node["position"]
+        for axis in ("x", "y"):
+            if position[axis].is_integer():
+                position[axis] = int(position[axis])
+        if node["kind"] != "review":
+            node["review"] = None
+
 
 # Workflows that no type governs, and the rule for model operations.
 
@@ -1572,7 +1949,7 @@ def _unpinned_rows(table: _Table, catalog: dict[str, Document]) -> None:
 # A type whose condition compares a number, for how number forms are compared.
 
 
-def _gate_type(lookup: Document) -> CertifiedType:
+def _gate_type(equals: Any = 1) -> CertifiedType:
     def role(name: str, label: str, kind: str, **more: Any) -> Document:
         return {
             "role": name,
@@ -1592,18 +1969,33 @@ def _gate_type(lookup: Document) -> CertifiedType:
             "label": "Score gate",
             "noun": "score gate",
             "roles": [
-                role("lookup", "Score lookup", "operation", operation=lookup["id"]),
-                role("gate", "Gate", "condition"),
+                role("lookup", "Score lookup", "operation", operation="score.lookup.v1"),
+                role("gate", "Gate", "condition", required=False),
                 role("review", "Review", "review"),
                 role("save", "Save result", "publish"),
             ],
-            "variants": [_gate(1, [1, 2])],
+            "variants": [_gate(equals, [1, 2]), _gate(equals, [1, 2], with_gate=False)],
         }
     )
 
 
-def _gate(equals: Any, levels: list[Any]) -> Document:
-    saved = {"case_id": {"source": "input", "field": "case_id"}}
+def _gate(equals: Any, levels: list[Any], *, with_gate: bool = True) -> Document:
+    saved = {
+        "case_id": {"source": "input", "field": "case_id"},
+        "level": {"source": "input", "field": "level"},
+    }
+    gate = {
+        "id": "gate",
+        "kind": "condition",
+        "label": "Is the score one",
+        "bindings": {"value": {"source": "lookup", "field": "score"}},
+        "equals": equals,
+    }
+    through_the_gate = [
+        {"source": "lookup", "target": "gate"},
+        {"source": "gate", "target": "review", "port": "yes"},
+        {"source": "gate", "target": "review", "port": "no"},
+    ]
     return _stored(
         Workflow.model_validate(
             {
@@ -1623,13 +2015,7 @@ def _gate(equals: Any, levels: list[Any]) -> Document:
                         "operation": "score.lookup.v1",
                         "bindings": {"case_id": {"source": "input", "field": "case_id"}},
                     },
-                    {
-                        "id": "gate",
-                        "kind": "condition",
-                        "label": "Is the score one",
-                        "bindings": {"value": {"source": "lookup", "field": "score"}},
-                        "equals": equals,
-                    },
+                    *([gate] if with_gate else []),
                     {
                         "id": "review",
                         "kind": "review",
@@ -1640,9 +2026,11 @@ def _gate(equals: Any, levels: list[Any]) -> Document:
                     {"id": "save", "kind": "publish", "label": "Save", "bindings": saved},
                 ],
                 "edges": [
-                    {"source": "lookup", "target": "gate"},
-                    {"source": "gate", "target": "review", "port": "yes"},
-                    {"source": "gate", "target": "review", "port": "no"},
+                    *(
+                        through_the_gate
+                        if with_gate
+                        else [{"source": "lookup", "target": "review"}]
+                    ),
                     {"source": "review", "target": "save", "port": "approved"},
                 ],
             }
@@ -1666,7 +2054,7 @@ def _score_lookup(kind: str, score: Any) -> Document:
 
 
 def _number_rows(table: _Table) -> None:
-    kind = _gate_type(_score_lookup("integer", 1))
+    kind = _gate_type()
     pin = kind.pin().model_dump()
     rows: dict[str, tuple[Any, list[Any], Document, bool, str]] = {
         "as-the-type-writes-it": (
@@ -1722,6 +2110,44 @@ def _number_rows(table: _Table) -> None:
         folder = "release" if accepted else "refused"
         table.release(f"numbers/{folder}/{name}", about, material, accepted=accepted)
 
+    # A graph the workflow does not use is part of the definition all the same.
+    lookup = _score_lookup("integer", 1)
+    plain = _gate(1, [1, 2], with_gate=False)
+    table.release(
+        "numbers/release/without-the-optional-condition",
+        "The same type without its optional condition.",
+        _material({**plain, "certified_type": pin}, {lookup["id"]: lookup}, kind.document()),
+        accepted=True,
+    )
+    for name, equals, accepted, about in (
+        (
+            "largest-number-every-client-reads-in-another-graph",
+            2**53 - 1,
+            True,
+            "A graph may compare with the largest whole number every client reads exactly.",
+        ),
+        (
+            "number-no-client-reads-exactly-in-another-graph",
+            2**53,
+            False,
+            "A definition holds no number outside the range every client reads exactly, "
+            "even in a graph this workflow does not use and beside an operation it cannot see.",
+        ),
+        (
+            "fraction-no-client-writes-alike-in-another-graph",
+            1e16,
+            False,
+            "Nor a fraction outside that range, which two clients would write differently.",
+        ),
+    ):
+        definition = kind.document()
+        _node(definition["variants"][0], id="gate")["equals"] = equals
+        material = _material(
+            {**plain, "certified_type": _pin(definition)}, {lookup["id"]: lookup}, definition
+        )
+        folder = "release" if accepted else "refused"
+        table.release(f"numbers/{folder}/{name}", about, material, accepted=accepted)
+
 
 # What an approval of a review packet lets a release save.
 
@@ -1746,6 +2172,7 @@ def _saved_rows(table: _Table) -> None:
         "tickets-without-summary": "tickets/release/without-summary",
         "tickets-rule-version-2": "tickets/release/rule-version-2",
         "supplier-pinned": "supplier/release/pinned",
+        "score-gate": "numbers/release/as-the-type-writes-it",
     }
     for label, release in governed.items():
         reviewed = _reviewed(table, release)
@@ -1799,6 +2226,26 @@ def _saved_rows(table: _Table) -> None:
                 {name: value for name, value in origins.items() if name != first},
                 "Fewer fields than were reviewed; their presence is checked elsewhere.",
             ),
+            "whole-number-written-as-a-fraction": (
+                {**reviewed, first: 1.0},
+                origins,
+                "A reviewed number written 1.0 is saved as 1.0, the form its digest covers.",
+            ),
+            "whole-number": (
+                {**reviewed, first: 1},
+                origins,
+                "A reviewed number written 1 is saved as 1.",
+            ),
+            "fraction-beside-the-labelled-draft": (
+                {**draft[0], first: 1.0},
+                draft[1],
+                "The number keeps its written form when the labelled draft is left out.",
+            ),
+            "whole-number-beside-the-labelled-draft": (
+                {**draft[0], first: 1},
+                draft[1],
+                "So does a number written without a fraction.",
+            ),
         }
         if label.startswith("tickets-with"):
             for origin in UNRECOGNISED:
@@ -1848,6 +2295,91 @@ def _saved_rows(table: _Table) -> None:
                 fields,
                 sources,
             )
+
+
+def _difference_rows(table: _Table, catalog: dict[str, Document]) -> None:
+    """Documents with no certified type that the client has always read more strictly."""
+    stored_form = (
+        "The client reads a version-1 bundle that names no type in its stored form only, as "
+        "it did before types; the SDK verifies it against its content as validated."
+    )
+    range_of_numbers = (
+        "The client refuses a number outside the range it reads exactly anywhere in a "
+        "document, and cannot write a larger one as the SDK does; the SDK limits numbers "
+        "only where a schema owns them, unless the document carries a type."
+    )
+    supplier = _content(_material(_stored(make_bundle().content.workflow), catalog))
+    supplier["tests"] = [_stored(test) for test in make_bundle().content.tests]
+
+    def expecting(content: Document, value: Any) -> Document:
+        scenario = {
+            "name": "expects",
+            "inputs": content["workflow"]["example_input"],
+            "status": "completed",
+            "expected_fields": {"amount": value},
+            "reason": None,
+        }
+        return {**copy.deepcopy(content), "tests": [scenario]}
+
+    other = copy.deepcopy(supplier)
+    other["workflow"]["inputs"][0].pop("nullable")
+    table.difference(
+        "bundle",
+        "unpinned/supplier/bundle/default-left-out",
+        "A version-1 bundle with no type and one default left out.",
+        _bundle(other, _stored_digest(other)),
+        stored_form,
+    )
+    pricing = _content(_material(_pricing(True), catalog))
+    _without_defaults(pricing)
+    table.difference(
+        "bundle",
+        "unpinned/pricing/bundle/every-default-left-out",
+        "The pricing review, governed through its workflow ID alone, with its defaults left out.",
+        _bundle(pricing, _stored_digest(pricing)),
+        stored_form,
+    )
+    table.difference(
+        "bundle",
+        "unpinned/supplier/bundle/expecting-a-nested-result",
+        "A version-1 bundle with no type whose expected result nests 29 levels.",
+        _bundle(expecting(supplier, _nested(29))),
+        "The client reads a version-1 bundle that names no type to 24 levels, as it did "
+        "before types; the SDK reads every bundle to 64.",
+    )
+    table.difference(
+        "bundle",
+        "unpinned/supplier/bundle/expecting-a-number-no-client-reads-exactly",
+        "A version-1 bundle with no type whose expected result is 2 to the power 53.",
+        _bundle(expecting(supplier, 2**53)),
+        range_of_numbers,
+    )
+    tickets = _content(_material(_stored(sample_type.workflow()), catalog))
+    table.difference(
+        "bundle",
+        "unpinned/tickets/bundle/expecting-a-number-no-client-reads-exactly",
+        "A version-2 bundle with no type whose expected result is 2 to the power 53.",
+        _bundle(expecting(tickets, 2**53)),
+        range_of_numbers,
+    )
+    table.difference(
+        "bundle",
+        "unpinned/tickets/bundle/expecting-an-empty-list-nested-too-deep",
+        "A version-2 bundle with no type whose expected result ends in an empty list at "
+        "the 65th level.",
+        _bundle(expecting(tickets, _nested(59, []))),
+        "The client counts a level when it reads what is inside it, so an empty list at "
+        "the 65th level passes; the SDK counts every list. A bundle that carries a type "
+        "is counted as the SDK counts.",
+    )
+    table.difference(
+        "release",
+        "unpinned/supplier/release/numbered-beyond-every-client",
+        "A release with no type whose version is 2 to the power 53.",
+        _release(_material(_stored(make_bundle().content.workflow), catalog), 2**53),
+        "The SDK bounds a release's version only when the release carries a type; the "
+        "client reads no number it cannot read exactly.",
+    )
 
 
 def _comparison_rows(table: _Table) -> None:
@@ -1928,9 +2460,10 @@ def table() -> Document:
     _number_rows(built)
     _saved_rows(built)
     _comparison_rows(built)
+    _difference_rows(built, catalog)
     used = {
         piece["part"]
-        for row in built.rows.values()
+        for row in (*built.rows.values(), *built.differences.values())
         for piece in row.get("text", [])
         if type(piece) is dict
     }
@@ -1939,6 +2472,7 @@ def table() -> Document:
         "generated_by": "scripts/build_type_parity.py",
         "parts": {name: part for name, part in sorted(built.parts.items()) if name in used},
         "rows": list(built.rows.values()),
+        "differences": list(built.differences.values()),
         "project": _project(built),
     }
 
@@ -1952,12 +2486,14 @@ def fixture_text() -> str:
 
     parts = ",\n".join(f"  {line(name)}: {line(part)}" for name, part in document["parts"].items())
     rows = ",\n".join(f"  {line(row)}" for row in document["rows"])
+    differences = ",\n".join(f"  {line(row)}" for row in document["differences"])
     files = ",\n".join(
         f"   {line(name)}: {line(content)}"
         for name, content in sorted(document["project"]["files"].items())
     )
     return (
         "{\n"
+        f' "differences": [\n{differences}\n ],\n'
         f' "generated_by": {line(document["generated_by"])},\n'
         f' "parts": {{\n{parts}\n }},\n'
         f' "project": {{\n  "files": {{\n{files}\n  }},\n'

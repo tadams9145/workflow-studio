@@ -34,6 +34,7 @@ import {
   StudioRequestError,
 } from "./dist/index.js";
 import { certifiedType, getVerifiedShape } from "./dist/release-contract.js";
+import { storedBundle } from "./dist/stored-form.js";
 
 // The table of documents that the Python SDK answered, written by
 // scripts/build_type_parity.py. It sits beside this file when the tests run from a
@@ -70,7 +71,9 @@ function partsOf(row) {
     const material = wire.release.material;
     return [material.spec, Object.values(material.operations), material];
   }
-  return [wire.content.workflow, wire.content.operations, wire.content];
+  // A version-1 bundle is read as it is stored: entries left out take their defaults.
+  const { content } = wire.version === 2 ? wire : storedBundle(wire);
+  return [content.workflow, content.operations, content];
 }
 
 // A Studio that answers every request with one document, as its exact text.
@@ -79,6 +82,7 @@ const respond = (text) => ({
   text: async () => text,
   json: async () => JSON.parse(text),
 });
+const serving = (row) => new Client(async () => respond(textOf(row)));
 
 // A Studio that takes an imported bundle and keeps the document it was sent.
 function receiver() {
@@ -182,10 +186,26 @@ test("the client accepts and refuses every release and bundle exactly as the SDK
         createHash("sha256").update(canonicalJson(material)).digest("hex"),
         row.expect.digest,
       );
-      // What was read is written back as the same canonical bytes.
-      assert.equal(canonicalJson(document), canonicalJson(parseWireJson(text)));
-      if (text === canonicalJson(parseWireJson(text)))
-        assert.equal(canonicalJson(document), text);
+      if (row.expect.as_stored === false) {
+        // A version-1 bundle read from another way of writing it is kept as it is
+        // stored, which is what its digest covers.
+        assert.notEqual(
+          canonicalJson(document),
+          canonicalJson(parseWireJson(text)),
+        );
+        assert.equal(
+          canonicalJson(document),
+          canonicalJson(storedBundle(parseWireJson(text))),
+        );
+      } else {
+        // What was read is written back as the same canonical bytes.
+        assert.equal(
+          canonicalJson(document),
+          canonicalJson(parseWireJson(text)),
+        );
+        if (text === canonicalJson(parseWireJson(text)))
+          assert.equal(canonicalJson(document), text);
+      }
       assert.equal(
         Object.hasOwn(material, "certified_type"),
         row.expect.carried !== undefined,
@@ -549,12 +569,6 @@ test("a run of a pinned release is bound by the type its release carries", async
 });
 
 test("the client reads and sends pinned releases and bundles through the Studio API", async () => {
-  const respond = (text) => ({
-    status: 200,
-    text: async () => text,
-    json: async () => JSON.parse(text),
-  });
-  const serving = (row) => new Client(async () => respond(textOf(row)));
   const release = rows.get("tickets/release/with-summary");
   const fetched = await serving(release).getReleaseContract(
     "rel_" + "0".repeat(23) + "1",
@@ -575,6 +589,7 @@ test("the client reads and sends pinned releases and bundles through the Studio 
   for (const [name, id] of [
     ["tickets/bundle/with-summary", "ticket-review"],
     ["supplier/bundle/pinned", "supplier-approval"],
+    ["supplier/bundle/every-default-left-out", "supplier-approval"],
     ["unpinned/supplier/bundle", "supplier-approval"],
   ]) {
     const exported = await serving(rows.get(name)).exportBundle(id);
@@ -584,6 +599,7 @@ test("the client reads and sends pinned releases and bundles through the Studio 
     "tickets/refused/reviewed-field-dropped/bundle",
     "supplier/refused/definition-in-another-form",
     "supplier/refused/empty-entry-on-the-workflow",
+    "supplier/refused/default-left-out-under-the-digest-of-the-text",
     "forms/refused/empty-entry-on-the-bundle-content",
     "pins/refused/pinned-with-nothing-carried/bundle",
   ]) {
@@ -593,29 +609,183 @@ test("the client reads and sends pinned releases and bundles through the Studio 
   }
 
   // A version-1 bundle that names or carries a type is checked before it is sent.
-  const sent = [];
-  const receiving = new Client(async (path, options) => {
-    sent.push(path);
-    const { document } = JSON.parse(options.body);
-    const spec = JSON.parse(document).content.workflow;
-    return respond(
-      JSON.stringify({ spec, revision: 1, saved_at: "2026-11-17T00:00:00Z" }),
-    );
-  });
-  const pinned = parseWireJson(textOf(rows.get("supplier/bundle/pinned")));
-  assert.equal((await receiving.importBundle(pinned)).revision, 1);
-  const unpinned = parseWireJson(textOf(rows.get("unpinned/supplier/bundle")));
-  assert.equal((await receiving.importBundle(unpinned)).revision, 1);
-  assert.deepEqual(sent, ["/api/imports", "/api/imports"]);
+  const { client, sent } = receiver();
+  for (const name of [
+    "supplier/bundle/pinned",
+    "supplier/bundle/every-default-left-out",
+    "unpinned/supplier/bundle",
+  ]) {
+    const bundle = parseWireJson(textOf(rows.get(name)));
+    assert.equal((await client.importBundle(bundle)).revision, 1);
+    // What is sent is the bundle as its owner wrote it.
+    assert.equal(sent.at(-1).document, canonicalJson(bundle));
+  }
+  assert.equal(sent.length, 3);
   for (const name of [
     "supplier/refused/definition-in-another-form",
     "supplier/refused/empty-entry-on-the-workflow",
+    "supplier/refused/default-left-out-under-the-digest-of-the-text",
+    "supplier/refused/expecting-a-result-nested-too-deep",
   ])
     await assert.rejects(
-      receiving.importBundle(parseWireJson(textOf(rows.get(name)))),
+      client.importBundle(parseWireJson(textOf(rows.get(name)))),
       { outcome: "not_sent" },
     );
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 3);
+});
+
+test("a version-1 bundle of a workflow with a reserved ID is held to its built-in type on import and export", async () => {
+  const pricing = "finance-acr-demo-v1";
+  const breaking = documents.filter(
+    (row) => row.kind === "bundle" && row.name.startsWith("pricing/refused/"),
+  );
+  assert.ok(breaking.length >= 14);
+  assert.ok(
+    breaking.some((row) => row.name.endsWith("bundle-with-defaults-left-out")),
+  );
+  const { client, sent } = receiver();
+  for (const row of breaking) {
+    const text = textOf(row);
+    // None of them names a type: only the workflow ID says which one governs.
+    assert.ok(!text.includes("certified_type"), row.name);
+    await assert.rejects(
+      serving(row).exportBundle(pricing),
+      StudioRequestError,
+      row.name,
+    );
+    // However the bundle was read, with each number's written form or without.
+    for (const bundle of [parseWireJson(text), JSON.parse(text)])
+      await assert.rejects(
+        client.importBundle(bundle),
+        { outcome: "not_sent", message: "Invalid Studio workflow bundle." },
+        row.name,
+      );
+  }
+  assert.equal(sent.length, 0);
+
+  // The review as shipped still passes both ways, read either way, as it did before.
+  for (const name of [
+    "pricing/bundle/with-summary",
+    "pricing/bundle/without-summary",
+  ]) {
+    const row = rows.get(name);
+    const text = textOf(row);
+    const exported = await serving(row).exportBundle(pricing);
+    assert.equal(exported.digest, row.expect.digest);
+    assert.equal(canonicalJson(exported), text);
+    for (const bundle of [parseWireJson(text), JSON.parse(text)]) {
+      assert.equal((await client.importBundle(bundle)).revision, 1);
+      assert.equal(sent.at(-1).document, canonicalJson(bundle));
+    }
+  }
+  // So does one that leaves its defaults out, which the Studio reads as stored.
+  const lenient = table.differences.find(
+    (row) => row.name === "unpinned/pricing/bundle/every-default-left-out",
+  );
+  const bundle = parseWireJson(textOf(lenient));
+  assert.equal((await client.importBundle(bundle)).revision, 1);
+  assert.equal(sent.length, 5);
+
+  // A workflow no type governs is not looked at, whatever its graph is.
+  const other = JSON.parse(textOf(breaking[0]));
+  other.content.workflow.id = "another-review";
+  assert.equal((await client.importBundle(other)).revision, 1);
+});
+
+test("the documents the client has always read more strictly are still answered as written down", async (t) => {
+  assert.ok(table.differences.length >= 5);
+  for (const row of table.differences)
+    await t.test(row.name, async () => {
+      assert.notEqual(row.client.accepted, row.expect.accepted);
+      // None of them names a certified type; for those the two languages agree.
+      assert.ok(!textOf(row).includes("certified_type"));
+      if (row.client.accepted) await read(row);
+      else await assert.rejects(read(row), StudioRequestError);
+    });
+});
+
+// The Studio's answers for an approved run of a release, built as text so that the
+// written form of each number, 1.0 or 1, reaches the client as the Studio sent it.
+function approvedRunFromText(contract, shown, saved) {
+  const { release } = contract;
+  const [review, publish] = ["review", "publish"].map(
+    (kind) => release.material.spec.nodes.find((node) => node.kind === kind).id,
+  );
+  const packet =
+    `{"schema_version":1,"id":"${reviewId}","run_id":"${runId}",` +
+    `"workflow_id":"${release.workflow_id}","release_id":"${release.id}",` +
+    `"release_digest":"${release.digest}","node_id":"${review}",` +
+    `"submitter":"author","fields":${shown.fields},"origins":${shown.origins},` +
+    `"receipt_digests":{},"created_at":"${stamp}",` +
+    `"expires_at":"2026-11-17T01:00:00Z","evidence_max_age_seconds":3600}`;
+  const digest = createHash("sha256")
+    .update(canonicalJson(parseWireJson(packet)))
+    .digest("hex");
+  const reviewText =
+    `{"packet":${packet},"packet_digest":"${digest}","status":"approved",` +
+    `"decision":{"id":"dec_${"6".repeat(24)}","reviewer":"reviewer",` +
+    `"role":"reviewer","decision":"approve","reason":"Verified fixture.",` +
+    `"idempotency_key":"review-key","packet_digest":"${digest}",` +
+    `"decided_at":"2026-11-17T00:01:00Z"}}`;
+  const runText =
+    `{"id":"${runId}","release_id":"${release.id}",` +
+    `"release_digest":"${release.digest}","version":${release.version},` +
+    `"workflow_name":${JSON.stringify(release.material.spec.name)},` +
+    `"status":"completed",` +
+    `"inputs":${canonicalJson(release.material.spec.example_input)},` +
+    `"created_at":"${stamp}","finished_at":"${stamp}","reason":null,` +
+    `"approval":{"review_id":"${reviewId}","status":"approved",` +
+    `"packet_digest":"${digest}"},` +
+    `"receipts":{"${review}":"rcp_${"5".repeat(24)}","${publish}":"${resultId}"},` +
+    `"steps":[{"sequence":1,"node_id":"${publish}","label":"${publish}",` +
+    `"status":"completed","time":"${stamp}","receipt_id":"${resultId}"}],` +
+    `"result":{"fields":${saved.fields},"origins":${saved.origins},` +
+    `"review":"approved","receipt_id":"${resultId}"}}`;
+  return new Client(async (path) =>
+    respond(path.includes("/reviews/") ? reviewText : runText),
+  );
+}
+
+test("a kept number is saved in the form the reviewer saw it written in", async () => {
+  const contract = await read(
+    rows.get("numbers/release/as-the-type-writes-it"),
+  );
+  const origins = '{"case_id":"caller","level":"caller"}';
+  const fraction = { fields: '{"case_id":"CASE-1","level":1.0}', origins };
+  const whole = { fields: '{"case_id":"CASE-1","level":1}', origins };
+  const observe = (shown, saved) =>
+    bindWorkflow(approvedRunFromText(contract, shown, saved), contract)
+      .reopen(runId)
+      .observe();
+
+  // The reviewer saw 1.0 and exactly that was saved; likewise 1.
+  for (const packet of [fraction, whole]) {
+    const outcome = await observe(packet, packet);
+    assert.equal(outcome.approved, true);
+    assert.equal(canonicalJson(outcome.fields), packet.fields);
+  }
+  // 1.0 and 1 are different bytes under a digest, so one is not an approval of the other.
+  for (const [shown, saved] of [
+    [fraction, whole],
+    [whole, fraction],
+  ])
+    await assert.rejects(observe(shown, saved), {
+      message: "The Studio result did not match the recorded approval.",
+    });
+
+  // The same holds when the labelled draft is left out of what is saved.
+  const tickets = await read(rows.get("tickets/release/with-summary"));
+  const packet = rows.get(
+    "saved/tickets-with-summary/fraction-beside-the-labelled-draft",
+  );
+  const kept = approvedResult(
+    tickets.release.material.spec,
+    packet.fields,
+    packet.origins,
+    getVerifiedShape(tickets).types,
+  );
+  assert.equal(canonicalJson(kept), canonicalJson(packet.expect.saved));
+  assert.ok(canonicalJson(kept.fields).includes("1.0"));
 });
 
 test("the TypeScript project exported from a pinned release loads and passes its own release check", async (t) => {
