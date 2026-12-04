@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 
 from . import type_packs
 from .api import create_app
-from .developer import publish_test_bundle, run_bundle_tests
+from .developer import install_rehearsal_type, publish_test_bundle, run_bundle_tests
 from .row_auth import disposable_store_key
 from .runtime import Studio
 
@@ -174,9 +174,7 @@ def _exercise(
     key_provider = disposable_store_key()
     with _workspace(path, key_provider) as (studio, author, reviewer, transport):
         workflow = bundle.content.workflow
-        pack = studio.draft_pack(workflow)
-        if pack is not None:
-            type_packs.install(studio, "lab", pack, author="author", approver="approver")
+        pack = install_rehearsal_type(studio, workflow)
         with TestClient(transport.app) as at, TestClient(transport.app) as pt:
             approver, activator = Client(at), Client(pt)
             approver.sign_in_fixture("explicit-offline-test-approver")

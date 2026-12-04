@@ -6,13 +6,19 @@ from collections.abc import Callable
 from pathlib import Path
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from eva_workflow_sdk import Client, FinanceClient, Scenario, WorkflowBundle
 from eva_workflow_sdk.client import Transport
 from eva_workflow_sdk.contracts import comparison_key, digest
 from eva_workflow_sdk.models import RunView
+
+if TYPE_CHECKING:
+    from .contracts import Workflow
+    from .runtime import Studio
+    from .type_packs import TypePack
+
 
 ReviewHook = Callable[[Scenario, RunView, Client, Client, Callable[[], bool]], dict[str, Any]]
 
@@ -42,12 +48,25 @@ def publish_test_bundle(
     return release
 
 
+def install_rehearsal_type(service: "Studio", workflow: "Workflow") -> "TypePack | None":
+    from . import custom_logic, type_packs
+
+    pack = service.draft_pack(workflow)
+    if pack is not None:
+        with service.joined():
+            type_packs.install(service, "lab", pack, author="author", approver="approver")
+            for rule in workflow.logic_definitions.values():
+                custom_logic.install_version(
+                    service, "lab", rule, author="author", approver="approver"
+                )
+    return pack
+
+
 def run_bundle_tests(
     bundle: WorkflowBundle, *, review: ReviewHook | None = None, inputs_prepared: bool = False
 ) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
-    from . import type_packs
     from .api import create_app
     from .finance import WORKFLOW_IDS
     from .model_adapter import ScriptedAdapter
@@ -81,9 +100,7 @@ def run_bundle_tests(
                 if review:
                     reviewer.sign_in_fixture(reviewer_code)
                 workflow = bundle.content.workflow
-                pack = service.draft_pack(workflow)
-                if pack is not None:
-                    type_packs.install(service, "lab", pack, author="author", approver="approver")
+                pack = install_rehearsal_type(service, workflow)
                 with TestClient(transport.app) as at, TestClient(transport.app) as pt:
                     approver, activator = Client(at), Client(pt)
                     approver.sign_in_fixture("explicit-offline-test-approver")

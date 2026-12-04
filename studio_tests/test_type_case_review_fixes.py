@@ -82,3 +82,39 @@ def test_every_case_must_set_every_observed_expectation(lab):
     refused = _refused(response, 422, "type_invalid_cases")
     assert "queue" in refused["message"] and cases[0]["name"] in refused["message"]
     assert panel(lab)["run"] is None
+
+
+def test_a_draft_can_rehearse_an_approved_rule_version_the_pack_does_not_ship(lab):
+    from studio_lab import custom_logic
+    from studio_tests import sample_type
+    from studio_tests.test_certified_journey import _publish_rule_two
+    from studio_tests.test_type_cases_api import CASES, WORKFLOW, confirm, panel
+
+    _publish_rule_two(lab)
+    rule = sample_type.rule(2)
+    approved = lab["release-owner"].post(
+        f"/api/logic/definitions/{rule.id}/versions/2/approval", json={"digest": rule.digest}
+    )
+    assert approved.status_code == 200, approved.text
+    saved = lab.save(sample_type.pinned_document(workflow_id=WORKFLOW, version=2))
+    assert saved.status_code == 200, saved.text
+    validation = lab["analyst"].post("/api/logic/validate", json=saved.json()["spec"])
+    assert validation.status_code == 200 and validation.json()["valid"], validation.text
+    cases = panel(lab)["cases"]
+    cases[1]["expected"] = {"queue": "urgent"}
+    body = {"revision": 1, "cases": cases}
+    tested = lab["analyst"].post(f"{CASES}/test", json=body)
+    assert tested.status_code == 200, tested.text
+    assert all(result["passed"] for result in tested.json()["run"]["results"])
+    assert confirm(lab, tested.json())["ready"]
+    published = lab.publish(WORKFLOW, 1)
+    assert published.status_code == 200, published.text
+    assert published.json()["material"]["spec"]["nodes"][0]["logic"]["digest"] == rule.digest
+
+    with lab.studio.lock, lab.studio.db:
+        lab.studio.db.execute(
+            "DELETE FROM documents WHERE kind = 'logic_approval' AND team = ? AND id = ?",
+            (TEAM, custom_logic._key(rule.id, 2)),
+        )
+    _refused(lab["analyst"].post(f"{CASES}/test", json=body), 409, "rule_unapproved")
+    _refused(lab.publish(WORKFLOW, 1), 409, "rule_unapproved")

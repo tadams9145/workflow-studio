@@ -10,7 +10,7 @@ from eva_workflow_sdk.errors import StudioRequestError
 from pydantic import Field
 
 from . import custom_logic, finance, reviews, type_summary
-from .contracts import Denied, Operation, Wire, Workflow, digest
+from .contracts import Denied, Issue, Operation, Wire, Workflow, digest
 from .type_case_runner import Result, TypeCaseResult, run_cases
 from .type_packs import ExampleCase, TypePack
 from .type_summary import Hex, TypeSummary
@@ -128,16 +128,17 @@ def _operations(s: Studio, team: str, spec: Workflow) -> dict[str, Operation]:
     return {op: catalog[op] for op in used}
 
 
-def _validated(s: Studio, team: str, spec: Workflow) -> list[str]:
-    return [
-        issue.message
-        for issue in validate(
-            spec,
-            s.catalog(team),
-            types=s.offered_types(),
-            approved_rules=custom_logic.approved_rules(s, team),
-        )
-    ]
+def _issues(s: Studio, team: str, spec: Workflow) -> list[Issue]:
+    return validate(spec, s.catalog(team), **s._draft_checks(team, spec))
+
+
+def _require_rehearsable(s: Studio, team: str, spec: Workflow) -> None:
+    issues = _issues(s, team, spec)
+    unapproved = next((issue for issue in issues if issue.code == "rule_unapproved"), None)
+    if unapproved is not None:
+        raise Denied("rule_unapproved", unapproved.message, 409)
+    if issues:
+        raise Denied("invalid_workflow", "Fix the workflow's errors before running cases.")
 
 
 def draft_pack(
@@ -223,7 +224,7 @@ class CaseRecords[CaseT: Wire, ResultT: Result, SummaryT: TypeSummary]:
             cases = self._cases(record)
         summary = self.summarize(spec, ops, pack)
         thresholds = result_blockers(run)
-        blockers = _validated(s, team, spec) + thresholds
+        blockers = [issue.message for issue in _issues(s, team, spec)] + thresholds
         if (
             confirmation is None
             or run is None
@@ -287,8 +288,7 @@ class CaseRecords[CaseT: Wire, ResultT: Result, SummaryT: TypeSummary]:
         with s.lock:
             spec, pack = self._authorize(s, team, actor, workflow_id, revision, "author")
             ops = _operations(s, team, spec)
-            if _validated(s, team, spec):
-                raise Denied("invalid_workflow", "Fix the workflow's errors before running cases.")
+            _require_rehearsable(s, team, spec)
         submitted = [case.model_dump() for case in cases]
         if len({case["name"] for case in submitted}) != len(cases):
             raise Denied(self.invalid_cases, "Give every case its own name.")
@@ -317,8 +317,7 @@ class CaseRecords[CaseT: Wire, ResultT: Result, SummaryT: TypeSummary]:
                 raise Denied(
                     "operation_revoked", "An operation changed during the run. Run again.", 409
                 )
-            if _validated(s, team, current):
-                raise Denied("invalid_workflow", "Fix the workflow's errors before running cases.")
+            _require_rehearsable(s, team, current)
             key = _key(workflow_id, revision)
             old = s.get(self.kind, key, team, required=False) or {}
             run = self.run_model.model_validate(
