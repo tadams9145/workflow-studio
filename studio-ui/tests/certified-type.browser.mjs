@@ -336,14 +336,17 @@ try {
     const expected = added.getByRole("textbox", { name: "Expected queue" });
     assert.equal(await expected.inputValue(), "");
     assert.equal(await expected.getAttribute("aria-required"), "true");
-    // Hand-written: the Studio in this checkout still accepts a case without an expectation.
-    const words = "Case “case-4” needs an expected value for Queue.";
-    instead.push({
-      used: false,
-      test: (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
-      answer: { status: 422, body: { code: "type_invalid_cases", message: words } },
-    });
+    // The Studio's own refusal, which names the case and the field.
+    const words = "Case “case-4” needs expected values for queue.";
+    const from = answers.length;
     await button(cases, "Run cases").click();
+    const refused = await answered(
+      (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
+      from,
+    );
+    assert.deepEqual([refused.status, refused.body.code, refused.body.message], [422, "type_invalid_cases", words]);
+    // A blank expectation is not sent as a value.
+    assert.deepEqual(refused.sent.cases[3].expected, {});
     await added.getByText(words).waitFor({ timeout: 30000 });
     assert.equal(await expected.getAttribute("aria-invalid"), "true");
     // Only the empty field is marked.

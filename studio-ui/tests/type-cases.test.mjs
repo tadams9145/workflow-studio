@@ -312,3 +312,36 @@ test("the server's refusal of a missing expectation is placed beside each empty 
   assert.equal(ui.expectationRefusals("type_cases_failing", words, [formCase, missing], observed).size, 0);
   assert.equal(ui.expectationRefusals("type_invalid_cases", words, [formCase], observed).size, 0);
 });
+
+const twoObserved = [
+  { name: "queue", label: "Queue", path: ["queue"], choices: [] },
+  { name: "tier", label: "Tier", path: ["tier"], choices: [] },
+];
+
+test("the server's refusal names a case and its fields, and is placed beside exactly those", () => {
+  const first = { ...formCase, name: "first", expected: {} };
+  const second = { ...formCase, name: "second", expected: {} };
+  const words = "Case “second” needs expected values for queue, tier.";
+  assert.deepEqual(ui.parseMissingExpectations(words), { name: "second", fields: ["queue", "tier"] });
+  assert.deepEqual(ui.parseMissingExpectations("Case “a” needs expected values for queue."), {
+    name: "a",
+    fields: ["queue"],
+  });
+  assert.equal(ui.parseMissingExpectations("Something else."), null);
+  const placed = ui.expectationRefusals("type_invalid_cases", words, [first, second], twoObserved);
+  // Only the case the server named, though the first case lacks values too.
+  assert.deepEqual([...placed.keys()], ["1:queue", "1:tier"]);
+  // One field named of two.
+  const one = ui.expectationRefusals(
+    "type_invalid_cases",
+    "Case “first” needs expected values for tier.",
+    [first, second],
+    twoObserved,
+  );
+  assert.deepEqual([...one.keys()], ["0:tier"]);
+});
+
+test("an expectation left blank is not sent, so the server can name it", () => {
+  const blank = { ...formCase, expected: { queue: "   " } };
+  assert.deepEqual(ui.casesBody(2, [blank]).cases[0].expected, {});
+});

@@ -131,6 +131,9 @@ export function caseProblems(cases: readonly TypeCase[]): string[] {
 
 const trimmed = (values: Record<string, string>) =>
   Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()]));
+/** Expectations as sent: trimmed, and one left blank is not sent, so the server can name it. */
+const stated = (values: Record<string, string>) =>
+  Object.fromEntries(Object.entries(trimmed(values)).filter(([, value]) => value));
 
 /** The body of a rehearsal: each case with only the request it has, its values trimmed. */
 export function casesBody(revision: number, cases: readonly TypeCase[]) {
@@ -138,8 +141,8 @@ export function casesBody(revision: number, cases: readonly TypeCase[]) {
     revision,
     cases: cases.map(({ name, form, inputs, action, expected_outcome, expected }) =>
       form
-        ? { name, form: trimmed(form), action, expected_outcome, expected: trimmed(expected) }
-        : { name, inputs, action, expected_outcome, expected: trimmed(expected) },
+        ? { name, form: trimmed(form), action, expected_outcome, expected: stated(expected) }
+        : { name, inputs, action, expected_outcome, expected: stated(expected) },
     ),
   };
 }
@@ -296,9 +299,21 @@ export function missingExpectations(
   );
 }
 
+const MISSING = /^Case “(.+)” needs expected values for (.+)\.$/;
+
+/** The case and observed fields the server's refusal of a missing expectation names. */
+export function parseMissingExpectations(
+  message: string,
+): { name: string; fields: string[] } | null {
+  const found = MISSING.exec(message.trim());
+  if (!found) return null;
+  return { name: found[1], fields: found[2].split(", ").map((field) => field.trim()) };
+}
+
 /**
- * Where the server's refusal of a missing expectation is shown: beside each empty expectation,
- * keyed by case position and field. Any other refusal is shown with the panel only.
+ * Where the server's refusal of a missing expectation is shown: beside each field it names,
+ * on the case it names, keyed by case position and field. When its words name no case here,
+ * it is shown beside every empty expectation. Any other refusal is shown with the panel only.
  */
 export function expectationRefusals(
   code: string | null,
@@ -307,6 +322,16 @@ export function expectationRefusals(
   observed: readonly ObservedField[],
 ): Map<string, string> {
   if (code !== "type_invalid_cases") return new Map();
+  const named = parseMissingExpectations(message);
+  const index = named ? cases.findIndex((item) => item.name === named.name) : -1;
+  if (named && index >= 0) {
+    const known = new Set(observed.map((field) => field.name));
+    return new Map(
+      named.fields
+        .filter((field) => known.has(field))
+        .map((field) => [`${index}:${field}`, message]),
+    );
+  }
   return new Map(
     missingExpectations(cases, observed).map(({ index, name }) => [`${index}:${name}`, message]),
   );
