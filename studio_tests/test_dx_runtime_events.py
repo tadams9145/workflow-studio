@@ -10,6 +10,7 @@ from eva_workflow_sdk.event_models import EventPage
 from fastapi.testclient import TestClient
 
 from studio_lab.api import create_app
+from studio_lab.contracts import digest
 from studio_lab.fixtures import review_template
 from studio_lab.run_events import MAX_RETAINED_EVENTS, append_event
 from studio_lab.runtime import Studio, now
@@ -119,7 +120,24 @@ def test_scope_and_permissions_are_checked_before_cursor_parsing(tmp_path):
         with TestClient(transport.app, cookies={"studio_session": token}) as other:
             assert other.get(_path(run.id), params={"cursor": "bad="}).status_code == 404
             raw = studio.get("run", run.id, "lab")
-            studio.put("run", run.id, "other", {**raw, "team": "other"})
+            release = studio.release("lab", run.release_id)
+            material = {**release["material"], "team": "other"}
+            release_digest = digest(material)
+            events = [{**event, "release_digest": release_digest} for event in raw["_event_feed"]]
+            studio.put(
+                "run",
+                run.id,
+                "other",
+                {**raw, "team": "other", "release_digest": release_digest, "_event_feed": events},
+            )
+            assert other.get(_path(run.id), params={"cursor": cursor}).status_code == 404
+            studio.put(
+                "release",
+                run.release_id,
+                "other",
+                {**release, "material": material, "digest": release_digest},
+            )
+            assert _page(other, run.id).release_digest == release_digest
             crossed = other.get(_path(run.id), params={"cursor": cursor})
             assert crossed.status_code == 422 and crossed.json()["code"] == "invalid_cursor"
         token, _ = transport.app.state.sessions.mint("lab", "observer")
@@ -128,6 +146,7 @@ def test_scope_and_permissions_are_checked_before_cursor_parsing(tmp_path):
             assert denied.get(_path(run.id), params={"cursor": "bad="}).status_code == 403
 
     with workspace(tmp_path / "second-workspace.sqlite") as (studio, transport):
+        studio.put("release", run.release_id, "lab", release)
         studio.put("run", run.id, "lab", raw)
         Client(transport)
         crossed = transport.get(_path(run.id), params={"cursor": cursor})

@@ -169,3 +169,108 @@ def test_unadmitted_ticket_intent_rechecks_the_submit_grant(lab, monkeypatch):
     allowed = True
     response = requester.post(path, json=body)
     assert response.status_code == 202 and response.json()["status"] == "queued", response.text
+
+
+def _run_read_paths(run):
+    path = f"/api/runs/{run['id']}"
+    return [
+        path,
+        f"{path}/children",
+        f"{path}/events",
+        *(f"{path}/evidence/{receipt}" for receipt in run["receipts"].values()),
+    ]
+
+
+def _decision_body(review):
+    return {
+        "packet_digest": review["packet_digest"],
+        "decision": "approve",
+        "reason": "Checked the synthetic proposal.",
+        "idempotency_key": "review-read-rule",
+    }
+
+
+def test_type_read_grant_filters_the_run_list_and_protects_run_reads(lab, monkeypatch):
+    _, run, _ = _pending_ticket_review(lab, "restricted-run")
+    asked = []
+
+    def authorize(service, team, actor, permission):
+        asked.append((actor, permission))
+        if actor == "reviewer" and permission == "read":
+            raise Denied("ticket_read_denied", "This ticket run is restricted.", 403)
+
+    _replace_pack(monkeypatch, "ticket-review", authorize=authorize)
+    reviewer = lab["reviewer"]
+    before = documents(lab.studio)
+    listed = reviewer.get("/api/runs")
+    assert listed.status_code == 200 and listed.json() == [], listed.text
+    assert len(run["receipts"]) == 2
+    paths = _run_read_paths(run)
+    for path in paths:
+        response = reviewer.get(path)
+        assert response.status_code == 403, (path, response.text)
+        _refused(response, 403, "ticket_read_denied")
+    assert asked == [("reviewer", "read")] * (1 + len(paths))
+    assert documents(lab.studio) == before
+
+
+def test_type_read_grant_precedes_the_digest_check_and_decision_replay(lab, monkeypatch):
+    _, _, review = _pending_ticket_review(lab, "restricted-decision")
+    allowed = False
+    checked = []
+
+    def authorize(service, team, actor, permission):
+        checked.append((actor, permission))
+        if actor == "reviewer" and permission == "read" and not allowed:
+            raise Denied("ticket_read_denied", "This ticket proposal is restricted.", 403)
+
+    _replace_pack(monkeypatch, "ticket-review", authorize=authorize)
+    reviewer = lab["reviewer"]
+    path = f"/api/reviews/{review['packet']['id']}/decisions"
+    body = _decision_body(review)
+    before = documents(lab.studio)
+    for payload in ({**body, "packet_digest": "0" * 64}, body):
+        response = reviewer.post(path, json=payload)
+        assert response.status_code == 403, response.text
+        _refused(response, 403, "ticket_read_denied")
+    assert checked == [("reviewer", "read")] * 2
+    assert documents(lab.studio) == before
+
+    allowed = True
+    accepted = reviewer.post(path, json=body)
+    assert accepted.status_code == 200 and accepted.json()["status"] == "approved", accepted.text
+    allowed = False
+    before = documents(lab.studio)
+    _refused(reviewer.post(path, json=body), 403, "ticket_read_denied")
+    assert documents(lab.studio) == before
+
+
+def test_pricing_run_reads_and_decisions_keep_the_finance_access_rule(lab, monkeypatch):
+    _, run, review = _pending_pricing_review(lab)
+
+    def unexpected_type_check(*args):
+        raise AssertionError("This Finance run uses the Finance grant.")
+
+    monkeypatch.setattr(lab.studio, "type_read_check", unexpected_type_check)
+    reviewer = lab["reviewer"]
+    listed = reviewer.get("/api/runs")
+    assert listed.status_code == 200 and [row["id"] for row in listed.json()] == [run["id"]]
+    for path in _run_read_paths(run):
+        response = reviewer.get(path)
+        assert response.status_code == 200, (path, response.text)
+    _refused(lab["rule-owner"].get(f"/api/runs/{run['id']}"), 403, "finance_role_denied")
+    path = f"/api/reviews/{review['packet']['id']}/decisions"
+    body = _decision_body(review)
+    accepted = reviewer.post(path, json=body)
+    assert accepted.status_code == 200 and accepted.json()["status"] == "approved", accepted.text
+    replay = reviewer.post(path, json=body)
+    assert replay.status_code == 200 and replay.json() == accepted.json(), replay.text
+
+
+def test_unverifiable_ticket_release_cannot_fail_the_run_list(lab):
+    broken, _, _ = _pending_ticket_review(lab, "unverifiable-run")
+    _, visible, _ = _pending_ticket_review(lab, "healthy-run")
+    _damage_release_mac(lab, broken["id"])
+    listed = lab["reviewer"].get("/api/runs")
+    assert listed.status_code == 200, listed.text
+    assert [row["id"] for row in listed.json()] == [visible["id"]]

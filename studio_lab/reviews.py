@@ -268,6 +268,9 @@ def decide(
         authorize(s, team, subject, "review")
         saved = record(s, team, review_id)
         packet = saved["packet"]
+        is_finance = finance.protected_id(packet["workflow_id"])
+        if not is_finance:
+            s.type_read_check(team, subject, s.release(team, packet["release_id"]))
         if subject == packet["submitter"]:
             raise Denied(
                 "independent_reviewer",
@@ -283,13 +286,12 @@ def decide(
                 all(prior[k] == v for k, v in request.model_dump().items())
                 and prior["reviewer"] == subject
             ):
-                if finance.protected_id(packet["workflow_id"]):
+                if is_finance:
                     binding(s, team, s.get("run", packet["run_id"], team), saved)
                 return saved
             raise Denied(
                 "review_conflict", "A decision already exists. Reload the recorded decision.", 409
             )
-        is_finance = finance.protected_id(packet["workflow_id"])
         with finance.transaction(s) if is_finance else nullcontext():
             run = s.get("run", packet["run_id"], team)
             if run["status"] != "awaiting_review" or saved["status"] != "pending":

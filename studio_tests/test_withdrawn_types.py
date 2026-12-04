@@ -100,8 +100,9 @@ def test_a_release_of_an_older_version_uses_the_newer_offered_pack_s_hooks(lab, 
     assert lab.run(run["id"])["status"] == "completed"
     assert lab.submit(active["id"], INPUTS, "ticket-offer-03").status_code == 202
     assert lab.activate(published["id"]).status_code == 200
-    assert asked == [("reviewer", "read")] * 5 + [
+    assert asked == [("requester", "read")] * 4 + [("reviewer", "read")] * 6 + [
         ("reviewer", "review"),
+        ("requester", "read"),
         ("requester", "submit"),
         ("release-owner", "read"),
     ]

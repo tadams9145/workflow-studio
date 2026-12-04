@@ -396,15 +396,19 @@ def create_app(
     def subject(request: Request) -> str:
         return str(sessions.lookup(request.cookies.get("studio_session"))["subject"])
 
-    def authorize_run_read(team: str, actor: str, run: dict[str, Any]) -> None:
+    def authorize_run_read(
+        team: str, actor: str, run: dict[str, Any], *, finance_only: bool = False
+    ) -> None:
         if run.get("_finance"):
             finance.authorize(service, team, actor, "read", finance.bound(run)["division"])
+        elif not finance_only:
+            service.type_read_check(team, actor, service.release(team, run["release_id"]))
 
     def may_read_run(team: str, actor: str, run: dict[str, Any]) -> bool:
         try:
             authorize_run_read(team, actor, run)
         except Denied as error:
-            if error.status != 403:
+            if run.get("_finance") and error.status != 403:
                 raise
             return False
         return True
@@ -482,7 +486,9 @@ def create_app(
 
     def authorize_review_read(team: str, actor: str, packet: dict[str, Any]) -> None:
         if finance.protected_id(packet["workflow_id"]):
-            authorize_run_read(team, actor, service.get("run", packet["run_id"], team))
+            authorize_run_read(
+                team, actor, service.get("run", packet["run_id"], team), finance_only=True
+            )
         else:
             service.type_read_check(team, actor, service.release(team, packet["release_id"]))
 
