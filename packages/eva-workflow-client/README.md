@@ -114,6 +114,14 @@ so the same bytes are accepted or refused in both, with the same digest.
 The built-in definitions are generated into the package from the same source as
 the Python SDK's and cannot be changed by a caller.
 
+One of these changes reaches a workflow with no type as well. The client now
+accepts an operation on the `scripted-model` connection other than the built-in
+`model.summary.v1` when it returns exactly one required, non-null text field, as
+the SDK does. Earlier versions of the client refused every such operation. A
+release that uses one, such as a ticket workflow with an AI summary of its own,
+is refused by an earlier client and accepted by this one, so a project exported
+for it fails an earlier client's `check-release.mjs` and passes this one's.
+
 ## Check a release candidate offline
 
 `compareReleases(pinnedContract, candidateContract)` returns a versioned

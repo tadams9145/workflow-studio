@@ -2438,7 +2438,10 @@ def _difference_rows(table: _Table, catalog: dict[str, Document]) -> None:
         _bundle(expecting(supplier, 10**309)),
         range_of_numbers,
     )
-    tickets = _content(_material(_stored(sample_type.workflow()), catalog))
+    # The ticket workflow without its AI summary, whose model operation the client refused
+    # outright before it read types: these differences are older than that.
+    plain = _stored(sample_type.workflow(include_summary=False))
+    tickets = _content(_material(plain, catalog))
     table.difference(
         "bundle",
         "unpinned/tickets/bundle/expecting-a-number-no-client-reads-exactly",

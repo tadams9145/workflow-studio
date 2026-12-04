@@ -190,6 +190,15 @@ def test_the_documents_answered_differently_on_purpose_name_no_certified_type():
         assert row["why"].endswith(".") and row["about"].endswith(".")
         text = build_type_parity.text_of(row, PARTS)
         assert "certified_type" not in text and "carried" not in row["expect"]
+        # Nor does any use a model operation other than the built-in one. The client refused
+        # those outright before it read types, so such a document could not show that a
+        # difference is older than certified types.
+        wire = json.loads(text)
+        holder = wire["release"]["material"] if row["kind"] == "release" else wire["content"]
+        operations = holder["operations"]
+        for operation in operations.values() if row["kind"] == "release" else operations:
+            built_in = operation["id"] == "model.summary.v1"
+            assert operation["connection"] != "scripted-model" or built_in, name
     kinds = {(row["kind"], row["expect"]["accepted"]) for row in DIFFERENCES.values()}
     assert kinds == {("bundle", True), ("bundle", False), ("release", True)}
 
