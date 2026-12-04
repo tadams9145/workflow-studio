@@ -141,18 +141,41 @@ def _require_rehearsable(s: Studio, team: str, spec: Workflow) -> None:
         raise Denied("invalid_workflow", "Fix the workflow's errors before running cases.")
 
 
-def draft_pack(
-    s: Studio, team: str, workflow_id: str, revision: int, *, pricing: bool = False
-) -> tuple[Workflow, TypePack]:
-    draft = s.get("draft", workflow_id, team)
+def _require_revision(draft: dict[str, Any], revision: int) -> None:
     if draft["revision"] != revision:
         raise Denied("draft_conflict", "Reload the latest draft before working with cases.", 409)
+
+
+def draft_pack(
+    s: Studio,
+    team: str,
+    workflow_id: str,
+    revision: int,
+    *,
+    pricing: bool = False,
+    actor: str | None = None,
+    permission: str = "read",
+) -> tuple[Workflow, TypePack]:
+    draft = s.get("draft", workflow_id, team)
+    if pricing:
+        _require_revision(draft, revision)
     spec = Workflow.model_validate(draft["spec"])
     pack = s.draft_pack(spec)
     if pricing and (pack is None or pack.descriptor.id != PRICING):
         raise Denied("pricing_cases_unavailable", "Cases apply to the pricing review only.", 404)
     if pack is None:
         raise Denied("type_cases_unavailable", "Cases apply to certified workflows only.", 404)
+    if not pricing:
+        if actor is not None:
+            try:
+                pack.authorize(s, team, actor, permission)
+            except Denied as error:
+                if error.status != 403:
+                    raise
+                raise Denied(
+                    "unavailable", "This item is not available in your workspace.", 404
+                ) from None
+        _require_revision(draft, revision)
     return spec, pack
 
 
@@ -261,11 +284,17 @@ class CaseRecords[CaseT: Wire, ResultT: Result, SummaryT: TypeSummary]:
         if self.prefix == "pricing":
             # Check the Finance grant before loading the legacy draft or its cases.
             finance.authorize(s, team, actor, permission)
-        spec, pack = draft_pack(s, team, workflow_id, revision, pricing=self.prefix == "pricing")
-        if self.prefix != "pricing":
-            pack.authorize(s, team, actor, permission)
-            if spec.schema_version == 4:
-                custom_logic.workflow_access(s, team, actor, spec)
+        spec, pack = draft_pack(
+            s,
+            team,
+            workflow_id,
+            revision,
+            pricing=self.prefix == "pricing",
+            actor=actor,
+            permission=permission,
+        )
+        if self.prefix != "pricing" and spec.schema_version == 4:
+            custom_logic.workflow_access(s, team, actor, spec)
         return spec, pack
 
     def state(

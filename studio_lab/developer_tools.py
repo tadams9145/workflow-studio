@@ -222,10 +222,12 @@ def _exercise(
         if packet.status != "pending" or packet.packet.run_id != run.id:
             return False, "invalid_review_packet"
         if pack is not None:
-            observed = pack.observe(packet.packet.fields)
-            if pricing and observed.get("route") not in {"route", "return"}:
+            observed_fields = pack.observe(packet.packet.fields)
+            if pricing and observed_fields.get("route") not in {"route", "return"}:
                 return False, "invalid_pricing_route"
-            details.update({key: value for key, value in observed.items() if value is not None})
+            details.update(
+                {key: value for key, value in observed_fields.items() if value is not None}
+            )
             ai_operations = {role.operation for role in pack.descriptor.roles if role.ai_draft}
             if (
                 any(node.operation in ai_operations for node in workflow.nodes)

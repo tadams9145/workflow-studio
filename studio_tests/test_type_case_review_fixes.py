@@ -178,3 +178,33 @@ def test_request_to_a_withdrawn_type_uses_the_engine_refusal(lab, monkeypatch):
         "certified_type_unavailable",
     )
     assert lab["requester"].get(f"/api/releases/{release_id}/contract").status_code == 200
+
+
+def test_hidden_case_draft_never_discloses_its_revision(lab, monkeypatch):
+    from dataclasses import replace
+
+    from studio_lab.contracts import Denied
+    from studio_tests import sample_type
+    from studio_tests.certified_support import offer
+    from studio_tests.test_type_cases_api import CASES, create, panel
+
+    create(lab)
+    cases = panel(lab)["cases"]
+
+    def authorize(service, team, actor, right):
+        if actor in {"reviewer", "analyst"} and right in {"read", "author"}:
+            raise Denied("ticket_hidden", "This ticket draft is restricted.", 403)
+
+    offer(monkeypatch, replace(sample_type.PACK, authorize=authorize))
+    missing = lab["reviewer"].get("/api/workflows/unknown-ticket/cases", params={"revision": 1})
+    _refused(missing, 404, "unavailable")
+    for revision in (1, 2):
+        read = lab["reviewer"].get(CASES, params={"revision": revision})
+        assert (read.status_code, read.json()) == (missing.status_code, missing.json())
+        test = lab["analyst"].post(f"{CASES}/test", json={"revision": revision, "cases": cases})
+        assert (test.status_code, test.json()) == (missing.status_code, missing.json())
+        confirm = lab["analyst"].post(
+            f"{CASES}/confirm",
+            json={"revision": revision, "results_digest": "a" * 64, "summary_digest": "b" * 64},
+        )
+        assert (confirm.status_code, confirm.json()) == (missing.status_code, missing.json())
