@@ -129,10 +129,14 @@ export function attemptOpen(attempt: { state: string } | undefined): boolean {
   return attempt?.state === "pending" || attempt?.state === "unknown";
 }
 
-/** Unrun case edits, kept with the draft revision they were made to. */
+/**
+ * Unrun case edits, kept with the draft revision they were made to. Each change is a new
+ * generation, so an action started from earlier edits cannot clear later ones.
+ */
 export interface HeldCaseEdits<C> {
   revision: number;
   cases: C[];
+  generation: number;
 }
 
 export function holdCaseEdits<C>(
@@ -140,7 +144,26 @@ export function holdCaseEdits<C>(
   revision: number,
   cases: C[],
 ) {
-  slot.hold({ revision, cases });
+  const generation = (slot.get()?.generation ?? 0) + 1;
+  slot.hold({ revision, cases, generation });
+}
+
+/** The generation of the edits held now, which an action records when it starts. */
+export function caseEditGeneration<C>(
+  slot: HeldSlot<HeldCaseEdits<C>>,
+): number | undefined {
+  return slot.get()?.generation;
+}
+
+/** Clears held edits only if they are still the generation the action started from. */
+export function releaseCaseEdits<C>(
+  slot: HeldSlot<HeldCaseEdits<C>>,
+  generation: number | undefined,
+): boolean {
+  const held = slot.get();
+  if (!held || held.generation !== generation) return false;
+  slot.drop();
+  return true;
 }
 
 /** The edits held for this revision; edits to any other revision are dropped. */

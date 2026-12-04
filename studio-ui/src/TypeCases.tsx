@@ -29,8 +29,10 @@ import {
 } from "./type-cases";
 import { cannotOpen, readRefused, refusal } from "./type-refusals";
 import {
+  caseEditGeneration,
   heldCaseEdits,
   holdCaseEdits,
+  releaseCaseEdits,
   type HeldCaseEdits,
   type HeldSlot,
 } from "./held-work";
@@ -318,10 +320,8 @@ export function TypeCases({
       setState(next);
       setCases(next.cases);
       setDirty(false);
-      // The cases on screen are now the ones the server holds.
-      held?.drop();
     },
-    [held],
+    [],
   );
 
   useEffect(() => {
@@ -365,6 +365,8 @@ export function TypeCases({
     act("run", async () => {
       const problems = caseProblems(cases);
       if (problems.length) throw new Error(problems.join(" "));
+      // The edits this rehearsal runs; later edits, made meanwhile, are kept.
+      const generation = held ? caseEditGeneration(held) : undefined;
       let next: TypeCaseState;
       try {
         next = await runCases(api, workflowId, revision, cases);
@@ -374,6 +376,7 @@ export function TypeCases({
         throw failure;
       }
       setPlaced(new Map());
+      if (held) releaseCaseEdits(held, generation);
       accept(next);
       if (next.run) setAnnounced(runAnnouncement(next.run));
     });

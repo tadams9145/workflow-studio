@@ -331,6 +331,34 @@ try {
   const caseGroup = (number) => cases.getByRole("group", { name: `Case ${number}`, exact: true });
   const results = () => analyst.getByRole("region", { name: "Case results" });
 
+  await part("an earlier rehearsal's answer does not erase newer case edits", async () => {
+    await caseGroup(1).waitFor({ timeout: 30000 });
+    const age = () => caseGroup(1).getByRole("textbox", { name: "Age in minutes" });
+    await age().fill("81");
+    const rehearsal = holdNext(
+      (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
+    );
+    await button(cases, "Run cases").click();
+    await rehearsal.seen;
+    await goTo(analyst, "Run history");
+    await goTo(analyst, "Builder");
+    await caseGroup(1).waitFor({ timeout: 30000 });
+    assert.equal(await age().inputValue(), "81");
+    await age().fill("85");
+    // The earlier rehearsal now answers; the newer edit stays.
+    const from = answers.length;
+    rehearsal.release();
+    await answered((item) => item.path === "/api/workflows/ticket-desk/cases/test", from);
+    await analyst.waitForTimeout(500);
+    await goTo(analyst, "Run history");
+    await goTo(analyst, "Builder");
+    await caseGroup(1).waitFor({ timeout: 30000 });
+    assert.equal(await age().inputValue(), "85");
+    await cases.getByText("Cases changed. Run them again to update results.").waitFor();
+    // Put the case back as the rest of the journey expects it.
+    await age().fill("0");
+  });
+
   await part("an expectation is required, and its refusal is shown beside the field", async () => {
     await caseGroup(2).waitFor({ timeout: 30000 });
     assert.equal(await cases.getByText("Leave empty to state no expectation.").count(), 0);
@@ -605,7 +633,8 @@ try {
       await requester.evaluate(() => document.activeElement?.getAttribute("id")),
       "type-request-status-ticket-review",
     );
-    await status.getByText(/^A reviewer must decide by .* UTC\.$/).waitFor({ timeout: 30000 });
+    // The deadline names the day as well when it falls on another day in UTC.
+    await status.getByText(/^A reviewer must decide by .* UTC( on .+)?\.$/).waitFor({ timeout: 30000 });
     // Both sends carried the identical request, key included.
     const sends = answers.filter(
       (item) => item.role === "requester" && item.method === "POST" && /\/requests$/.test(item.path) && item.status === 202,

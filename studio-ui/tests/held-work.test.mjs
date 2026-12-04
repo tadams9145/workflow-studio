@@ -129,3 +129,21 @@ test("a request attempt is held while pending, and only that attempt may settle 
   assert.equal(ui.attemptOpen({ state: "refused" }), false);
   assert.equal(ui.attemptOpen(undefined), false);
 });
+
+test("only the action that owns the current edit generation may clear held edits", () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:analyst", "cases:ticket-desk");
+  ui.holdCaseEdits(slot, 2, [{ name: "age 81" }]);
+  const started = ui.caseEditGeneration(slot);
+  // The person returns and edits again before the earlier rehearsal answers.
+  ui.holdCaseEdits(slot, 2, [{ name: "age 85" }]);
+  assert.notEqual(ui.caseEditGeneration(slot), started);
+  assert.equal(ui.releaseCaseEdits(slot, started), false);
+  assert.deepEqual(ui.heldCaseEdits(slot, 2), [{ name: "age 85" }]);
+  // The action that started from the current generation may clear it.
+  assert.equal(ui.releaseCaseEdits(slot, ui.caseEditGeneration(slot)), true);
+  assert.equal(ui.heldCaseEdits(slot, 2), undefined);
+  // With nothing held, there is nothing to clear.
+  assert.equal(ui.caseEditGeneration(slot), undefined);
+  assert.equal(ui.releaseCaseEdits(slot, undefined), false);
+});
