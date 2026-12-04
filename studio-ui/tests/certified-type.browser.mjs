@@ -290,6 +290,62 @@ try {
     assert.equal(await button(panel, "Activate").count(), 0);
   });
 
+  // The first request the requester sends reaches the Studio, but its answer is lost.
+  let dropRequest = true;
+  const requester = await signIn("requester", (method, path, status) => {
+    if (method === "POST" && /^\/api\/releases\/[^/]+\/requests$/.test(path) && status === 202 && dropRequest) {
+      dropRequest = false;
+      return true;
+    }
+    return false;
+  });
+  const requestPanel = () =>
+    requester.locator("section", {
+      has: requester.getByRole("heading", { name: "Ticket review request", exact: true }),
+    });
+  let runId = "";
+
+  await part("a requester's value the form does not allow is refused in plain words", async () => {
+    await requester.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = requestPanel();
+    await panel.waitFor({ timeout: 30000 });
+    const age = panel.getByRole("textbox", { name: "Age in minutes" });
+    assert.equal(await age.inputValue(), "10");
+    await panel.getByRole("combobox", { name: "Severity" }).waitFor();
+    await panel.getByRole("textbox", { name: "Contract tier" }).waitFor();
+    await button(panel, "Submit ticket review request").waitFor();
+    await age.fill("twelve");
+    await button(panel, "Submit ticket review request").click();
+    await panel.getByRole("alert").getByText("Use values allowed by the request form.").waitFor({ timeout: 30000 });
+    // Nothing was recorded, so the form can be corrected and sent as a new request.
+    assert.equal(await age.isEditable(), true);
+  });
+
+  await part("a lost acknowledgement is recovered by retrying the same request", async () => {
+    const panel = requestPanel();
+    await panel.getByRole("textbox", { name: "Age in minutes" }).fill("12");
+    await panel.getByRole("combobox", { name: "Severity" }).click();
+    await requester.getByRole("option", { name: "Critical" }).click();
+    await button(panel, "Submit ticket review request").click();
+    await panel
+      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+      .waitFor({ timeout: 30000 });
+    // The prepared request is kept exactly; only a retry is offered.
+    assert.equal(await panel.getByRole("textbox", { name: "Age in minutes" }).isDisabled(), true);
+    await button(panel, "Retry same request").click();
+    const status = requester.getByRole("region", { name: "Ticket review request status" });
+    await status.waitFor({ timeout: 30000 });
+    runId = (await status.getByText(/^Run run_/).innerText()).replace(/^Run /, "");
+    await status.getByRole("heading", { name: "Awaiting review" }).waitFor({ timeout: 30000 });
+    await status.getByText(/^A reviewer must decide by .* UTC\.$/).waitFor({ timeout: 30000 });
+    // The retry answered with the run the lost request had started: there is only one.
+    const runs = await studio("requester", "GET", "/api/runs");
+    assert.deepEqual(
+      runs.body.filter((item) => item.workflow_name === "Ticket desk").map((item) => item.id),
+      [runId],
+    );
+  });
+
   await part("a draft missing a required block shows the server's problems where they belong", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-broken`);

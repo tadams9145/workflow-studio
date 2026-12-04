@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { findActiveRelease } from "./active-release";
 import {
   createPricingIntent,
   pricingWorkflowId,
@@ -10,16 +9,9 @@ import {
   type OpaStatus,
   type PricingApi,
 } from "./pricing-request";
-import {
-  afterOwnRead,
-  afterStatusRead,
-  nothingHeld,
-  requesterStatus,
-  sinceOpened,
-  statusNotReported,
-  type ReviewStatusEntry,
-} from "./review-status";
-import type { ReviewRecord, Run } from "./types";
+import { requesterStatus, sinceOpened } from "./review-status";
+import { useActiveVersion, useRequestProgress } from "./request-progress";
+import type { Run } from "./types";
 
 const statusLabels: Record<Run["status"], string> = {
   queued: "Queued",
@@ -49,135 +41,27 @@ export function PricingRequester({
     typeof createPricingIntent
   > | null>(null);
   const [run, setRun] = useState<Run | null>(null);
-  const [review, setReview] = useState<ReviewRecord | null>(null);
-  const [reviewStatus, setReviewStatus] = useState<ReviewStatusEntry | null>(
-    null,
-  );
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
-  const [readError, setReadError] = useState("");
   const [canRestart, setCanRestart] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  // The active version as last looked up. A new request is prepared only for the version
-  // that is active when it is submitted, which is looked up again then.
-  const [activeReleaseId, setActiveReleaseId] = useState<string>();
-  const [lookupError, setLookupError] = useState("");
-  const lookups = useRef(0);
-  const submitting = useRef(false);
-  // What the status reads made on this screen have established, and how many have started.
-  const statuses = useRef(nothingHeld);
-  const statusReads = useRef(0);
-  const runId = run?.id;
-
-  /**
-   * Looks the active version up: its ID, none, or null when it could not be checked. What the
-   * form shows follows the latest lookup to start, so an older answer never replaces it.
-   */
-  const lookUpActive = async () => {
-    const number = ++lookups.current;
-    const active = await findActiveRelease(api, pricingWorkflowId).then(
-      (found) => ({ id: found?.id }),
-      () => null,
+  const { activeReleaseId, lookupError, setLookupError, lookUpActive } =
+    useActiveVersion(
+      api,
+      pricingWorkflowId,
+      canSubmit,
+      releaseChanges,
+      refresh,
+      "Unable to check the active pricing review version.",
     );
-    if (active && number === lookups.current) setActiveReleaseId(active.id);
-    return active;
-  };
-  // The active version is looked up when the form opens, after any version's status is changed
-  // on this screen, and when the requester refreshes or starts a new request.
-  useEffect(() => {
-    if (!canSubmit) return;
-    let current = true;
-    void lookUpActive().then((active) => {
-      if (current)
-        setLookupError(
-          active ? "" : "Unable to check the active pricing review version.",
-        );
-    });
-    return () => {
-      current = false;
-    };
-  }, [api, canSubmit, releaseChanges, refresh]);
-
-  useEffect(() => {
-    if (!runId) return;
-    let current = true;
-    let timer: ReturnType<typeof setTimeout>;
-    // Review status is optional. A server without it is not asked again until the requester
-    // refreshes. Any other failed read keeps what was last shown and is tried again on the
-    // next poll.
-    let statusOffered = true;
-    const settled = (reading: Promise<unknown>) =>
-      reading.then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      );
-    const read = async () => {
-      try {
-        const next = await api<Run>(`/runs/${runId}`);
-        if (!current) return;
-        setRun(next);
-        if (next.approval) {
-          const packet = await api<ReviewRecord>(
-            `/reviews/${next.approval.review_id}`,
-          );
-          if (!current) return;
-          setReview(packet);
-        }
-        const waiting = next.status === "awaiting_review" && next.approval;
-        if (!waiting) setReviewStatus(null);
-        else if (statusOffered) {
-          const id = waiting.review_id;
-          const number = ++statusReads.current;
-          const own = await settled(api<unknown>(`/review-status/${id}`));
-          if (!current) return;
-          statuses.current = afterOwnRead(
-            statuses.current,
-            id,
-            own,
-            number,
-            sinceOpened,
-          );
-          // Before any status read has succeeded, a review that is not found may mean a server
-          // without review status. Only the list tells: it is missing there too.
-          if (
-            "error" in own &&
-            statusNotReported(own.error) &&
-            !statuses.current.answered
-          ) {
-            const number = ++statusReads.current;
-            const list = await settled(api<unknown>("/review-status"));
-            if (!current) return;
-            statuses.current = afterStatusRead(
-              statuses.current,
-              list,
-              number,
-              sinceOpened,
-            );
-            statusOffered = statuses.current.reported;
-          }
-          setReviewStatus(statuses.current.entries.get(id) ?? null);
-        }
-        setReadError("");
-        if (
-          ["queued", "running", "recovering", "awaiting_review"].includes(
-            next.status,
-          )
-        ) {
-          timer = setTimeout(read, 2000);
-        }
-      } catch {
-        if (current)
-          setReadError(
-            "Status could not be refreshed. Your submitted run remains available in Run history.",
-          );
-      }
-    };
-    void read();
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [api, runId, refresh]);
+  const submitting = useRef(false);
+  const runId = run?.id;
+  const { review, reviewStatus, readError, clear } = useRequestProgress(
+    api,
+    runId,
+    refresh,
+    setRun,
+  );
 
   const submit = async () => {
     if (
@@ -236,9 +120,7 @@ export function PricingRequester({
   const startNew = () => {
     setIntent(null);
     setRun(null);
-    setReview(null);
-    setReviewStatus(null);
-    setReadError("");
+    clear();
     setError("");
     setCanRestart(false);
     // The active version is looked up again for the new request.

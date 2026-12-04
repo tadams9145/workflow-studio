@@ -21,6 +21,7 @@ import {
 } from "./workflow-types";
 import { TypeBuilder } from "./TypeBuilder";
 import { TypeCaseResults, TypeCases } from "./TypeCases";
+import { TypeRequester } from "./TypeRequester";
 import { typeEvidencePath, type TypeCaseRun } from "./type-cases";
 import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
@@ -2080,6 +2081,17 @@ function StudioApp() {
           ) : view === "build" && typedType && (canSubmit || canActivate || canManageReleases) ? (
             // Each part a person is permitted is shown; one does not take the place of another.
             <>
+              {canSubmit && (
+                <TypeRequester
+                  key={identity.subject + spec.id}
+                  api={api}
+                  workflowId={spec.id}
+                  type={typedType}
+                  canSubmit={canSubmit}
+                  releaseChanges={pricingVersions.changes}
+                  openRun={openRunHistory}
+                />
+              )}
               {(canActivate || canManageReleases) &&
                 (pricingVersions.panel ? (
                   <PricingRelease
