@@ -1,0 +1,132 @@
+"""The TypeScript client ships the same built-in certified types as the SDK, from one source."""
+
+import json
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from eva_workflow_sdk import certified_types as types
+from eva_workflow_sdk.certified_types import CertifiedType
+from eva_workflow_sdk.contracts import encoded
+
+from scripts import build_certified_types
+from studio_lab.packs import pricing as pricing_pack
+
+CLIENT = build_certified_types.CLIENT
+SHIPPED = build_certified_types.SHIPPED
+
+
+def _literal(text: str) -> str:
+    """Read one single-quoted TypeScript string literal as the text it stands for."""
+    assert text[0] == text[-1] == "'"
+    return re.sub(r"\\(.)", lambda found: found.group(1), text[1:-1])
+
+
+def _entries(source: str) -> list[dict[str, object]]:
+    """The pins and definitions a generated client module holds."""
+    found = re.findall(
+        r'\{\n    id: "([^"]+)",\n    version: ([0-9]+),\n    digest: "([a-f0-9]{64})",\n'
+        r"    definition:\n      ('(?:[^'\\\n]|\\.)*'),\n  \},\n",
+        source,
+    )
+    return [
+        {"id": name, "version": int(version), "digest": digest, "definition": _literal(text)}
+        for name, version, digest, text in found
+    ]
+
+
+def test_the_client_module_holds_exactly_the_definitions_the_sdk_ships():
+    source = CLIENT.read_text(encoding="utf-8")
+    assert source == build_certified_types.client_text()
+    assert CLIENT.parent.name == "src" and CLIENT.parent.parent.name == "eva-workflow-client"
+    shipped = types.builtin()
+    entries = _entries(source)
+    assert [entry["id"] for entry in entries] == [kind.id for kind in shipped] == ["pricing-review"]
+    for entry, kind in zip(entries, shipped, strict=True):
+        pin = kind.pin()
+        assert (entry["id"], entry["version"], entry["digest"]) == (pin.id, pin.version, pin.digest)
+        # The text is the canonical JSON the pin's digest is taken over, number forms included.
+        assert entry["definition"] == encoded(kind.document())
+        assert CertifiedType.model_validate(json.loads(str(entry["definition"]))).pin() == pin
+    assert source.isascii() and source.endswith("];\n")
+    assert "Never edit this file by hand" in source
+
+
+def test_a_definition_with_quotes_and_backslashes_is_written_as_one_exact_literal():
+    document = types.builtin()[0].document()
+    document["description"] = 'A reviewer\'s "note" \\ café   end'
+    kind = CertifiedType.model_validate(document)
+    (entry,) = _entries(build_certified_types.client_text([kind]))
+    assert entry["definition"] == encoded(kind.document())
+    assert entry["digest"] == kind.pin().digest
+
+
+def _run(capsys: pytest.CaptureFixture[str], *arguments: str) -> tuple[int, dict[str, object]]:
+    status = build_certified_types.main(list(arguments))
+    said: dict[str, object] = json.loads(capsys.readouterr().out)
+    return status, said
+
+
+def test_the_check_fails_when_either_output_is_stale_and_names_it(tmp_path, capsys):
+    assert _run(capsys, "--check") == (0, {"schema_version": 1, "drift": []})
+    package, client = tmp_path / "certified_types.json", tmp_path / "types.generated.ts"
+    both = ("--output", str(package), "--client-output", str(client))
+    # A missing file is a difference, and the check writes nothing.
+    assert _run(capsys, "--check", *both) == (
+        1,
+        {"schema_version": 1, "drift": [package.name, client.name]},
+    )
+    assert not package.exists() and not client.exists()
+    status, said = _run(capsys, *both)
+    assert status == 0 and said["types"] == 1
+    assert said["outputs"] == [str(package), str(client)]
+    assert package.read_bytes() == SHIPPED.read_bytes()
+    assert client.read_bytes() == CLIENT.read_bytes()
+    assert _run(capsys, "--check", *both)[0] == 0
+
+    by_hand = client.read_text(encoding="utf-8").replace("pricing-review", "price-review", 1)
+    client.write_text(by_hand, encoding="utf-8")
+    assert _run(capsys, "--check", *both) == (1, {"schema_version": 1, "drift": [client.name]})
+    assert client.read_text(encoding="utf-8") == by_hand
+    client.write_bytes(CLIENT.read_bytes())
+    package.write_text(package.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert _run(capsys, "--check", *both) == (1, {"schema_version": 1, "drift": [package.name]})
+
+
+def test_naming_one_output_writes_and_checks_that_one_alone(tmp_path, capsys):
+    package, client = tmp_path / "certified_types.json", tmp_path / "types.generated.ts"
+    before = (SHIPPED.read_bytes(), CLIENT.read_bytes())
+    assert _run(capsys, "--client-output", str(client))[0] == 0
+    assert client.read_bytes() == CLIENT.read_bytes() and not package.exists()
+    assert _run(capsys, "--check", "--client-output", str(client))[0] == 0
+    assert _run(capsys, "--output", str(package))[0] == 0
+    assert package.read_bytes() == SHIPPED.read_bytes()
+    assert _run(capsys, "--check", "--output", str(package))[0] == 0
+    assert (SHIPPED.read_bytes(), CLIENT.read_bytes()) == before
+
+
+def test_a_pack_that_moves_on_makes_both_shipped_files_stale(tmp_path, monkeypatch, capsys):
+    document = pricing_pack.PACK.descriptor.document()
+    document["noun"] = "price review"
+    moved = replace(pricing_pack.PACK, descriptor=CertifiedType.model_validate(document))
+    monkeypatch.setattr(pricing_pack, "PACK", moved)
+    assert _run(capsys, "--check") == (
+        1,
+        {"schema_version": 1, "drift": [SHIPPED.name, CLIENT.name]},
+    )
+    client = tmp_path / "types.generated.ts"
+    assert _run(capsys, "--client-output", str(client))[0] == 0
+    (entry,) = _entries(client.read_text(encoding="utf-8"))
+    assert entry["digest"] == moved.descriptor.pin().digest != types.builtin()[0].pin().digest
+    assert json.loads(str(entry["definition"]))["noun"] == "price review"
+
+
+def test_the_generated_module_is_the_only_copy_of_a_definition_in_the_client_source():
+    source = Path(CLIENT).parent
+    holders = [
+        path.name
+        for path in sorted(source.glob("*.ts"))
+        if types.builtin()[0].pin().digest in path.read_text(encoding="utf-8")
+    ]
+    assert holders == [CLIENT.name]
