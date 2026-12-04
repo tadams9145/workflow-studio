@@ -1597,6 +1597,49 @@ def _supplier_rows(table: _Table, catalog: dict[str, Document]) -> None:
         recorded=digest(content()),
     )
 
+    # A whole number is stored as a fraction, and a whole number has no minus zero: a
+    # coordinate written -0 is stored as 0.0. Only one written -0.0 is stored as -0.0.
+    def coordinate(axis: str, value: Any) -> Document:
+        other = content()
+        other["workflow"]["nodes"][0]["position"][axis] = value
+        return other
+
+    for axis in ("x", "y"):
+        zero = _stored_digest(coordinate(axis, 0.0))
+        minus_zero = _stored_digest(coordinate(axis, -0.0))
+        written = {
+            f"bundle/coordinate-{axis}-written-minus-zero": (
+                "-0",
+                zero,
+                "A coordinate written -0 is the whole number zero, stored as 0.0.",
+            ),
+            f"refused/coordinate-{axis}-written-minus-zero-under-the-digest-of-minus-zero-point-zero": (
+                "-0",
+                minus_zero,
+                "So its digest is not that of a bundle whose coordinate is -0.0.",
+            ),
+            f"bundle/coordinate-{axis}-written-minus-zero-point-zero": (
+                "-0.0",
+                minus_zero,
+                "A coordinate written -0.0 is stored as -0.0.",
+            ),
+            f"refused/coordinate-{axis}-written-minus-zero-point-zero-under-the-digest-of-zero": (
+                "-0.0",
+                zero,
+                "So its digest is not that of a bundle whose coordinate is 0.0.",
+            ),
+        }
+        for name, (token, recorded, about) in written.items():
+            # The exact token is put in after encoding, which would write a whole zero as 0.
+            text = encoded(_bundle(coordinate(axis, "@coordinate@"), recorded))
+            table.document(
+                "bundle",
+                f"supplier/{name}",
+                about,
+                text.replace('"@coordinate@"', token),
+                name.startswith("bundle/"),
+            )
+
     def expecting(value: Any) -> Document:
         scenario = {
             "name": "expects",

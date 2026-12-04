@@ -692,6 +692,40 @@ test("a version-1 bundle of a workflow with a reserved ID is held to its built-i
   assert.equal((await client.importBundle(other)).revision, 1);
 });
 
+test("a coordinate written -0 is read as the SDK stores it, however the bundle is read", async (t) => {
+  const written = documents.filter((row) =>
+    /coordinate-[xy]-written-minus-zero/.test(row.name),
+  );
+  assert.equal(written.length, 8);
+  for (const row of written)
+    await t.test(row.name, async () => {
+      const text = textOf(row);
+      // The text holds the exact token: -0 for a whole zero, or -0.0.
+      assert.match(text, /"position":\{[^}]*"[xy]":-0(\.0)?[,}]/);
+      const { client, sent } = receiver();
+      const ways = {
+        parseWorkflowBundle: () => parseWorkflowBundle(text),
+        exportBundle: () => serving(row).exportBundle("supplier-approval"),
+        importBundle: () => client.importBundle(parseWireJson(text)),
+      };
+      // Every way of reading a bundle gives the SDK's answer for these bytes.
+      for (const [way, read] of Object.entries(ways))
+        if (row.expect.accepted) await read();
+        else await assert.rejects(read(), StudioRequestError, way);
+      assert.equal(sent.length, row.expect.accepted ? 1 : 0);
+      if (!row.expect.accepted) return;
+      const bundle = await parseWorkflowBundle(text);
+      assert.equal(bundle.digest, row.expect.digest);
+      assert.equal(await sha256(bundle.content), row.expect.digest);
+      // What is kept is the stored form: 0.0 for a written -0, and -0.0 for -0.0.
+      const stored = canonicalJson(bundle.content.workflow.nodes[0].position);
+      assert.match(
+        stored,
+        text.includes(":-0.0") ? /"[xy]":-0\.0[,}]/ : /^[^-]*$/,
+      );
+    });
+});
+
 test("the documents the client has always read more strictly are still answered as written down", async (t) => {
   assert.ok(table.differences.length >= 5);
   for (const row of table.differences)

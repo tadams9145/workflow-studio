@@ -56,8 +56,14 @@ function node(value: unknown): unknown {
   if (record(data.position)) {
     const position = filled(data.position, { x: 0, y: 0 });
     // A position is always a fraction, however it was written.
-    for (const axis of ["x", "y"])
-      if (typeof position[axis] === "number") markWireFloat(position, axis);
+    for (const axis of ["x", "y"]) {
+      if (typeof position[axis] !== "number") continue;
+      // A whole number has no minus zero, so one written -0 is stored as 0.0. JavaScript
+      // reads that token as minus zero all the same; only a written -0.0 is one.
+      if (Object.is(position[axis], -0) && !wireFloat(position, axis))
+        position[axis] = 0;
+      markWireFloat(position, axis);
+    }
     data.position = position;
   }
   if (data.review === null) delete data.review;
