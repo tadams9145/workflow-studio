@@ -70,7 +70,8 @@ def test_the_generator_finds_this_checkout_with_no_python_path(monkeypatch):
     loaded = runpy.run_path(str(script), run_name="build_type_parity")
     assert loaded["FIXTURE"] == build_type_parity.FIXTURE
     assert sys.path[:2] == [f"{root}/packages/eva-workflow-sdk/src", root]
-    assert sys.modules["examples.supplier_approval.build_bundle"].__file__.startswith(root)
+    found = sys.modules["examples.supplier_approval.build_bundle"].__file__
+    assert found is not None and found.startswith(root)
 
 
 @pytest.mark.parametrize("name", sorted(ROWS))

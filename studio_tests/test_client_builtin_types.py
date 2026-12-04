@@ -121,7 +121,9 @@ def test_the_generator_reads_this_checkout_s_own_sdk_and_studio():
     # The path is set before the first import of the SDK or the Studio.
     assert source.index("sys.path[:0] = ") < source.index("from eva_workflow_sdk")
     assert f"{root}/packages/eva-workflow-sdk/src" in sys.path and root in sys.path
-    assert types.__file__.startswith(root) and pricing_pack.__file__.startswith(root)
+    for module in (types, pricing_pack):
+        # Resolved, because a checkout may be reached through a linked directory.
+        assert Path(module.__file__).resolve().is_relative_to(build_certified_types.ROOT)
 
 
 def test_naming_one_output_writes_and_checks_that_one_alone(tmp_path, capsys):
