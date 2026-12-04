@@ -220,6 +220,9 @@ def run_server(
         service: Studio | None = None
         try:
             server = ThreadingHTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
+            # A page reads several records at once, each on its own connection. The default
+            # backlog of five refuses the rest of such a burst while handlers are busy.
+            server.request_queue_size = 128
         except OSError:
             raise DevServerError("port_unavailable", "Choose an unused loopback port.") from None
 
