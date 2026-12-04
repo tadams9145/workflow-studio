@@ -4,6 +4,7 @@ import {
   sha256,
   wireFloat,
 } from "./canonical.js";
+import { draftOutput } from "./certified-types.js";
 import {
   array,
   boundedText,
@@ -82,6 +83,9 @@ export {
 export { releaseIdPattern } from "./dependency-contract.js";
 const maxReleaseBytes = 5 * 1024 * 1024;
 export const maxExtendedReleaseBytes = 8 * 1024 * 1024;
+// The built-in model operation keeps its old rule. Any other operation on the model
+// connection writes an AI draft and nothing else.
+const builtInModelOperation = "model.summary.v1";
 const encoder = new TextEncoder();
 
 // JSON.parse preserves number tokens through its reviver but cannot detect duplicate keys.
@@ -190,12 +194,16 @@ function operation(value: unknown, key: string): Operation {
       "azure-function-fixture",
       "scripted-model",
       "synthetic-fixture",
-    ].includes(data.connection as string) &&
-      (data.connection !== "scripted-model" || key === "model.summary.v1"),
+    ].includes(data.connection as string),
   );
   fieldList(data.inputs);
   fieldList(data.outputs, 0, 1);
   const op = data as unknown as Operation;
+  requireValid(
+    data.connection !== "scripted-model" ||
+      key === builtInModelOperation ||
+      draftOutput(op) !== undefined,
+  );
   checkPayload(op.inputs, data.example_input);
   checkPayload(op.outputs, data.fixture_response);
   const cases = array(data.fixture_cases, 12);
