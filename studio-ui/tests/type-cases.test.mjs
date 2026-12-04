@@ -292,3 +292,23 @@ test("the arrival of results and of a confirmation is announced", () => {
   );
   assert.equal(ui.CONFIRMED_ANNOUNCEMENT, "Summary confirmed.");
 });
+
+test("every case states a value for every observed field", () => {
+  const missing = { ...formCase, name: "new-case", expected: {} };
+  const blank = { ...formCase, name: "blank", expected: { queue: "  " } };
+  assert.deepEqual(ui.missingExpectations([formCase, missing, blank], observed), [
+    { index: 1, name: "queue" },
+    { index: 2, name: "queue" },
+  ]);
+  assert.deepEqual(ui.missingExpectations([formCase], observed), []);
+});
+
+test("the server's refusal of a missing expectation is placed beside each empty field", () => {
+  const missing = { ...formCase, name: "new-case", expected: {} };
+  const words = "Case “new-case” needs an expected value for Queue.";
+  const placed = ui.expectationRefusals("type_invalid_cases", words, [formCase, missing], observed);
+  assert.deepEqual([...placed], [["1:queue", words]]);
+  // Another refusal, or one with no empty expectation to point at, is placed nowhere.
+  assert.equal(ui.expectationRefusals("type_cases_failing", words, [formCase, missing], observed).size, 0);
+  assert.equal(ui.expectationRefusals("type_invalid_cases", words, [formCase], observed).size, 0);
+});

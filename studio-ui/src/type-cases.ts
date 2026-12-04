@@ -283,3 +283,31 @@ export function reloadsCases(code: string | null): boolean {
     code === "type_cases_required"
   );
 }
+
+/** The observed fields a case states no value for. Every case must state one for each. */
+export function missingExpectations(
+  cases: readonly TypeCase[],
+  observed: readonly ObservedField[],
+): { index: number; name: string }[] {
+  return cases.flatMap((item, index) =>
+    observed
+      .filter((field) => !(item.expected[field.name] ?? "").trim())
+      .map((field) => ({ index, name: field.name })),
+  );
+}
+
+/**
+ * Where the server's refusal of a missing expectation is shown: beside each empty expectation,
+ * keyed by case position and field. Any other refusal is shown with the panel only.
+ */
+export function expectationRefusals(
+  code: string | null,
+  message: string,
+  cases: readonly TypeCase[],
+  observed: readonly ObservedField[],
+): Map<string, string> {
+  if (code !== "type_invalid_cases") return new Map();
+  return new Map(
+    missingExpectations(cases, observed).map(({ index, name }) => [`${index}:${name}`, message]),
+  );
+}

@@ -68,6 +68,9 @@ const sent = [];
 const answers = [];
 // Answers to hold back until a part releases them. Each is used once.
 const holds = [];
+// Hand-written answers given instead of the Studio's, for a refusal the Studio cannot yet give.
+// Each is used once, and the request never reaches the Studio.
+const instead = [];
 let closing = false;
 /**
  * Holds the next answer that `test` matches after the Studio has given it, until `release` is
@@ -123,6 +126,15 @@ async function signIn(signedIn, drop = () => false) {
     const path = url.pathname + url.search;
     if (method !== "GET") sent.push(`${role} ${method} ${url.pathname}`);
     const body = request.postData();
+    const sentBody = body ? JSON.parse(body) : undefined;
+    const written = instead.find(
+      (item) => !item.used && item.test({ role, method, path: url.pathname, sent: sentBody }),
+    );
+    if (written) {
+      written.used = true;
+      answers.push({ role, method, path: url.pathname, search: url.search, sent: sentBody, ...written.answer });
+      return route.fulfill({ status: written.answer.status, json: written.answer.body });
+    }
     let answer;
     try {
       answer = await studio(role, method, path, body);
@@ -315,6 +327,30 @@ try {
   );
   const caseGroup = (number) => cases.getByRole("group", { name: `Case ${number}`, exact: true });
   const results = () => analyst.getByRole("region", { name: "Case results" });
+
+  await part("an expectation is required, and its refusal is shown beside the field", async () => {
+    await caseGroup(2).waitFor({ timeout: 30000 });
+    assert.equal(await cases.getByText("Leave empty to state no expectation.").count(), 0);
+    await button(cases, "Add case").click();
+    const added = caseGroup(4);
+    const expected = added.getByRole("textbox", { name: "Expected queue" });
+    assert.equal(await expected.inputValue(), "");
+    assert.equal(await expected.getAttribute("aria-required"), "true");
+    // Hand-written: the Studio in this checkout still accepts a case without an expectation.
+    const words = "Case “case-4” needs an expected value for Queue.";
+    instead.push({
+      used: false,
+      test: (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
+      answer: { status: 422, body: { code: "type_invalid_cases", message: words } },
+    });
+    await button(cases, "Run cases").click();
+    await added.getByText(words).waitFor({ timeout: 30000 });
+    assert.equal(await expected.getAttribute("aria-invalid"), "true");
+    // Only the empty field is marked.
+    assert.equal(await caseGroup(1).getByText(words).count(), 0);
+    await button(added, "Remove case").click();
+    await added.waitFor({ state: "detached" });
+  });
 
   await part("an analyst edits a case, runs the rehearsal and reads the server's judgement", async () => {
     await caseGroup(2).waitFor({ timeout: 30000 });

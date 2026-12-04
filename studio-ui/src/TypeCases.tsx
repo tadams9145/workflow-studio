@@ -16,6 +16,7 @@ import {
   newCase,
   outcomeWords,
   CONFIRMED_ANNOUNCEMENT,
+  expectationRefusals,
   readCases,
   reloadsCases,
   runAnnouncement,
@@ -107,7 +108,6 @@ export function TypeCaseResults({
   );
 }
 
-const NOT_STATED = "not-stated";
 
 function FormInput({
   id,
@@ -149,6 +149,7 @@ function TypeCaseRow({
   canRemove,
   onChange,
   onRemove,
+  refusals,
 }: {
   item: TypeCase;
   index: number;
@@ -157,6 +158,8 @@ function TypeCaseRow({
   canRemove: boolean;
   onChange: (next: TypeCase) => void;
   onRemove: () => void;
+  /** The server's refusal of a missing expectation, by "case position:field". */
+  refusals: Map<string, string>;
 }) {
   const id = `type-case-${index}`;
   return (
@@ -227,32 +230,36 @@ function TypeCaseRow({
       {type.observed.map((field) => {
         const label = `Expected ${field.label.toLowerCase()}`;
         const value = item.expected[field.name] ?? "";
+        const told = refusals.get(`${index}:${field.name}`);
+        const toldId = `${id}-expected-${field.name}-refusal`;
         return (
-          <Field
-            key={field.name}
-            label={label}
-            htmlFor={`${id}-expected-${field.name}`}
-            hint={field.choices.length ? undefined : "Leave empty to state no expectation."}
-          >
+          <Field key={field.name} label={label} htmlFor={`${id}-expected-${field.name}`}>
             {field.choices.length ? (
               <Choice
                 label={label}
-                value={value || NOT_STATED}
+                value={value}
                 disabled={disabled}
-                onChange={(next) =>
-                  onChange(setExpected(item, field.name, next === NOT_STATED ? "" : next))
-                }
-                items={[{ value: NOT_STATED, label: "Not stated" }, ...field.choices]}
+                onChange={(next) => onChange(setExpected(item, field.name, next))}
+                items={field.choices}
               />
             ) : (
               <Input
                 id={`${id}-expected-${field.name}`}
                 value={value}
                 disabled={disabled}
+                required
+                aria-required="true"
+                aria-invalid={told ? true : undefined}
+                aria-describedby={told ? toldId : undefined}
                 onChange={(event) =>
                   onChange(setExpected(item, field.name, event.target.value))
                 }
               />
+            )}
+            {told && (
+              <p id={toldId} role="alert" className="inline-error">
+                {told}
+              </p>
             )}
           </Field>
         );
@@ -298,6 +305,8 @@ export function TypeCases({
   const [busy, setBusy] = useState<"" | "run" | "confirm" | "submit">("");
   const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState("");
+  // The server's refusal of a missing expectation, placed beside each empty field.
+  const [placed, setPlaced] = useState<Map<string, string>>(new Map());
   // Announced when results or a confirmation arrive.
   const [announced, setAnnounced] = useState("");
   const sequence = useRef(0);
@@ -353,7 +362,15 @@ export function TypeCases({
     act("run", async () => {
       const problems = caseProblems(cases);
       if (problems.length) throw new Error(problems.join(" "));
-      const next = await runCases(api, workflowId, revision, cases);
+      let next: TypeCaseState;
+      try {
+        next = await runCases(api, workflowId, revision, cases);
+      } catch (failure) {
+        const told = refusal(failure);
+        setPlaced(expectationRefusals(told.code, told.message, cases, type.observed));
+        throw failure;
+      }
+      setPlaced(new Map());
       accept(next);
       if (next.run) setAnnounced(runAnnouncement(next.run));
     });
@@ -386,6 +403,7 @@ export function TypeCases({
 
   /** Changes the cases on screen; until they are run they are kept for this revision. */
   const change = (next: TypeCase[]) => {
+    setPlaced(new Map());
     setCases(next);
     setDirty(true);
     if (held) holdCaseEdits(held, revision, next);
@@ -424,6 +442,7 @@ export function TypeCases({
                 canRemove={editable && cases.length > MIN_CASES}
                 onChange={(next) => edit(index, next)}
                 onRemove={() => change(cases.filter((_, i) => i !== index))}
+                refusals={placed}
               />
             ))}
           </div>
