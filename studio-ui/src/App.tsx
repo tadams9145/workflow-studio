@@ -3474,6 +3474,10 @@ function StudioApp() {
               {run && run.id === routeRunId && pricingHistoryRelease === run.release_id && (
                 <PricingRunDetails api={api} run={run} />
               )}
+              {run && run.id === routeRunId && pricingHistoryRelease !== run.release_id && (
+                // Shown only once the run's frozen workflow is read and is of a certified type.
+                <PricingRunDetails api={api} run={run} typed={{ catalog: typeCatalog }} />
+              )}
               {routeRunId && unavailableRun === routeRunId ? (
                 <p role="alert" className="run-empty">
                   This run could not be opened with the current workspace and

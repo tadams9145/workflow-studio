@@ -346,6 +346,36 @@ try {
     );
   });
 
+  const reviewer = await signIn("reviewer");
+  await part("a reviewer sees the AI draft labelled as a draft and approves", async () => {
+    const waiting = await studio("requester", "GET", `/api/runs/${runId}`);
+    const reviewId = waiting.body.approval.review_id;
+    await reviewer.goto(`${origin}/#/reviews/${reviewId}`);
+    const packet = reviewer.getByRole("article", { name: "Selected review packet" });
+    await packet.waitFor({ timeout: 30000 });
+    const proposal = packet.locator("section.review-proposal");
+    const draft = proposal.locator(".result-field", { hasText: "ai_summary" });
+    await draft.getByText("AI draft", { exact: true }).waitFor({ timeout: 30000 });
+    await draft.getByText("Synthetic draft. Check the ticket before acting on it.").waitFor();
+    await packet.getByLabel("Decision reason").fill("Checked against the synthetic ticket.");
+    await button(packet, "Approve packet").click();
+    await reviewer.getByText("Approval recorded").first().waitFor({ timeout: 30000 });
+  });
+
+  await part("run details show the route, the decision and the saved result, and the draft as unsaved", async () => {
+    await requester.goto(`${origin}/#/runs/${runId}`);
+    const details = requester.getByRole("region", { name: "Ticket review step history" });
+    await details.waitFor({ timeout: 30000 });
+    await details.locator('[data-pricing-step="review"]').getByText("Approved", { exact: true }).waitFor({ timeout: 30000 });
+    await details.getByText("Checked against the synthetic ticket.").waitFor();
+    const saved = details.getByRole("region", { name: "Saved result" });
+    await saved.getByText("queue", { exact: true }).waitFor();
+    await saved.getByText("urgent", { exact: true }).waitFor();
+    const draft = details.locator(".result-field", { hasText: "AI summary (draft)" });
+    await draft.getByText("AI draft", { exact: true }).waitFor();
+    await draft.getByText("Shown to the reviewer only. It was not saved.").waitFor();
+  });
+
   await part("a draft missing a required block shows the server's problems where they belong", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-broken`);

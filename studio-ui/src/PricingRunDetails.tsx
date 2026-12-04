@@ -3,6 +3,8 @@ import { Badge } from "@/components/ui/badge";
 import { ReviewPacketField } from "./ReviewPacketField";
 import { pricingStepHistory } from "./pricing-history";
 import type { PricingApi } from "./pricing-request";
+import { draftLabel, historyTitle, savedFields, typedRelease } from "./type-run";
+import { draftType, type TypeCatalog } from "./workflow-types";
 import type {
   FrozenRelease,
   JsonValue,
@@ -30,7 +32,21 @@ function record(value: JsonValue | undefined) {
     : undefined;
 }
 
-export function PricingRunDetails({ api, run }: { api: PricingApi; run: Run }) {
+/**
+ * The step history of a pricing review run. Given `typed`, it is the history of a run of
+ * another certified type instead: named after the type, with the saved result listed and the
+ * AI draft labelled as a draft that was not saved. It shows nothing for a run of any other
+ * workflow.
+ */
+export function PricingRunDetails({
+  api,
+  run,
+  typed,
+}: {
+  api: PricingApi;
+  run: Run;
+  typed?: { catalog: TypeCatalog | null };
+}) {
   const [readback, setReadback] = useState<{
     runId: string;
     evidence: RunEvidence;
@@ -84,11 +100,15 @@ export function PricingRunDetails({ api, run }: { api: PricingApi; run: Run }) {
   const history = pricingStepHistory(run, spec);
   const review = evidence?.review;
   const dossier = record(run.inputs.dossier);
+  const type = typed && spec ? draftType(typed.catalog, spec) : undefined;
+  if (typed && !typedRelease(spec)) return null;
+  const title = typed ? historyTitle(type) : "Pricing step history";
+  const saved = typed ? savedFields(run) : [];
 
   return (
-    <section className="review-packet" aria-label="Pricing step history">
+    <section className="review-packet" aria-label={title}>
       <header className="review-packet-header">
-        <h3>Pricing step history</h3>
+        <h3>{title}</h3>
         <Badge variant="outline">Workflow version {run.version}</Badge>
         <p className="section-description col-span-full">
           Release <code>{run.release_id}</code> ·{" "}
@@ -217,10 +237,16 @@ export function PricingRunDetails({ api, run }: { api: PricingApi; run: Run }) {
                 review?.packet.origins.ai_summary === "ai_draft" &&
                 typeof review.packet.fields.ai_summary === "string" && (
                   <ReviewPacketField
-                    label="Request summary"
+                    label={typed ? draftLabel(type) : "Request summary"}
                     origin="AI draft"
                     value={review.packet.fields.ai_summary}
-                  />
+                  >
+                    {typed && (
+                      <p className="section-description">
+                        Shown to the reviewer only. It was not saved.
+                      </p>
+                    )}
+                  </ReviewPacketField>
                 )}
               {review?.packet.node_id === id && (
                 <details className="review-evidence">
@@ -264,6 +290,22 @@ export function PricingRunDetails({ api, run }: { api: PricingApi; run: Run }) {
           );
         })}
       </ol>
+      {saved.length > 0 && (
+        <section aria-label="Saved result">
+          <h4>Saved result</h4>
+          <p className="section-description">
+            Saved after the reviewer approved the request.
+          </p>
+          <dl className="acr-evidence-facts">
+            {saved.map(({ name, value }) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
     </section>
   );
 }
