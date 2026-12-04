@@ -14,8 +14,10 @@ import signal
 import socket
 import sys
 import threading
+import time
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
@@ -56,12 +58,16 @@ def main() -> None:
     stopped = threading.Event()
     finished = threading.Event()
     errors: list[str] = []
-    summary: dict = {}
+    summary: dict[str, Any] = {}
 
     def exercise() -> None:
         try:
             if not startup.ready.wait(timeout=30):
                 raise RuntimeError("Studio did not finish fixture startup")
+            # The start-up signal waits for the rehearsal's roles; this walk needs every role.
+            deadline = time.monotonic() + 10
+            while set(startup.codes) != set(PERMISSIONS) and time.monotonic() < deadline:
+                time.sleep(0.05)
             if set(startup.codes) != set(PERMISSIONS):
                 raise RuntimeError("Studio did not issue a code for every role")
             result = run_command(
