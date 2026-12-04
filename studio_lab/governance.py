@@ -121,13 +121,13 @@ def transition(s: "Studio", team: str, release_id: str, actor: str, action: str)
         if record["status"] not in expected:
             raise Denied("release_state", "This release transition is not permitted.", 409)
         if action == "activate":
-            from . import child_calls, pricing_cases
+            from . import child_calls, type_cases
             from .contracts import Operation, Workflow
 
             rel = s.release(team, release_id)
             s.certified_release_check(team, rel)
-            if rel["workflow_id"] == finance.DEMO_WORKFLOW_ID and not s._case_rehearsal:
-                pricing_cases.release_evidence(s, team, actor, release_id)
+            if not s._case_rehearsal and s.release_type(rel) is not None:
+                type_cases.release_evidence(s, team, actor, release_id)
             child_calls.verify_releases(s, team, Workflow.model_validate(rel["material"]["spec"]))
             for op in rel["material"]["operations"].values():
                 s._assert_approved(team, Operation.model_validate(op))

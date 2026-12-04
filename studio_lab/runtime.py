@@ -48,8 +48,8 @@ from . import (
     freshness,
     governance,
     logic_extensions,
-    pricing_cases,
     reviews,
+    type_cases,
     type_packs,
 )
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
@@ -742,11 +742,14 @@ class Studio:
                 n.operation: catalog[n.operation].model_dump() for n in spec.nodes if n.operation
             }
             finance_pin = finance.release_pin(spec, pinned)
-            capture_cases = workflow_id == finance.DEMO_WORKFLOW_ID and not self._case_rehearsal
+            capture_cases = pack is not None and not self._case_rehearsal
             confirmation = None
-            if capture_cases:
-                finance.authorize(self, team, actor, "publish")
-                confirmation = pricing_cases.require_submission(self, team, workflow_id, revision)
+            if capture_cases and pack is not None:
+                if type_cases.is_pricing(pack):
+                    finance.authorize(self, team, actor, "publish")
+                confirmation = type_cases.require_submission(
+                    self, team, workflow_id, revision, pack
+                )
             material = {"spec": spec.model_dump(), "operations": pinned, "team": team}
             if pack is not None and spec.certified_type is not None:
                 # A pinned workflow's release carries its type, so it is checked by that
@@ -757,8 +760,10 @@ class Studio:
             ]
             for old in existing:
                 if old["digest"] == digest(material):
-                    if confirmation is not None:
-                        evidence = self.get(pricing_cases.EVIDENCE, old["id"], team, required=False)
+                    if confirmation is not None and pack is not None:
+                        evidence = self.get(
+                            type_cases.evidence_kind(pack), old["id"], team, required=False
+                        )
                         if not evidence or evidence["confirmation"] != confirmation.model_dump():
                             continue
                     if finance_pin is not None:
@@ -792,8 +797,8 @@ class Studio:
                     self._assert_approved(team, Operation.model_validate(op))
                 governance.publication(self, team, record, actor, revision)
                 self._insert("release", record["id"], team, record)
-                if capture_cases:
-                    pricing_cases.snapshot_release(self, team, record, revision)
+                if capture_cases and pack is not None:
+                    type_cases.snapshot_release(self, team, record, revision, pack)
                 if finance_pin is not None:
                     self._insert(
                         "finance_release",

@@ -42,12 +42,15 @@ def publish_test_bundle(
     return release
 
 
-def run_bundle_tests(bundle: WorkflowBundle, *, review: ReviewHook | None = None) -> dict[str, Any]:
+def run_bundle_tests(
+    bundle: WorkflowBundle, *, review: ReviewHook | None = None, inputs_prepared: bool = False
+) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
-    from . import pricing_demo
+    from . import type_packs
     from .api import create_app
-    from .finance import DEMO_WORKFLOW_ID, WORKFLOW_IDS
+    from .finance import WORKFLOW_IDS
+    from .model_adapter import ScriptedAdapter
     from .row_auth import disposable_store_key
     from .runtime import Studio
 
@@ -65,6 +68,7 @@ def run_bundle_tests(bundle: WorkflowBundle, *, review: ReviewHook | None = None
             Path(directory) / "runs.sqlite",
             key_provider=disposable_store_key(),
             _case_rehearsal=True,
+            model_adapter=ScriptedAdapter(),
         )
         try:
             with (
@@ -77,6 +81,9 @@ def run_bundle_tests(bundle: WorkflowBundle, *, review: ReviewHook | None = None
                 if review:
                     reviewer.sign_in_fixture(reviewer_code)
                 workflow = bundle.content.workflow
+                pack = service.draft_pack(workflow)
+                if pack is not None:
+                    type_packs.install(service, "lab", pack, author="author", approver="approver")
                 with TestClient(transport.app) as at, TestClient(transport.app) as pt:
                     approver, activator = Client(at), Client(pt)
                     approver.sign_in_fixture("explicit-offline-test-approver")
@@ -85,22 +92,20 @@ def run_bundle_tests(bundle: WorkflowBundle, *, review: ReviewHook | None = None
                         client, bundle, approver=approver, activator=activator
                     )
                 business = FinanceClient(client) if workflow.id in WORKFLOW_IDS else None
-                demo = workflow.id == DEMO_WORKFLOW_ID
                 case_generations: dict[str, int] = {}
                 for case in bundle.content.tests:
                     publish_node = None
                     inputs = case.inputs
+                    if pack is not None and not inputs_prepared:
+                        inputs = pack.refresh_input(inputs, service.clock())
                     if business is not None:
-                        if demo:
-                            # The demo runs under the real clock with a recaptured source time.
-                            inputs = pricing_demo.refresh_test_input(inputs, service.clock())
                         dossier = inputs["dossier"]
                         source_time = str(dossier["source_as_of"])
 
                         def scenario_clock(value: str = source_time) -> str:
                             return value
 
-                        if not demo:
+                        if pack is None:
                             service.clock = scenario_clock
                         acr_id = dossier["acr_id"]
                         registered = business.update_case(
@@ -111,6 +116,8 @@ def run_bundle_tests(bundle: WorkflowBundle, *, review: ReviewHook | None = None
                             reason="Apply the next synthetic bundle scenario.",
                         )
                         case_generations[acr_id] = registered["generation"]
+                    elif pack is not None:
+                        pack.before_submit(service, "lab", "author", inputs)
                     if any(n.kind == "review" for n in workflow.nodes):
                         run = client.submit_run(release, inputs, uuid4().hex)
                         service.work_next()

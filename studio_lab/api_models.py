@@ -4,6 +4,8 @@ import shutil
 from typing import Annotated, Any, Literal
 
 from eva_workflow_sdk.bundles import Scenario
+from eva_workflow_sdk.certified_types import CertifiedType
+from eva_workflow_sdk.contracts import TypePin
 from eva_workflow_sdk.models import Reason, RunId
 from eva_workflow_sdk.release_contract import (
     ReleaseDigest,
@@ -15,6 +17,7 @@ from pydantic import Field
 
 from . import __version__
 from .contracts import Issue, Name, Operation, Wire, Workflow
+from .type_packs import ExampleCase, FormField, ObservedField
 
 
 class Capabilities(Wire):
@@ -173,3 +176,32 @@ class AuditRecord(Wire):
     target: str
     digest: str
     time: str
+
+
+class OfferedType(Wire):
+    id: Name
+    version: ReleaseVersion
+    label: str
+    noun: str
+    description: str
+    pin: TypePin
+
+
+class WorkflowType(Wire):
+    definition: CertifiedType
+    pin: TypePin
+    form: list[FormField]
+    observed: list[ObservedField]
+    cases: list[ExampleCase]
+    access: list[str]
+
+
+class CreateTypeWorkflow(Wire):
+    id: Name
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    optional: Annotated[list[Name], Field(max_length=12)]
+
+
+class TypeRequest(Wire):
+    form: Annotated[dict[Name, Annotated[str, Field(max_length=80)]], Field(max_length=12)]
+    idempotency_key: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")]

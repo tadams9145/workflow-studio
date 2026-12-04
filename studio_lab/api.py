@@ -20,7 +20,7 @@ from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import Field
+from pydantic import Field, RootModel
 from starlette.concurrency import run_in_threadpool
 
 from . import (
@@ -38,6 +38,8 @@ from . import (
     pricing_demo,
     review_deadlines,
     reviews,
+    type_cases,
+    type_packs,
 )
 from .api_audit import AuditedAPI
 from .api_models import (
@@ -45,19 +47,34 @@ from .api_models import (
     Capabilities,
     CatalogRecord,
     ConnectorRecord,
+    CreateTypeWorkflow,
     DraftRecord,
     IdentityResponse,
     ImportPreviewRecord,
     IntegrationProjectResponse,
+    OfferedType,
     OperationRecord,
     ReleaseSummary,
     ReviewStatus,
     RunSummary,
     SessionResponse,
+    TypeRequest,
     ValidationRecord,
+    WorkflowType,
     runtime_capabilities,
 )
-from .contracts import Denied, Name, Operation, RunRequest, Wire, Workflow, encoded, json_schema
+from .contracts import (
+    Denied,
+    Name,
+    Operation,
+    RunRequest,
+    Wire,
+    Workflow,
+    check_payload,
+    digest,
+    encoded,
+    json_schema,
+)
 from .finance_models import (
     CaseAssignment,
     CaseId,
@@ -91,6 +108,20 @@ class ImportRequest(Wire):
 
 class FixtureSignIn(Wire):
     access_code: Annotated[str, Field(min_length=16, max_length=128)]
+
+
+class CasePanelResponse(RootModel[type_cases.CaseState | pricing_cases.CaseState]):
+    pass
+
+
+class CaseTestRequest(RootModel[type_cases.CaseRunRequest | pricing_cases.CaseRunRequest]):
+    pass
+
+
+class ReleaseEvidenceResponse(
+    RootModel[type_cases.ReleaseEvidence | pricing_cases.ReleaseEvidence]
+):
+    pass
 
 
 class Sessions:
@@ -349,6 +380,7 @@ def create_app(
                     else "submit"
                     if request.url.path in ("/api/runs", "/api/submissions")
                     or request.url.path.startswith("/api/finance/")
+                    or request.scope["route"].path == "/api/releases/{release_id}/requests"
                     else "author"
                 )
                 reviews.authorize(service, record["team"], record["subject"], permission)
@@ -628,7 +660,13 @@ def create_app(
     def validation(body: Workflow, team: Team) -> dict[str, Any]:
         if body.schema_version == 4:
             raise Denied("logic_route_required", "Validate schema 4 on the logic validation route.")
-        issues = validate(body, service.catalog(team))
+        with service.lock:
+            issues = validate(
+                body,
+                service.catalog(team),
+                types=service.offered_types(),
+                approved_rules=custom_logic.approved_rules(service, team),
+            )
         return {"valid": not issues, "issues": [i.model_dump() for i in issues]}
 
     @app.post("/api/logic/validate", response_model=ValidationRecord)
@@ -640,7 +678,12 @@ def create_app(
             custom_logic.workflow_access(service, team, actor, body)
             child_calls.verify_releases(service, team, body, author=actor)
             extension_calls.validate_extensions(body)
-            issues = validate(body, service.catalog(team))
+            issues = validate(
+                body,
+                service.catalog(team),
+                types=service.offered_types(),
+                approved_rules=custom_logic.approved_rules(service, team),
+            )
         return {"valid": not issues, "issues": [i.model_dump() for i in issues]}
 
     @app.post("/api/logic/parse", response_model=custom_logic.ParsedExpression)
@@ -745,6 +788,164 @@ def create_app(
         return extension_calls.reconcile(
             service, team, subject(request), run_id, body.node_id, commit=True
         )
+
+    def offered_pack(type_id: str) -> type_packs.TypePack:
+        try:
+            return type_packs.get(type_id)
+        except KeyError:
+            raise Denied(
+                "certified_type_unavailable", "This certified type is not offered here.", 404
+            ) from None
+
+    @app.get("/api/workflow-types", response_model=list[OfferedType])
+    def workflow_types(team: Team) -> list[OfferedType]:
+        return [
+            OfferedType(
+                id=kind.id,
+                version=kind.version,
+                label=kind.label,
+                noun=kind.noun,
+                description=kind.description,
+                pin=kind.pin(),
+            )
+            for kind in service.offered_types()
+        ]
+
+    @app.get("/api/workflow-types/{type_id}", response_model=WorkflowType)
+    def workflow_type(type_id: Name, request: Request, team: Team) -> WorkflowType:
+        pack = offered_pack(type_id)
+        pricing = type_cases.is_pricing(pack)
+        with service.lock:
+            pack.authorize(service, team, subject(request), "read")
+            cases = (
+                [pricing_cases.full_case(case) for case in pricing_demo.example_cases()]
+                if pricing
+                else list(pack.cases)
+            )
+        return WorkflowType(
+            definition=pack.descriptor,
+            pin=pack.descriptor.pin(),
+            form=list(pack.form),
+            observed=list(pack.observed),
+            cases=cases,
+            access=list(pack.access_notes),
+        )
+
+    @app.post(
+        "/api/workflow-types/{type_id}/workflows", status_code=201, response_model=DraftRecord
+    )
+    def create_type_workflow(
+        type_id: Name, body: CreateTypeWorkflow, request: Request, team: Team
+    ) -> dict[str, Any]:
+        pack = offered_pack(type_id)
+        kind = pack.descriptor
+        actor = subject(request)
+        if kind.workflow_id is not None and kind.workflow_id != body.id:
+            raise Denied(
+                "workflow_mismatch", "This certified type requires its reserved workflow ID."
+            )
+        optional = {role.node: role.role for role in kind.roles if not role.required}
+        chosen = set(body.optional)
+        with service.lock, service.db:
+            pack.authorize(service, team, actor, "author")
+            if service.get("draft", body.id, team, required=False) is not None:
+                raise Denied("workflow_exists", "A draft already uses this workflow ID.", 409)
+            for template in kind.templates():
+                roles = {optional[node.id] for node in template.nodes if node.id in optional}
+                if roles == chosen and len(body.optional) == len(chosen):
+                    spec = template.model_copy(
+                        update={"id": body.id, "name": body.name, "certified_type": kind.pin()}
+                    )
+                    # Save commits both the starter cases and the draft together.
+                    type_cases.initialize(service, team, spec.id, pack)
+                    return service.save(team, spec, 0, actor=actor)
+            raise Denied(
+                "invalid_variant", "Choose an accepted set of optional roles for this type."
+            )
+
+    @app.get(
+        "/api/workflows/{workflow_id}/cases",
+        response_model=CasePanelResponse,
+    )
+    def case_panel(
+        workflow_id: str, revision: Annotated[int, Query(ge=1)], request: Request, team: Team
+    ) -> type_cases.CaseState | pricing_cases.CaseState:
+        if pricing_cases.reserves(workflow_id):
+            return pricing_cases.state(service, team, subject(request), workflow_id, revision)
+        return type_cases.CaseState.model_validate(
+            type_cases.RECORDS.state(
+                service, team, subject(request), workflow_id, revision
+            ).model_dump()
+        )
+
+    @app.post(
+        "/api/workflows/{workflow_id}/cases/test",
+        response_model=CasePanelResponse,
+    )
+    def test_type_cases(
+        workflow_id: str,
+        payload: CaseTestRequest,
+        request: Request,
+        team: Team,
+    ) -> type_cases.CaseState | pricing_cases.CaseState:
+        body = payload.root
+        if pricing_cases.reserves(workflow_id):
+            with service.lock:
+                finance.authorize(service, team, subject(request), "author")
+            if isinstance(body, type_cases.CaseRunRequest):
+                cases = []
+                for case in body.cases:
+                    if (
+                        case.inputs is None
+                        or set(case.expected) != {"route"}
+                        or case.expected["route"] not in {"route", "return"}
+                    ):
+                        raise Denied(
+                            "invalid_cases",
+                            f"Case “{case.name}” needs a complete request and expected route.",
+                        )
+                    cases.append(
+                        pricing_demo.PricingCase.model_validate(
+                            {
+                                "name": case.name,
+                                "inputs": case.inputs,
+                                "action": case.action,
+                                "expected_outcome": case.expected_outcome,
+                                "expected_route": case.expected["route"],
+                            }
+                        )
+                    )
+                body = pricing_cases.CaseRunRequest(revision=body.revision, cases=cases)
+            return pricing_cases.run_tests(service, team, subject(request), workflow_id, body)
+        if not isinstance(body, type_cases.CaseRunRequest):
+            raise Denied(
+                "type_invalid_cases", "Supply the expectations for this type's observed fields."
+            )
+        return type_cases.run_type_cases(service, team, subject(request), workflow_id, body)
+
+    @app.post(
+        "/api/workflows/{workflow_id}/cases/confirm",
+        response_model=CasePanelResponse,
+    )
+    def confirm_type_cases(
+        workflow_id: str, body: type_cases.ConfirmRequest, request: Request, team: Team
+    ) -> type_cases.CaseState | pricing_cases.CaseState:
+        if pricing_cases.reserves(workflow_id):
+            return pricing_cases.confirm(service, team, subject(request), workflow_id, body)
+        return type_cases.CaseState.model_validate(
+            type_cases.RECORDS.confirm(
+                service, team, subject(request), workflow_id, body
+            ).model_dump()
+        )
+
+    @app.get(
+        "/api/releases/{release_id}/evidence",
+        response_model=ReleaseEvidenceResponse,
+    )
+    def type_release_evidence(
+        release_id: ReleaseId, request: Request, team: Team
+    ) -> type_cases.ReleaseEvidence | pricing_cases.ReleaseEvidence:
+        return type_cases.release_evidence(service, team, subject(request), release_id)
 
     @app.get("/api/workflows/{workflow_id}/pricing-cases", response_model=pricing_cases.CaseState)
     def pricing_case_panel(workflow_id: str, revision: int, request: Request, team: Team):
@@ -872,6 +1073,77 @@ def create_app(
             body.idempotency_key,
             actor=sessions.lookup(request.cookies.get("studio_session"))["subject"],
         )
+
+    @app.post(
+        "/api/releases/{release_id}/requests",
+        status_code=202,
+        response_model=RunView,
+        response_model_exclude_unset=True,
+    )
+    def submit_type_request(
+        release_id: ReleaseId, body: TypeRequest, request: Request, team: Team
+    ) -> dict[str, Any]:
+        actor = subject(request)
+        key = body.idempotency_key
+        scoped_key = service.request_key(actor, key)
+
+        def conflict() -> Denied:
+            return Denied(
+                "idempotency_conflict",
+                "Use a new request key for a different release or form.",
+                409,
+            )
+
+        with service.lock:
+            prior = service.get("type_request", scoped_key, team, required=False)
+            if prior is not None and prior["release_id"] != release_id:
+                raise conflict()
+            release = service.release(team, release_id)
+            kind = service.release_type(release)
+            if kind is None:
+                raise Denied(
+                    "release_unavailable", "This release has no certified request form.", 409
+                )
+            pack = type_packs.pinned(kind.pin())
+            if pack is None:
+                raise Denied(
+                    "certified_type_unavailable",
+                    "This release's certified type is unavailable.",
+                    409,
+                )
+            try:
+                form = type_packs.form_values(pack, body.form)
+            except ValueError:
+                if prior is not None:
+                    raise conflict() from None
+                raise Denied("invalid_inputs", "Use values allowed by the request form.") from None
+            fingerprint = digest(form)
+            if prior is not None:
+                if prior["form_digest"] != fingerprint:
+                    raise conflict()
+                inputs = prior["inputs"]
+            else:
+                try:
+                    inputs = pack.build_input(form, service.clock())
+                    spec = Workflow.model_validate(release["material"]["spec"])
+                    check_payload(spec.inputs, inputs)
+                    RunRequest(release_id=release_id, inputs=inputs, idempotency_key=key)
+                except (TypeError, ValueError, KeyError):
+                    raise Denied(
+                        "invalid_inputs", "Use values allowed by the request form."
+                    ) from None
+                with service.db:
+                    service._insert(
+                        "type_request",
+                        scoped_key,
+                        team,
+                        {"release_id": release_id, "form_digest": fingerprint, "inputs": inputs},
+                    )
+            pack.authorize(service, team, actor, "submit")
+            # A key also used through the raw submission API must agree before touching the domain.
+            service._replay(team, release_id, inputs, key, durable=True, actor=actor, parent=None)
+            pack.before_submit(service, team, actor, inputs)
+            return service.submit(team, release_id, inputs, key, actor=actor)
 
     @app.get("/api/runs", response_model=list[RunSummary])
     def runs(request: Request, team: Team) -> list[dict[str, Any]]:

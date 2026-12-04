@@ -33,6 +33,13 @@ _STRICT_JSON_SCHEMA = {
     "additionalProperties": False,
 }
 _DYNAMIC = {
+    "/api/workflow-types/{type_id}": "Requires read and the type's read grant. Returns the complete definition, its pin, form and observed field declarations, starting cases and access notes. Pricing starts with complete synthetic dossiers. Unknown types return 404 certified_type_unavailable.",
+    "/api/workflow-types/{type_id}/workflows": "Requires author and the type's author grant. The optional array selects exactly one advertised variant by role names. Returns 201 with spec, revision and saved_at. Refusals include 404 certified_type_unavailable, 409 workflow_exists, 422 workflow_mismatch for a reserved ID, and 422 invalid_variant.",
+    "/api/workflows/{workflow_id}/cases": "Requires read and the type's read grant. The revision query names the current draft. Returns cases, results, summary, confirmation, blockers and readiness. Pricing uses the existing pricing response. Refusals include 404 type_cases_unavailable, 409 draft_conflict and 422 invalid_workflow.",
+    "/api/workflows/{workflow_id}/cases/test": "Requires author and the type's author grant. Send the revision and three to twelve named cases with form values or complete inputs, the review action, expected outcome and optional observed values. The server judges the results in a disposable rehearsal. Refusals include 422 type_invalid_cases or invalid_cases, 422 invalid_workflow, 409 type_rehearsal_failed or pricing_rehearsal_failed, 409 operation_revoked and 409 draft_conflict. Pricing accepts its original request shape or complete ExampleCase inputs with an expected route.",
+    "/api/workflows/{workflow_id}/cases/confirm": "Requires author and the type's author grant. Echo the revision, results_digest and summary_digest from the case state. Refused with 409 type_results_changed, type_summary_changed or type_cases_failing, or the corresponding pricing code. The publication gate requires three passing cases including an approval and a return, a matching confirmation, and no validation refusals.",
+    "/api/releases/{release_id}/evidence": "Requires read and the type's read grant. Returns immutable cases, judged results, the confirmation, summary and access notes tied to the release digest. Absent evidence returns 404 type_evidence_unavailable or pricing_evidence_unavailable.",
+    "/api/releases/{release_id}/requests": "Requires submit and the type's submit grant. Send form values as strings and an idempotency_key. The server completes the form with defaults, retains the built inputs, prepares the type's domain and returns the same 202 run shape as POST /api/submissions. Refusals include 422 invalid_inputs, 409 idempotency_conflict, 409 release_unavailable when there is no certified form, 409 certified_type_unavailable if the pinned pack is missing, and the submission or type domain's normal refusals.",
     "/api/workflows/{workflow_id}/pricing-cases": "Reads the cases and evidence for this pricing draft revision under the viewer's current Finance grant.",
     "/api/workflows/{workflow_id}/pricing-cases/test": "Runs the supplied synthetic cases against the current draft and approved operations.",
     "/api/workflows/{workflow_id}/pricing-cases/confirm": "Confirms the exact results and summary the analyst read.",
@@ -47,7 +54,7 @@ _DYNAMIC = {
     "/api/logic/definitions/{logic_id}/versions/{version}": "Returns the verified frozen definition on authorized reads.",
     "/api/logic/definitions/{logic_id}/usage": "Lists authorized workflow pointers for this rule identity.",
     "/api/logic/workflows/{workflow_id}": "Only schema version 4 uses this 16 MiB raw save envelope.",
-    "/api/logic/validate": "Validates schema version 4 bindings using exact pinned definitions and the approved operation catalog.",
+    "/api/logic/validate": "Validates schema version 4 bindings using exact pinned definitions, the approved operation catalog, offered certified types and workspace rule approvals.",
     "/api/logic/import": "Bundle version 2 creates a new draft within the 16 MiB raw envelope.",
     "/api/logic/workflows/{workflow_id}/qualify": "Shows required case comparisons and qualifies staged definitions for the exact workflow revision.",
     "/api/logic/import/preview": "Validates a bundle version 2 without writing records.",
@@ -70,7 +77,7 @@ _DYNAMIC = {
     "/api/workflows/{workflow_id}/publish": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material.",
     "/api/releases/{release_id}/contract": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material. The compact canonical envelope is limited to 5 MiB for version 1 and 8 MiB for version 2.",
     "/api/releases/{release_id}/integration": "File names and text depend on the release and chosen language. The manifest matches consumer-lock.json.",
-    "/api/validate": "Workflow validation resolves node and operation references against the current workspace catalog.",
+    "/api/validate": "Workflow validation resolves node and operation references against the current workspace catalog, offered certified types and workspace rule approvals.",
     "/api/runs": "Submission inputs and result fields follow the selected release. Run history contains summaries only.",
     "/api/submissions": "Submission inputs and result fields follow the selected release and are subject to the 16 KB payload limit.",
     "/api/runs/{run_id}": "Inputs and result fields follow the run's pinned release; result and review states also require verified evidence.",
@@ -87,7 +94,8 @@ _DYNAMIC = {
 
 # Notes for routes whose responses are fully typed: governance states and refusals.
 _TYPED_NOTES = {
-    "/api/releases/{release_id}/activate": "Requires the activate permission and a person who did not author the version. Refusals: release_state when the version is suspended, independent_activator_required.",
+    "/api/workflow-types": "Requires read. Each offered type lists id, version, label, noun, description and pin.",
+    "/api/releases/{release_id}/activate": "Requires the activate permission and a person who did not author the version. Refusals: release_state when the version is suspended, independent_activator_required, and 404 type_evidence_unavailable or pricing_evidence_unavailable when evidence is missing.",
     "/api/releases/{release_id}/quarantine": "Suspends a published or active version; requires manage_releases. New requests and review decisions are refused with release_inactive until it is restored and activated. Past runs and evidence stay readable. Refusal: release_state when already suspended.",
     "/api/releases/{release_id}/restore": "Returns a suspended version to published; requires manage_releases. It runs again only after an independent activation. Refusal: release_state when the version is not suspended.",
     "/api/releases": "Each summary includes the version's status: published, active or quarantined (shown as suspended). status is omitted for a version whose governance record is missing or cannot be verified; every route that starts a run on, records a new decision on, activates, suspends or restores that version refuses it. An identical retry of a decision that was already recorded still returns that decision, and GET /api/releases/{release_id}/pricing-cases still returns the case evidence of that version.",
@@ -211,6 +219,33 @@ def _request_examples() -> dict[str, Any]:
     }
     import_example = {"document": WorkflowBundle.build(logic_workflow, []).model_dump(mode="json")}
     return {
+        "/api/workflow-types/{type_id}/workflows": {
+            "id": "finance-acr-demo-v1",
+            "name": "Pricing change review",
+            "optional": ["summary"],
+        },
+        "/api/workflows/{workflow_id}/cases/test": {
+            "revision": 1,
+            "cases": [
+                {
+                    "name": case.name,
+                    "inputs": case.inputs,
+                    "action": case.action,
+                    "expected_outcome": case.expected_outcome,
+                    "expected": {"route": case.expected_route},
+                }
+                for case in example_cases()
+            ],
+        },
+        "/api/workflows/{workflow_id}/cases/confirm": {
+            "revision": 1,
+            "results_digest": "a" * 64,
+            "summary_digest": "b" * 64,
+        },
+        "/api/releases/{release_id}/requests": {
+            "form": {"requested": "120.00", "opa_status": "none"},
+            "idempotency_key": "example-form-request",
+        },
         "/api/workflows/{workflow_id}/pricing-cases/test": {
             "revision": 1,
             "cases": [c.model_dump(mode="json") for c in example_cases()],

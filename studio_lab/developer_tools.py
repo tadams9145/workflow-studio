@@ -23,7 +23,7 @@ from eva_workflow_sdk.models import RunView
 from eva_workflow_sdk.testkit import ReviewCase, ReviewSuite
 from fastapi.testclient import TestClient
 
-from . import pricing_demo
+from . import type_packs
 from .api import create_app
 from .developer import publish_test_bundle, run_bundle_tests
 from .row_auth import disposable_store_key
@@ -127,7 +127,13 @@ def _submit(
     return run
 
 
-def _final_outcome(client: Client, run: RunView, packet: ReviewRecord, case: ReviewCase) -> bool:
+def _final_outcome(
+    client: Client,
+    run: RunView,
+    packet: ReviewRecord,
+    case: ReviewCase,
+    pack: type_packs.TypePack | None,
+) -> bool:
     if run.approval is None or run.approval.review_id != packet.packet.id:
         return False
     if case.exercise == "stale_evidence":
@@ -150,7 +156,7 @@ def _final_outcome(client: Client, run: RunView, packet: ReviewRecord, case: Rev
     fields = run.result.fields
     receipt = client.get_evidence(run.id, run.result.receipt_id)
     proposal = packet.packet.fields
-    if packet.packet.workflow_id == pricing_demo.WORKFLOW_ID:
+    if pack is not None:
         proposal = {
             name: value
             for name, value in proposal.items()
@@ -167,22 +173,29 @@ def _exercise(
 ) -> tuple[bool, str]:
     key_provider = disposable_store_key()
     with _workspace(path, key_provider) as (studio, author, reviewer, transport):
+        workflow = bundle.content.workflow
+        pack = studio.draft_pack(workflow)
+        if pack is not None:
+            type_packs.install(studio, "lab", pack, author="author", approver="approver")
         with TestClient(transport.app) as at, TestClient(transport.app) as pt:
             approver, activator = Client(at), Client(pt)
             approver.sign_in_fixture("explicit-offline-test-approver")
             activator.sign_in_fixture("explicit-offline-test-publisher")
             release = publish_test_bundle(author, bundle, approver=approver, activator=activator)
-        pricing = bundle.content.workflow.id == pricing_demo.WORKFLOW_ID
-        if pricing:
+        pricing = pack is not None and pack.descriptor.id == "pricing-review"
+        if pack is not None:
             case = case.model_copy(
-                update={"inputs": pricing_demo.refresh_test_input(case.inputs, studio.clock())}
+                update={"inputs": pack.refresh_input(case.inputs, studio.clock())}
             )
+        if pricing:
             dossier = case.inputs["dossier"]
             if case.inputs["generation"] != 1:
                 return False, "invalid_starter_generation"
             FinanceClient(author).update_case(
                 dossier["acr_id"], dossier, expected_generation=0, request_key=uuid4().hex
             )
+        elif pack is not None:
+            pack.before_submit(studio, "lab", "author", case.inputs)
         run_key = uuid4().hex
         run = _submit(studio, author, release, run_key, case, details)
         if run is None:
@@ -210,19 +223,17 @@ def _exercise(
         packet = reviewer.get_review(run.approval.review_id)
         if packet.status != "pending" or packet.packet.run_id != run.id:
             return False, "invalid_review_packet"
-        if pricing:
-            route = packet.packet.fields.get("route")
-            if not isinstance(route, dict) or route.get("action") not in {"route", "return"}:
+        if pack is not None:
+            observed = pack.observe(packet.packet.fields)
+            if pricing and observed.get("route") not in {"route", "return"}:
                 return False, "invalid_pricing_route"
-            details["route"] = route["action"]
+            details.update({key: value for key, value in observed.items() if value is not None})
+            ai_operations = {role.operation for role in pack.descriptor.roles if role.ai_draft}
             if (
-                any(
-                    node.operation == pricing_demo.MODEL_OPERATION
-                    for node in bundle.content.workflow.nodes
-                )
+                any(node.operation in ai_operations for node in workflow.nodes)
                 and packet.packet.origins.get("ai_summary") != "ai_draft"
             ):
-                return False, "missing_pricing_draft"
+                return False, "missing_pricing_draft" if pricing else "missing_type_draft"
         if case.exercise == "expired_review":
             studio.clock = lambda: packet.packet.expires_at
             studio.work_next()
@@ -273,7 +284,7 @@ def _exercise(
         if case.exercise != "restart":
             studio.work_next()
             final = author.get_run(run.id)
-            passed = _final_outcome(author, final, packet, case)
+            passed = _final_outcome(author, final, packet, case, pack)
             if pricing and passed and final.status in {"completed", "rejected"}:
                 details["outcome"] = "approved" if final.status == "completed" else "returned"
             return passed, final.status
@@ -283,7 +294,7 @@ def _exercise(
             return False, "restart_replay_mismatch"
         restarted.work_next()
         final = author.get_run(run.id)
-        return _final_outcome(author, final, packet, case), final.status
+        return _final_outcome(author, final, packet, case, pack), final.status
 
 
 def run_rehearsal(bundle: WorkflowBundle, suite: ReviewSuite | None) -> dict[str, Any]:

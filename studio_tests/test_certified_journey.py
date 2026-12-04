@@ -86,7 +86,25 @@ class Lab:
     def released(self, document: dict[str, Any]) -> dict[str, Any]:
         saved = self.save(document)
         assert saved.status_code == 200, saved.text
-        published = self.publish(document["id"], saved.json()["revision"])
+        revision = saved.json()["revision"]
+        path = f"/api/workflows/{document['id']}/cases"
+        current = self["analyst"].get(path, params={"revision": revision})
+        assert current.status_code == 200, current.text
+        tested = self["analyst"].post(
+            f"{path}/test", json={"revision": revision, "cases": current.json()["cases"]}
+        )
+        assert tested.status_code == 200, tested.text
+        state = tested.json()
+        confirmed = self["analyst"].post(
+            f"{path}/confirm",
+            json={
+                "revision": revision,
+                "results_digest": state["run"]["results_digest"],
+                "summary_digest": state["summary"]["digest"],
+            },
+        )
+        assert confirmed.status_code == 200 and confirmed.json()["ready"], confirmed.text
+        published = self.publish(document["id"], revision)
         assert published.status_code == 200, published.text
         release: dict[str, Any] = published.json()
         return release
@@ -497,6 +515,8 @@ def test_the_type_s_own_access_rule_is_asked_at_publication_submission_and_revie
     asked: list[tuple[str, str]] = []
 
     def authorize(service, team, actor, permission):
+        if service is not studio:
+            return
         asked.append((actor, permission))
         if actor == "reviewer" and permission == "review":
             raise Denied("ticket_role_denied", "This person cannot review tickets.", 403)
@@ -526,4 +546,13 @@ def test_the_type_s_own_access_rule_is_asked_at_publication_submission_and_revie
         )
         _refused(decided, 403, "ticket_role_denied")
         assert lab.run(run["id"])["status"] == "awaiting_review"
-    assert asked == [("analyst", "publish"), ("requester", "submit"), ("reviewer", "review")]
+    assert asked == [
+        ("analyst", "read"),
+        ("analyst", "author"),
+        ("analyst", "author"),
+        ("analyst", "author"),
+        ("analyst", "publish"),
+        ("release-owner", "read"),
+        ("requester", "submit"),
+        ("reviewer", "review"),
+    ]
