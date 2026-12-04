@@ -14,7 +14,7 @@ from .type_cases import Confirmation as Confirmation
 from .type_cases import ConfirmRequest as ConfirmRequest
 from .type_cases import operations_digest as operations_digest
 from .type_cases import result_blockers as result_blockers
-from .type_packs import ExampleCase, TypePack, get
+from .type_packs import ExampleCase, TypePack
 
 if TYPE_CHECKING:
     from .runtime import Studio
@@ -56,7 +56,7 @@ RECORDS = type_cases.CaseRecords(
 
 
 def reserves(workflow_id: str) -> bool:
-    return get(type_cases.PRICING).descriptor.workflow_id == workflow_id
+    return workflow_id == pricing_demo.WORKFLOW_ID
 
 
 def full_case(case: PricingCase) -> ExampleCase:

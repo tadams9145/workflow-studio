@@ -485,6 +485,12 @@ def create_app(
         visible = []
         for r in service.items("review", team):
             packet = r["packet"]
+            try:
+                service.type_read_check(team, actor, service.release(team, packet["release_id"]))
+            except Denied as error:
+                if error.status != 403:
+                    raise
+                continue
             if packet["workflow_id"] not in {
                 finance.WORKFLOW_ID,
                 pricing_demo.WORKFLOW_ID,
@@ -500,6 +506,7 @@ def create_app(
             try:
                 review = reviews.record(service, team, review_id)
                 packet = review["packet"]
+                service.type_read_check(team, actor, service.release(team, packet["release_id"]))
                 if packet["workflow_id"] in {
                     finance.WORKFLOW_ID,
                     pricing_demo.WORKFLOW_ID,
@@ -515,6 +522,7 @@ def create_app(
         reviews.authorize(service, team, actor, "read")
         review = reviews.record(service, team, review_id)
         packet = review["packet"]
+        service.type_read_check(team, actor, service.release(team, packet["release_id"]))
         if packet["workflow_id"] in {finance.WORKFLOW_ID, pricing_demo.WORKFLOW_ID}:
             authorize_run_read(team, actor, service.get("run", packet["run_id"], team))
         return review

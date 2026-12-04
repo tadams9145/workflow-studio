@@ -557,5 +557,6 @@ def test_the_type_s_own_access_rule_is_asked_at_publication_submission_and_revie
         ("analyst", "publish"),
         ("release-owner", "read"),
         ("requester", "submit"),
+        ("reviewer", "read"),
         ("reviewer", "review"),
     ]

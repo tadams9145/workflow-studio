@@ -458,9 +458,7 @@ class CaseRecords[CaseT: Wire, ResultT: Result, SummaryT: TypeSummary]:
         if self.prefix == "pricing":
             finance.authorize(s, team, actor, "read")
         else:
-            pack = s.release_pack(release)
-            if pack is not None:
-                pack.authorize(s, team, actor, "read")
+            s.type_read_check(team, actor, release)
         raw = s.get(self.evidence_kind, release["id"], team, required=False)
         evidence = self.evidence_model.model_validate(raw) if raw else None
         if evidence is None or evidence.release_digest != release["digest"]:

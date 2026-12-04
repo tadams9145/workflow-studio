@@ -208,3 +208,76 @@ def test_hidden_case_draft_never_discloses_its_revision(lab, monkeypatch):
             json={"revision": revision, "results_digest": "a" * 64, "summary_digest": "b" * 64},
         )
         assert (confirm.status_code, confirm.json()) == (missing.status_code, missing.json())
+
+
+def test_ticket_read_grant_controls_all_review_reads_and_preserves_pricing(lab, monkeypatch):
+    from dataclasses import replace
+
+    from studio_lab.contracts import Denied
+    from studio_tests import sample_type
+    from studio_tests.certified_support import offer
+    from studio_tests.test_type_cases_api import release
+
+    ticket = release(lab)
+    assert lab.activate(ticket["id"]).status_code == 200
+    _, ticket_review = lab.to_review(ticket, "restricted-review")
+    ticket_id = ticket_review["packet"]["id"]
+
+    pricing = _pricing_release(lab)
+    assert lab.activate(pricing).status_code == 200
+    submitted = lab["requester"].post(
+        f"/api/releases/{pricing}/requests",
+        json={"form": {}, "idempotency_key": "ordinary-pricing-review"},
+    )
+    assert submitted.status_code == 202, submitted.text
+    lab.work()
+    pricing_id = lab.run(submitted.json()["id"])["approval"]["review_id"]
+    reviewer = lab["reviewer"]
+    pricing_packet = reviewer.get(f"/api/reviews/{pricing_id}")
+    assert pricing_packet.status_code == 200, pricing_packet.text
+
+    admitted = False
+    checked = []
+
+    def authorize(service, team, actor, permission):
+        checked.append((team, actor, permission))
+        if actor == "reviewer" and permission == "read" and not admitted:
+            raise Denied("ticket_read_denied", "The review is restricted.", 403)
+
+    offer(monkeypatch, replace(sample_type.PACK, authorize=authorize))
+    for root in ("/api/reviews", "/api/review-status"):
+        response = reviewer.get(f"{root}/{ticket_id}")
+        assert response.status_code == 403, response.text
+        _refused(response, 403, "ticket_read_denied")
+    for path in ("/api/reviews", "/api/review-status"):
+        response = reviewer.get(path)
+        assert response.status_code == 200, response.text
+        assert len(response.json()) == 1
+        assert pricing_id in response.text and ticket_id not in response.text
+    assert reviewer.get(f"/api/reviews/{pricing_id}").json() == pricing_packet.json()
+    assert reviewer.get(f"/api/review-status/{pricing_id}").status_code == 200
+
+    admitted = True
+    for root in ("/api/reviews", "/api/review-status"):
+        assert reviewer.get(f"{root}/{ticket_id}").status_code == 200
+        response = reviewer.get(root)
+        assert response.status_code == 200 and len(response.json()) == 2, response.text
+        assert ticket_id in response.text and pricing_id in response.text
+    assert checked == [(TEAM, "reviewer", "read")] * 8
+
+
+def test_evidence_remains_readable_when_its_certified_type_is_withdrawn(lab, monkeypatch):
+    from studio_lab import type_packs
+    from studio_tests.test_type_cases_api import release
+
+    ticket = release(lab)["id"]
+    pricing = _pricing_release(lab)
+    paths = [f"/api/releases/{key}/evidence" for key in (ticket, pricing)]
+    requester = lab["requester"]
+    original = [requester.get(path) for path in paths]
+    assert [response.status_code for response in original] == [200, 200]
+    monkeypatch.setattr(type_packs, "_registry", lambda: ((), {}))
+    for path, expected in zip(paths, original, strict=True):
+        response = requester.get(path)
+        assert response.status_code == 200, response.text
+        assert response.json() == expected.json()
