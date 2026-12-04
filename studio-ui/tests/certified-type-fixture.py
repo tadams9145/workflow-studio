@@ -15,6 +15,13 @@ import pathlib
 import sys
 
 root = pathlib.Path(os.environ["STUDIO_WORKTREE"]).resolve()
+# This checkout's server, SDK and shared test type, wherever the caller's own path points.
+for source in (
+    root,
+    root / "packages/eva-workflow-dev/src",
+    root / "packages/eva-workflow-sdk/src",
+):
+    sys.path.insert(0, str(source))
 
 import studio_lab  # noqa: E402
 
