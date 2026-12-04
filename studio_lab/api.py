@@ -480,22 +480,23 @@ def create_app(
     def capabilities(team: Team) -> Capabilities:
         return runtime_capabilities()
 
+    def authorize_review_read(team: str, actor: str, packet: dict[str, Any]) -> None:
+        if finance.protected_id(packet["workflow_id"]):
+            authorize_run_read(team, actor, service.get("run", packet["run_id"], team))
+        else:
+            service.type_read_check(team, actor, service.release(team, packet["release_id"]))
+
     def visible_reviews(team: str, actor: str) -> list[dict[str, Any]]:
         reviews.authorize(service, team, actor, "read")
         visible = []
-        for r in service.items("review", team):
-            packet = r["packet"]
+        for review_id in service.keys("review", team):
             try:
-                service.type_read_check(team, actor, service.release(team, packet["release_id"]))
-            except Denied as error:
-                if error.status != 403:
-                    raise
+                review = reviews.record(service, team, review_id)
+                authorize_review_read(team, actor, review["packet"])
+            except (Denied, KeyError, TypeError, ValueError, AttributeError):
+                # Unverifiable reviews must not hide other reviews in the workspace.
                 continue
-            if packet["workflow_id"] not in {
-                finance.WORKFLOW_ID,
-                pricing_demo.WORKFLOW_ID,
-            } or may_read_run(team, actor, service.get("run", packet["run_id"], team)):
-                visible.append(reviews.record(service, team, packet["id"]))
+            visible.append(review)
         return visible
 
     def listed_statuses(team: str, actor: str) -> list[dict[str, Any]]:
@@ -505,13 +506,7 @@ def create_app(
         for review_id in service.keys("review", team):
             try:
                 review = reviews.record(service, team, review_id)
-                packet = review["packet"]
-                service.type_read_check(team, actor, service.release(team, packet["release_id"]))
-                if packet["workflow_id"] in {
-                    finance.WORKFLOW_ID,
-                    pricing_demo.WORKFLOW_ID,
-                } and not may_read_run(team, actor, service.get("run", packet["run_id"], team)):
-                    continue
+                authorize_review_read(team, actor, review["packet"])
             except (Denied, KeyError, TypeError, ValueError, AttributeError):
                 # Never shown to someone who may not be entitled to it.
                 continue
@@ -521,10 +516,7 @@ def create_app(
     def readable_review(team: str, actor: str, review_id: str) -> dict[str, Any]:
         reviews.authorize(service, team, actor, "read")
         review = reviews.record(service, team, review_id)
-        packet = review["packet"]
-        service.type_read_check(team, actor, service.release(team, packet["release_id"]))
-        if packet["workflow_id"] in {finance.WORKFLOW_ID, pricing_demo.WORKFLOW_ID}:
-            authorize_run_read(team, actor, service.get("run", packet["run_id"], team))
+        authorize_review_read(team, actor, review["packet"])
         return review
 
     @app.get("/api/reviews", response_model=list[ReviewRecord], response_model_exclude_unset=True)
