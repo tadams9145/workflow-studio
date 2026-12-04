@@ -1,0 +1,70 @@
+"""Regressions at the certified-case and typed-request boundaries."""
+
+from studio_lab import pricing_demo
+from studio_tests.pricing_fixtures import qualify_pricing_draft
+from studio_tests.test_certified_journey import TEAM, _refused
+from studio_tests.test_certified_journey import lab as lab
+from studio_tests.test_certified_journey import open_lab as open_lab
+
+
+def _pricing_release(lab):
+    spec = pricing_demo.workflow()
+    saved = lab.save(spec.model_dump())
+    assert saved.status_code == 200, saved.text
+    revision = saved.json()["revision"]
+    qualify_pricing_draft(lab.studio, revision)
+    published = lab.publish(spec.id, revision)
+    assert published.status_code == 200, published.text
+    return published.json()["id"]
+
+
+def test_inactive_pricing_requests_leave_the_keys_and_finance_capacity_free(lab):
+    release_id = _pricing_release(lab)
+    path = f"/api/releases/{release_id}/requests"
+    requester = lab["requester"]
+    for index in range(100):
+        body = {"form": {}, "idempotency_key": f"preflight-{index:03}"}
+        _refused(requester.post(path, json=body), 409, "release_inactive")
+    assert lab.studio.items("type_request", TEAM) == []
+    assert lab.studio.items("finance_case", TEAM) == []
+    assert lab.studio.items("run", TEAM) == []
+
+    assert lab.activate(release_id).status_code == 200
+    accepted = requester.post(path, json=body)
+    assert accepted.status_code == 202, accepted.text
+    assert accepted.json()["status"] == "queued"
+    assert len(lab.studio.items("type_request", TEAM)) == 1
+    assert len(lab.studio.items("finance_case", TEAM)) == 1
+
+
+def test_suspended_release_still_replays_accepted_request_and_keeps_conflicts_read_only(lab):
+    from studio_tests.test_type_cases_api import release
+
+    first = _pricing_release(lab)
+    second = release(lab)["id"]
+    assert lab.activate(first).status_code == 200
+    assert lab.activate(second).status_code == 200
+    requester = lab["requester"]
+    path = f"/api/releases/{first}"
+    body = {"form": {}, "idempotency_key": "suspended-replay"}
+    accepted = requester.post(f"{path}/requests", json=body)
+    assert accepted.status_code == 202, accepted.text
+    suspended = lab["release-owner"].post(f"{path}/quarantine")
+    assert suspended.status_code == 200, suspended.text
+    replay = requester.post(f"{path}/requests", json=body)
+    assert replay.status_code == 202, replay.text
+    assert replay.json()["id"] == accepted.json()["id"]
+
+    rows = lab.studio.items("type_request", TEAM)
+    _refused(
+        requester.post(f"{path}/requests", json={**body, "form": {"requested": "130.00"}}),
+        409,
+        "idempotency_conflict",
+    )
+    assert lab.studio.items("type_request", TEAM) == rows
+    _refused(
+        requester.post(f"/api/releases/{second}/requests", json=body), 409, "idempotency_conflict"
+    )
+    assert lab.studio.items("type_request", TEAM) == rows
+    assert len(lab.studio.items("finance_case", TEAM)) == 1
+    assert len(lab.studio.items("run", TEAM)) == 1

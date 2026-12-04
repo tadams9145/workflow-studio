@@ -254,8 +254,7 @@ def test_activation_requires_evidence_even_for_a_valid_certified_release(lab):
 
 def test_request_replays_retained_inputs_and_repeats_safe_preparation(lab, monkeypatch):
     published = release(lab)
-    other = create(lab, id="other-ticket")
-    assert other["spec"]["id"] == "other-ticket"
+    other = lab.released(sample_type.pinned_document(workflow_id="other-ticket"))
     path = f"/api/releases/{published['id']}/requests"
     assert lab.activate(published["id"]).status_code == 200
     build_calls, prepare_calls = [], []
@@ -293,7 +292,7 @@ def test_request_replays_retained_inputs_and_repeats_safe_preparation(lab, monke
     changed = {**body, "form": {"age_minutes": "11"}}
     _refused(requester.post(path, json=changed), 409, "idempotency_conflict")
     _refused(
-        requester.post(f"/api/releases/rel_{'a' * 24}/requests", json=body),
+        requester.post(f"/api/releases/{other['id']}/requests", json=body),
         409,
         "idempotency_conflict",
     )

@@ -83,11 +83,8 @@ class Lab:
         result: dict[str, Any] = response.json()
         return result
 
-    def released(self, document: dict[str, Any]) -> dict[str, Any]:
-        saved = self.save(document)
-        assert saved.status_code == 200, saved.text
-        revision = saved.json()["revision"]
-        path = f"/api/workflows/{document['id']}/cases"
+    def qualify_cases(self, workflow_id: str, revision: int) -> None:
+        path = f"/api/workflows/{workflow_id}/cases"
         current = self["analyst"].get(path, params={"revision": revision})
         assert current.status_code == 200, current.text
         tested = self["analyst"].post(
@@ -104,6 +101,12 @@ class Lab:
             },
         )
         assert confirmed.status_code == 200 and confirmed.json()["ready"], confirmed.text
+
+    def released(self, document: dict[str, Any]) -> dict[str, Any]:
+        saved = self.save(document)
+        assert saved.status_code == 200, saved.text
+        revision = saved.json()["revision"]
+        self.qualify_cases(document["id"], revision)
         published = self.publish(document["id"], revision)
         assert published.status_code == 200, published.text
         release: dict[str, Any] = published.json()

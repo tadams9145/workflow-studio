@@ -1095,9 +1095,6 @@ def create_app(
             )
 
         with service.lock:
-            prior = service.get("type_request", scoped_key, team, required=False)
-            if prior is not None and prior["release_id"] != release_id:
-                raise conflict()
             release = service.release(team, release_id)
             kind = service.release_type(release)
             if kind is None:
@@ -1114,15 +1111,17 @@ def create_app(
             try:
                 form = type_packs.form_values(pack, body.form)
             except ValueError:
-                if prior is not None:
-                    raise conflict() from None
                 raise Denied("invalid_inputs", "Use values allowed by the request form.") from None
             fingerprint = digest(form)
+            prior = service.get("type_request", scoped_key, team, required=False)
             if prior is not None:
-                if prior["form_digest"] != fingerprint:
+                if prior["release_id"] != release_id or prior["form_digest"] != fingerprint:
                     raise conflict()
                 inputs = prior["inputs"]
             else:
+                reviews.authorize(service, team, actor, "submit")
+                pack.authorize(service, team, actor, "submit")
+                governance.require_active(service, team, release_id)
                 try:
                     inputs = pack.build_input(form, service.clock())
                     spec = Workflow.model_validate(release["material"]["spec"])
@@ -1132,16 +1131,16 @@ def create_app(
                     raise Denied(
                         "invalid_inputs", "Use values allowed by the request form."
                     ) from None
-                with service.db:
+            # A key also used through the raw submission API must agree before any writes.
+            service._replay(team, release_id, inputs, key, durable=True, actor=actor, parent=None)
+            if prior is None:
+                with service.joined():
                     service._insert(
                         "type_request",
                         scoped_key,
                         team,
                         {"release_id": release_id, "form_digest": fingerprint, "inputs": inputs},
                     )
-            pack.authorize(service, team, actor, "submit")
-            # A key also used through the raw submission API must agree before touching the domain.
-            service._replay(team, release_id, inputs, key, durable=True, actor=actor, parent=None)
             pack.before_submit(service, team, actor, inputs)
             return service.submit(team, release_id, inputs, key, actor=actor)
 

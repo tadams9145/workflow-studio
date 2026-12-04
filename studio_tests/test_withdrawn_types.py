@@ -49,7 +49,9 @@ def _prepared(lab: Lab) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any],
     revised = {**document, "description": "Revised."}
     saved = lab.save(revised, lab.studio.get("draft", document["id"], TEAM)["revision"])
     assert saved.status_code == 200, saved.text
-    published = lab.publish(document["id"], saved.json()["revision"])
+    revision = saved.json()["revision"]
+    lab.qualify_cases(document["id"], revision)
+    published = lab.publish(document["id"], revision)
     assert published.status_code == 200, published.text
     return active, run, review, published.json()
 
@@ -98,7 +100,7 @@ def test_a_release_of_an_older_version_uses_the_newer_offered_pack_s_hooks(lab, 
     assert lab.run(run["id"])["status"] == "completed"
     assert lab.submit(active["id"], INPUTS, "ticket-offer-03").status_code == 202
     assert lab.activate(published["id"]).status_code == 200
-    assert asked == [("reviewer", "review"), ("requester", "submit")]
+    assert asked == [("reviewer", "review"), ("requester", "submit"), ("release-owner", "read")]
 
 
 def test_a_release_whose_type_is_still_offered_is_read_and_acted_on(lab):
