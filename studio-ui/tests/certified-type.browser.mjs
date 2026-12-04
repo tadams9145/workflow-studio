@@ -23,7 +23,8 @@ const worktree = fromHere("../../");
 const python =
   process.env.STUDIO_FIXTURE_PYTHON || fromHere("../../.venv/bin/python");
 const origin = "http://127.0.0.1:45931";
-const store = await mkdtemp(join(tmpdir(), "certified-type-"));
+// Created inside the cleanup boundary below, so it is removed whatever fails.
+let store = "";
 const environment = {
   ...process.env,
   STUDIO_WORKTREE: worktree,
@@ -60,15 +61,7 @@ function studio(role, method, path, body) {
   return answer;
 }
 
-const browser = await chromium.launch({
-  executablePath: process.env.STUDIO_BROWSER_EXECUTABLE,
-  args: [
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-    "--proxy-server=http://127.0.0.1:1",
-    "--proxy-bypass-list=127.0.0.1",
-    "--disable-quic",
-  ],
-});
+let browser;
 const errors = [];
 const sent = [];
 // Every answer the Studio gave, in order: which role asked, what was sent and what came back.
@@ -182,46 +175,56 @@ async function part(name, run) {
   }
 }
 
-// Two drafts exist before the analyst signs in: one saved elsewhere with its Review block
-// removed, and one workflow that is not a certified type at all.
-const created = await studio(
-  "analyst",
-  "POST",
-  "/api/workflow-types/ticket-review/workflows",
-  JSON.stringify({ id: "ticket-broken", name: "Ticket desk without review", optional: ["summary"] }),
-);
-assert.equal(created.status, 201, JSON.stringify(created.body));
-const broken = structuredClone(created.body.spec);
-broken.nodes = broken.nodes.filter((node) => node.id !== "review");
-broken.edges = [
-  { source: "calculate", target: "summary", port: "next" },
-  { source: "summary", target: "publish", port: "next" },
-];
-const savedBroken = await studio(
-  "analyst",
-  "PUT",
-  "/api/logic/workflows/ticket-broken",
-  JSON.stringify({ spec: broken, revision: 1 }),
-);
-assert.equal(savedBroken.status, 200, JSON.stringify(savedBroken.body));
-const { content } = JSON.parse(
-  await readFile(fromHere("../../examples/service_brief.bundle.json"), "utf8"),
-);
-const plain = { ...content.workflow, id: "plain-flow", name: "Plain service flow" };
-const savedPlain = await studio(
-  "developer",
-  "PUT",
-  "/api/workflows/plain-flow",
-  JSON.stringify({ spec: plain, revision: 0 }),
-);
-assert.equal(savedPlain.status, 200, JSON.stringify(savedPlain.body));
-
 const typeHeading = (page) =>
   page.getByRole("heading", { name: "Ticket review blocks", exact: true });
 const block = (page, label) =>
   page.getByRole("list", { name: "Ticket review blocks" }).getByRole("listitem", { name: label, exact: true });
 
 try {
+  store = await mkdtemp(join(tmpdir(), "certified-type-"));
+  browser = await chromium.launch({
+    executablePath: process.env.STUDIO_BROWSER_EXECUTABLE,
+    args: [
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+      "--proxy-server=http://127.0.0.1:1",
+      "--proxy-bypass-list=127.0.0.1",
+      "--disable-quic",
+    ],
+  });
+  // Two drafts exist before the analyst signs in: one saved elsewhere with its Review block
+  // removed, and one workflow that is not a certified type at all.
+  const created = await studio(
+    "analyst",
+    "POST",
+    "/api/workflow-types/ticket-review/workflows",
+    JSON.stringify({ id: "ticket-broken", name: "Ticket desk without review", optional: ["summary"] }),
+  );
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const broken = structuredClone(created.body.spec);
+  broken.nodes = broken.nodes.filter((node) => node.id !== "review");
+  broken.edges = [
+    { source: "calculate", target: "summary", port: "next" },
+    { source: "summary", target: "publish", port: "next" },
+  ];
+  const savedBroken = await studio(
+    "analyst",
+    "PUT",
+    "/api/logic/workflows/ticket-broken",
+    JSON.stringify({ spec: broken, revision: 1 }),
+  );
+  assert.equal(savedBroken.status, 200, JSON.stringify(savedBroken.body));
+  const { content } = JSON.parse(
+    await readFile(fromHere("../../examples/service_brief.bundle.json"), "utf8"),
+  );
+  const plain = { ...content.workflow, id: "plain-flow", name: "Plain service flow" };
+  const savedPlain = await studio(
+    "developer",
+    "PUT",
+    "/api/workflows/plain-flow",
+    JSON.stringify({ spec: plain, revision: 0 }),
+  );
+  assert.equal(savedPlain.status, 200, JSON.stringify(savedPlain.body));
+
   const analyst = await signIn("analyst");
 
   await part("an analyst starts a workflow from the type list", async () => {
@@ -262,12 +265,24 @@ try {
     // Required blocks offer no control that removes them.
     assert.equal(await block(analyst, "Review").getByRole("button").count(), 0);
     await analyst.getByText("The server found no problems with this draft.").waitFor();
-    // Removing and restoring the optional block gives the type's other accepted graph.
+    // Removing and restoring the optional block gives the type's other accepted graph. Each
+    // result is read only after the server has answered for that exact draft.
+    const checked = (withSummary, from) =>
+      answered(
+        (item) =>
+          item.path === "/api/logic/validate" &&
+          item.sent.nodes.some((node) => node.id === "summary") === withSummary,
+        from,
+      );
+    let from = answers.length;
     await button(analyst, "Remove AI summary (draft)").click();
     await button(analyst, "Add AI summary (draft)").waitFor();
     assert.match(await block(analyst, "AI summary (draft)").innerText(), /This draft has no AI summary \(draft\) block\./);
+    assert.deepEqual((await checked(false, from)).body.issues, []);
     await analyst.getByText("The server found no problems with this draft.").waitFor();
+    from = answers.length;
     await button(analyst, "Add AI summary (draft)").click();
+    assert.deepEqual((await checked(true, from)).body.issues, []);
     await analyst.getByText("The server found no problems with this draft.").waitFor();
   });
 
@@ -486,6 +501,34 @@ try {
     assert.equal(await age.isEditable(), true);
   });
 
+  await part("the active version is looked up again when a request is submitted", async () => {
+    const panel = requestPanel();
+    await panel.getByRole("textbox", { name: "Age in minutes" }).fill("12");
+    // After the form opened, the release owner suspends the active version elsewhere.
+    const listed = await studio("release-owner", "GET", "/api/releases");
+    const version = listed.body.find((item) => item.workflow_id === "ticket-desk");
+    const base = `/api/releases/${version.id}`;
+    assert.equal((await studio("release-owner", "POST", `${base}/quarantine`, "{}")).status, 200);
+    const before = answers.length;
+    await button(panel, "Submit ticket review request").click();
+    await panel
+      .getByRole("alert")
+      .getByText("No version is active, so nothing was submitted.")
+      .waitFor({ timeout: 30000 });
+    assert.equal(
+      answers.slice(before).filter((item) => item.method === "POST" && /\/requests$/.test(item.path)).length,
+      0,
+      "nothing was sent",
+    );
+    // The version is restored and activated again; the form then offers it.
+    assert.equal((await studio("release-owner", "POST", `${base}/restore`, "{}")).status, 200);
+    assert.equal((await studio("release-owner", "POST", `${base}/activate`, "{}")).status, 200);
+    await goTo(requester, "Run history");
+    await goTo(requester, "Builder");
+    await button(requestPanel(), "Submit ticket review request").waitFor({ timeout: 30000 });
+    await requestPanel().getByRole("button", { name: "Submit ticket review request", disabled: false }).waitFor({ timeout: 30000 });
+  });
+
   await part("a lost acknowledgement is recovered by retrying the same request", async () => {
     const panel = requestPanel();
     await panel.getByRole("textbox", { name: "Age in minutes" }).fill("12");
@@ -696,9 +739,9 @@ try {
   });
 } finally {
   closing = true;
-  await browser.close();
+  await browser?.close();
   await queue;
-  await rm(store, { recursive: true, force: true });
+  if (store) await rm(store, { recursive: true, force: true });
 }
 
 assert.deepEqual(errors, [], "no page errors");
