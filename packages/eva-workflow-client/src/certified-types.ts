@@ -157,17 +157,18 @@ export function governingType(
 }
 
 /**
- * Compare two JSON values as the Python SDK compares them: 1, 1.0 and true are one
- * value, and so are 0, 0.0 and false. Every other value equals only itself.
+ * Compare two JSON values as the SDK compares them for a certified type, and as the
+ * engine compares a condition: 1 and 1.0 are one number, a boolean equals only the same
+ * boolean, and every other value equals only itself.
  */
 export function sameValue(left: unknown, right: unknown): boolean {
-  const numeric = (value: unknown): value is number | boolean =>
-    typeof value === "number" || typeof value === "boolean";
-  if (numeric(left) || numeric(right))
-    return numeric(left) && numeric(right) && Number(left) === Number(right);
-  if (left === null || right === null || typeof left !== "object")
+  if (
+    left === null ||
+    right === null ||
+    typeof left !== "object" ||
+    typeof right !== "object"
+  )
     return left === right;
-  if (typeof right !== "object") return false;
   if (Array.isArray(left) || Array.isArray(right))
     return (
       Array.isArray(left) &&

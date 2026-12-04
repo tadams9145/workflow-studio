@@ -1,8 +1,9 @@
 """What the SDK holds a certified type and its carrier to so that every client reads them alike.
 
 A definition, and a bundle or a release that carries one, holds no number outside the range
-every client reads exactly. A document that carries no type is read exactly as it was
-before.
+every client reads exactly. A condition value is compared as the engine compares it: 1 and
+1.0 are one number, and a boolean equals only the same boolean. A document that carries no
+type is read exactly as it was before.
 """
 
 import json
@@ -14,7 +15,7 @@ from eva_workflow_sdk import ReleaseContract, WorkflowBundle
 from eva_workflow_sdk import certified_types as types
 from eva_workflow_sdk.bundles import BundleContent
 from eva_workflow_sdk.certified_types import CertifiedType, portable
-from eva_workflow_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest
+from eva_workflow_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest, encoded
 
 from examples.supplier_approval.build_bundle import make_bundle
 from scripts import build_type_parity as table
@@ -125,6 +126,38 @@ def test_a_release_that_carries_a_type_has_a_version_every_client_reads(version)
     # A release with no type is read as it always was.
     assert ReleaseContract.load(_release(False, version)).release.version == version
     assert ReleaseMaterial.model_validate(wire["material"]).certified_type is not None
+
+
+def _gate(equals: Any, kind: str, score: Any) -> list[str]:
+    """The refusal codes for a gate whose condition compares with this value."""
+    spec = Workflow.model_validate({**table._gate(equals, [1, 2]), "certified_type": None})
+    lookup = table._score_lookup(kind, score)
+    assert encoded(spec)  # the workflow itself is well formed
+    return [issue.code for issue in types.structure(spec, GATE)] + [
+        issue.code
+        for issue in types.check_parts(GATE, {lookup["id"]: types.Operation.model_validate(lookup)})
+    ]
+
+
+def test_a_condition_value_is_compared_as_the_engine_compares_it():
+    assert _gate(1, "integer", 1) == []
+    assert _gate(1.0, "number", 1.0) == []  # one number, written two ways
+    assert _gate(True, "boolean", True) == ["type_block_settings"]  # true is not 1
+    assert _gate(2, "integer", 2) == ["type_block_settings"]
+    assert _gate("1", "string", "1") == ["type_block_settings"]
+
+    yes = table._gate_type(True)
+    for equals, expected in (
+        (True, []),
+        (1, ["type_block_settings"]),
+        (1.0, ["type_block_settings"]),
+    ):
+        spec = Workflow.model_validate(table._gate(equals, [1, 2]))
+        assert [issue.code for issue in types.structure(spec, yes)] == expected
+    zero = table._gate_type(0)
+    for equals, expected in ((0, []), (0.0, []), (False, ["type_block_settings"])):
+        spec = Workflow.model_validate(table._gate(equals, [1, 2]))
+        assert [issue.code for issue in types.structure(spec, zero)] == expected
 
 
 def test_the_same_request_fields_are_compared_with_no_looser_rule():

@@ -2075,8 +2075,8 @@ def _number_rows(table: _Table) -> None:
             True,
             [1, 2],
             _score_lookup("boolean", True),
-            True,
-            "The SDK compares these values as Python does, where true equals 1.",
+            False,
+            "true is not the number 1: a condition that compares with it departs from the type.",
         ),
         "another-number": (
             2,
@@ -2107,6 +2107,29 @@ def _number_rows(table: _Table) -> None:
     for name, (equals, levels, lookup, accepted, about) in rows.items():
         spec = {**_gate(equals, levels), "certified_type": pin}
         material = _material(spec, {lookup["id"]: lookup}, kind.document())
+        folder = "release" if accepted else "refused"
+        table.release(f"numbers/{folder}/{name}", about, material, accepted=accepted)
+
+    yes = _gate_type(True)
+    flag = _score_lookup("boolean", True)
+    for name, equals, lookup, accepted, about in (
+        (
+            "true-where-the-type-says-true",
+            True,
+            flag,
+            True,
+            "A boolean equals the same boolean.",
+        ),
+        (
+            "one-where-the-type-says-true",
+            1,
+            _score_lookup("integer", 1),
+            False,
+            "The number 1 is not true.",
+        ),
+    ):
+        spec = {**_gate(equals, [1, 2]), "certified_type": yes.pin().model_dump()}
+        material = _material(spec, {lookup["id"]: lookup}, yes.document())
         folder = "release" if accepted else "refused"
         table.release(f"numbers/{folder}/{name}", about, material, accepted=accepted)
 

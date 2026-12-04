@@ -35,6 +35,7 @@ from .contracts import (
     TypePin,
     Wire,
     Workflow,
+    comparison_key,
     digest,
     encoded,
     safe_field,
@@ -401,7 +402,8 @@ def _settings(node: Node, names: dict[str, str]) -> dict[str, Any]:
     return {
         "kind": node.kind,
         "operation": node.operation,
-        "equals": node.equals,
+        # As the engine compares it: 1 and 1.0 are one value, and true is not the number 1.
+        "equals": comparison_key(node.equals),
         "reviewed": node.review is not None,
         "pins": [node.logic is not None, node.child is not None, node.extension is not None],
         "bindings": {

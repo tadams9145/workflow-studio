@@ -198,6 +198,11 @@ def test_the_table_holds_the_rows_this_round_of_fixes_was_asked_for():
     def accepted(name: str) -> bool:
         return bool(ROWS[name]["expect"]["accepted"])
 
+    # A boolean equals only the same boolean; 1 and 1.0 stay one number.
+    assert not accepted("numbers/refused/true-for-one")
+    assert not accepted("numbers/refused/one-where-the-type-says-true")
+    assert accepted("numbers/release/true-where-the-type-says-true")
+    assert accepted("numbers/release/whole-numbers-as-fractions")
     # Each limit of a definition has a row on either side of it.
     for kept, refused in (
         ("description-of-400-characters", "description-of-401-characters"),
