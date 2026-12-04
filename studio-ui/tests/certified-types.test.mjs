@@ -72,6 +72,13 @@ test("a draft whose ID an offered type reserves is certified", () => {
   assert.equal(ui.isCertifiedDraft({ id: "finance-acr-demo-v1" }, withoutPricing), false);
 });
 
+test("an offered type whose record cannot be read keeps the built-in reservation", () => {
+  // The pricing review is offered, but this person may not read its full record.
+  const unread = { offered: [ticket.definition, pricing.definition], types: [ticket] };
+  assert.equal(ui.isCertifiedDraft({ id: "finance-acr-demo-v1" }, unread), true);
+  assert.equal(ui.isCertifiedDraft({ id: "service-brief" }, unread), false);
+});
+
 test("until the offered types are read, only the built-in reservation counts", () => {
   assert.equal(ui.isCertifiedDraft({ id: "finance-acr-demo-v1" }, null), true);
   assert.equal(ui.isCertifiedDraft({ id: "ticket-desk" }, null), false);

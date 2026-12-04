@@ -29,8 +29,9 @@ export function isCertifiedType(workflowId: unknown): boolean {
 
 /**
  * Whether a draft is a certified workflow type: it carries a type pin, or an offered type
- * reserves its workflow ID. Without the offered types (`catalog` null) only the pin and the
- * built-in reservation count. The server decides in the end; this only shapes the screen.
+ * reserves its workflow ID. Without the offered types (`catalog` null), or when one of them
+ * could not be read in full, the built-in reservation counts too. The server decides in the
+ * end; this only shapes the screen.
  */
 export function isCertifiedDraft(
   spec: { id: unknown; certified_type?: unknown } | null | undefined,
@@ -46,9 +47,11 @@ export function isCertifiedDraft(
     (pin as { id: string }).id
   )
     return true;
-  return catalog
-    ? catalog.types.some((type) => type.definition.workflow_id === spec.id)
-    : isCertifiedType(spec.id);
+  if (!catalog) return isCertifiedType(spec.id);
+  if (catalog.types.some((type) => type.definition.workflow_id === spec.id))
+    return true;
+  // An offered type whose full record this person may not read may still reserve the ID.
+  return catalog.types.length < catalog.offered.length && isCertifiedType(spec.id);
 }
 
 /**
