@@ -5,13 +5,16 @@ import { pricingStepHistory } from "./pricing-history";
 import type { PricingApi } from "./pricing-request";
 import {
   DRAFT_NOTE,
+  INACTIVE_NOTE,
   draftLabel,
   historyTitle,
+  requestFields,
   savedFields,
-  typedRelease,
+  typedDetails,
 } from "./type-run";
+import { typeEvidencePath } from "./type-cases";
 import { draftType, type TypeCatalog } from "./workflow-types";
-import { cannotOpen, readRefused } from "./type-refusals";
+import { cannotOpen, readRefused, refusalCode } from "./type-refusals";
 import type {
   FrozenRelease,
   JsonValue,
@@ -31,6 +34,8 @@ type RunEvidence = {
   release?: FrozenRelease;
   /** True when the release's contract read was refused for the person signed in. */
   refused?: boolean;
+  /** True when a typed run's version is no longer active, so its contract is not read. */
+  inactiveTyped?: boolean;
   receipts: Map<string, PricingReceipt>;
   review?: ReviewRecord;
 };
@@ -71,7 +76,10 @@ export function PricingRunDetails({
       const [contract, receipts, review] = await Promise.all([
         api<{ release: FrozenRelease }>(
           `/releases/${run.release_id}/contract`,
-        ).catch((failure: unknown) => ({ refused: readRefused(failure) })),
+        ).catch((failure: unknown) => ({
+          refused: readRefused(failure),
+          inactive: refusalCode(failure) === "release_inactive",
+        })),
         Promise.all(
           Object.entries(run.receipts).map(async ([node, id]) => {
             const receipt = await api<PricingReceipt>(
@@ -86,12 +94,24 @@ export function PricingRunDetails({
             )
           : Promise.resolve(undefined),
       ]);
+      // The contract is not given for a version that is no longer active. For typed run details,
+      // the version's stored evidence still says whether the run is of a certified type.
+      const inactiveTyped =
+        !!typed &&
+        !!contract &&
+        "inactive" in contract &&
+        contract.inactive &&
+        (await api<unknown>(typeEvidencePath(run.release_id)).then(
+          () => true,
+          () => false,
+        ));
       if (current) {
         setReadback({
           runId: run.id,
           evidence: {
             release: contract && "release" in contract ? contract.release : undefined,
             refused: !!contract && "refused" in contract && contract.refused,
+            inactiveTyped,
             receipts: new Map(
               receipts.filter(
                 (entry): entry is readonly [string, PricingReceipt] =>
@@ -123,7 +143,9 @@ export function PricingRunDetails({
   // A run whose details its type's read rule refuses is said to be unavailable, plainly.
   if (typed && evidence?.refused)
     return <p className="run-empty">{cannotOpen("This run's details")}</p>;
-  if (typed && !typedRelease(spec)) return null;
+  const shownAs = typed ? typedDetails(spec, !!evidence?.inactiveTyped) : undefined;
+  if (typed && shownAs === "none") return null;
+  const request = typed ? requestFields(run) : [];
   const title = typed ? historyTitle(type) : "Pricing step history";
   const saved = typed ? savedFields(run) : [];
 
@@ -143,7 +165,21 @@ export function PricingRunDetails({
         </p>
       )}
       {!evidence && <p role="status">Loading recorded evidence…</p>}
-      {evidence && !release && (
+      {shownAs === "retained" && <p>{INACTIVE_NOTE}</p>}
+      {request.length > 0 && (
+        <section aria-label="Request">
+          <h4>Request</h4>
+          <dl className="acr-evidence-facts">
+            {request.map(({ name, value }) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+      {!typed && evidence && !release && (
         <p>
           Frozen workflow unavailable. Showing retained run records and
           evidence.

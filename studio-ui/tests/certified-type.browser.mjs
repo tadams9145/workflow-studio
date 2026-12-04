@@ -1078,6 +1078,39 @@ try {
     await page.context().close();
   });
 
+  await part("a completed run of a suspended version keeps its details", async () => {
+    // The release owner suspends the version for real; the run itself is already completed.
+    const listed = await studio("release-owner", "GET", "/api/releases");
+    const version = listed.body.find((item) => item.workflow_id === "ticket-desk");
+    const base = `/api/releases/${version.id}`;
+    assert.equal((await studio("release-owner", "POST", `${base}/quarantine`, "{}")).status, 200);
+    try {
+      const page = await signIn("requester");
+      const from = answers.length;
+      await page.goto(`${origin}/#/runs/${runId}`);
+      const details = page.getByRole("region", { name: "Certified workflow step history" });
+      await details.waitFor({ timeout: 30000 });
+      const contract = await answered((item) => item.path === `${base}/contract`, from);
+      assert.equal(contract.body.code, "release_inactive");
+      await details
+        .getByText("This version is no longer active, so block names from its definition are not shown.")
+        .waitFor();
+      const request = details.getByRole("region", { name: "Request" });
+      await request.getByText("age_minutes", { exact: true }).waitFor();
+      await details.getByText("Checked against the synthetic ticket.").waitFor();
+      const saved = details.getByRole("region", { name: "Saved result" });
+      await saved.getByText("urgent", { exact: true }).waitFor();
+      await details
+        .getByText("Written by AI and shown for the review. It was left out of the saved result.")
+        .waitFor();
+      assert.ok((await details.getByText(/^rcp_/).count()) > 0, "each step's receipt is listed");
+      await page.context().close();
+    } finally {
+      await studio("release-owner", "POST", `${base}/restore`, "{}");
+      await studio("release-owner", "POST", `${base}/activate`, "{}");
+    }
+  });
+
   await part("a draft missing a required block shows the server's problems where they belong", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-broken`);

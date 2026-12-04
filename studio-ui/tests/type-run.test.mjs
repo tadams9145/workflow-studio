@@ -119,3 +119,25 @@ test("the AI draft in run details is described truthfully for whoever reads it",
     "Written by AI and shown for the review. It was left out of the saved result.",
   );
 });
+
+test("a typed run's details are shown when its version is no longer active", () => {
+  const pin = { id: "ticket-review", version: 1, digest: "a".repeat(64) };
+  assert.equal(ui.typedDetails({ id: "ticket-desk", certified_type: pin }, false), "frozen");
+  // The contract is refused for an inactive version, but its stored evidence says it is typed.
+  assert.equal(ui.typedDetails(undefined, true), "retained");
+  assert.equal(ui.typedDetails(undefined, false), "none");
+  assert.equal(ui.typedDetails({ id: "plain" }, false), "none");
+  assert.equal(
+    ui.INACTIVE_NOTE,
+    "This version is no longer active, so block names from its definition are not shown.",
+  );
+});
+
+test("the request a run kept is listed field by field", () => {
+  assert.deepEqual(ui.requestFields({ inputs: { age_minutes: 12, severity: "critical", tags: ["a"] } }), [
+    { name: "age_minutes", value: "12" },
+    { name: "severity", value: "critical" },
+    { name: "tags", value: '["a"]' },
+  ]);
+  assert.deepEqual(ui.requestFields({ inputs: {} }), []);
+});

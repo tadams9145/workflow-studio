@@ -53,3 +53,28 @@ export function historyKind(
   if (checked !== run.release_id) return "unknown";
   return pricing === run.release_id ? "pricing" : "other";
 }
+
+/** Said when a typed run's version is no longer active and its frozen definition is not read. */
+export const INACTIVE_NOTE =
+  "This version is no longer active, so block names from its definition are not shown.";
+
+/**
+ * Which typed run details to show: from the frozen definition ("frozen"), from what the run
+ * itself retains when its version is no longer active ("retained"), or none for a run of any
+ * other workflow.
+ */
+export function typedDetails(
+  spec: Pick<Workflow, "id" | "certified_type"> | undefined,
+  inactiveTyped: boolean,
+): "frozen" | "retained" | "none" {
+  if (typedRelease(spec)) return "frozen";
+  return inactiveTyped ? "retained" : "none";
+}
+
+/** The request a run kept, field by field. */
+export function requestFields(run: { inputs: Record<string, unknown> }) {
+  return Object.entries(run.inputs).map(([name, value]) => ({
+    name,
+    value: typeof value === "string" ? value : JSON.stringify(value),
+  }));
+}
