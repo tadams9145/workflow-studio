@@ -284,7 +284,8 @@ export function TypeCases({
   type: WorkflowType;
   canAuthor: boolean;
   canPublish: boolean;
-  onSubmit: () => Promise<void>;
+  /** Submits this revision for activation and answers with the version it became. */
+  onSubmit: () => Promise<{ version: number }>;
   /** Where unrun case edits are kept while the person is on another view. */
   held?: HeldSlot<HeldCaseEdits<TypeCase>>;
 }) {
@@ -293,6 +294,7 @@ export function TypeCases({
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<"" | "run" | "confirm" | "submit">("");
   const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState("");
   const sequence = useRef(0);
 
   const accept = useCallback(
@@ -332,6 +334,7 @@ export function TypeCases({
   const act = async (kind: "run" | "confirm" | "submit", work: () => Promise<void>) => {
     setBusy(kind);
     setError("");
+    setSubmitted("");
     try {
       await work();
     } catch (failure) {
@@ -353,7 +356,8 @@ export function TypeCases({
     });
   const submit = () =>
     act("submit", async () => {
-      await onSubmit();
+      const release = await onSubmit();
+      setSubmitted(`Version ${release.version} submitted for activation.`);
       accept(await readCases(api, workflowId, revision));
     });
 
@@ -447,6 +451,11 @@ export function TypeCases({
             >
               {busy === "submit" ? "Submitting…" : "Submit for activation"}
             </Button>
+          )}
+          {submitted && (
+            <p className="pricing-ready" role="status">
+              {submitted}
+            </p>
           )}
         </>
       )}

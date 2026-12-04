@@ -213,3 +213,23 @@ export function activationNote(
     return "You wrote or submitted this version, so another person must activate it.";
   return null;
 }
+
+/** The workflow a version list belongs to, and the person it was read for where that matters. */
+export function versionsKey(workflowId: string, scope = ""): string {
+  return `${workflowId}|${scope}`;
+}
+
+/** A version list together with the key it was read for. */
+export interface HeldVersions<T> {
+  key: string;
+  list: T[];
+}
+
+export function holdVersions<T>(key: string, list: T[]): HeldVersions<T> {
+  return { key, list };
+}
+
+/** The versions to show for `key`: none at all while only another key's list is held. */
+export function heldVersions<T>(held: HeldVersions<T>, key: string): T[] {
+  return held.key === key ? held.list : [];
+}

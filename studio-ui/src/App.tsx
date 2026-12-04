@@ -27,7 +27,12 @@ import {
 import { TypeBuilder } from "./TypeBuilder";
 import { TypeCaseResults, TypeCases } from "./TypeCases";
 import { TypeRequester } from "./TypeRequester";
-import { typeEvidencePath, type TypeCaseRun } from "./type-cases";
+import {
+  submissionBelongs,
+  submissionContext,
+  typeEvidencePath,
+  type TypeCaseRun,
+} from "./type-cases";
 import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
 import { HeldWork } from "./held-work";
@@ -727,7 +732,8 @@ function StudioApp() {
     (isPricing || !!typedType) && !loading && view === "build" &&
       (canAuthor || canActivate || canManageReleases),
     release, setError,
-    typedType ? "Unable to load submitted versions." : undefined);
+    typedType ? "Unable to load submitted versions." : undefined,
+    typedType ? reviewIdentity : undefined);
   const typedRelease: TypedRelease | undefined = typedType && {
     evidencePath: typeEvidencePath,
     results: (run) => (
@@ -1133,6 +1139,34 @@ function StudioApp() {
     setRelease(published);
     setNotice(`Version ${published.version} submitted for activation.`);
     return published;
+  };
+  // Who has which workflow open now, so a late answer is shown only where it was asked for.
+  const openContext = useRef("");
+  openContext.current = submissionContext(reviewIdentity, spec?.id);
+  /**
+   * Submits the open typed draft for activation under the shared busy guard. Its answer is
+   * returned to the panel that asked; the release is shown only if the same person still has
+   * the same workflow open. The server checks the draft and its cases.
+   */
+  const submitTyped = async (): Promise<Release> => {
+    if (!draft) throw new Error("Open a workflow first.");
+    if (busyRef.current)
+      throw new Error("Another action is still in progress. Try again when it has finished.");
+    busyRef.current = true;
+    setBusy("Submitting");
+    const started = openContext.current;
+    try {
+      const published = await api<Release>(
+        `/workflows/${draft.spec.id}/publish`,
+        "POST",
+        { revision: draft.revision },
+      );
+      if (submissionBelongs(started, openContext.current)) setRelease(published);
+      return published;
+    } finally {
+      busyRef.current = false;
+      setBusy("");
+    }
   };
   const inspect = async (runId: string, receiptId: string) => {
     const sequence = ++receiptSequence.current;
@@ -2113,9 +2147,7 @@ function StudioApp() {
                   type={typedType}
                   canAuthor={canAuthor}
                   canPublish={identity.permissions.includes("publish")}
-                  onSubmit={async () => {
-                    await publish();
-                  }}
+                  onSubmit={submitTyped}
                   held={heldWork.slot(reviewIdentity, `cases:${spec.id}`)}
                 />
               )}

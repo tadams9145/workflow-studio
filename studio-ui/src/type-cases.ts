@@ -247,3 +247,21 @@ export function confirmCases(api: TypesApi, workflowId: string, state: TypeCaseS
 export function typeEvidencePath(releaseId: string): string {
   return `/releases/${encodeURIComponent(releaseId)}/evidence`;
 }
+
+/** Who started a submission, and for which workflow. */
+export type SubmissionContext = string;
+
+export function submissionContext(
+  identity: string,
+  workflowId: string | undefined,
+): SubmissionContext {
+  return `${identity}\n${workflowId ?? ""}`;
+}
+
+/** A submission's answer is shown only while the same person has the same workflow open. */
+export function submissionBelongs(
+  started: SubmissionContext,
+  now: SubmissionContext,
+): boolean {
+  return started === now && !now.endsWith("\n");
+}

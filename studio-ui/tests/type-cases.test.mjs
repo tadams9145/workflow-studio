@@ -253,3 +253,11 @@ test("each case route is sent where the server expects it", async () => {
     ],
   ]);
 });
+
+test("a submission's answer is shown only where it was started", () => {
+  const started = ui.submissionContext("lab:analyst", "ticket-desk");
+  assert.equal(ui.submissionBelongs(started, ui.submissionContext("lab:analyst", "ticket-desk")), true);
+  assert.equal(ui.submissionBelongs(started, ui.submissionContext("lab:analyst", "ticket-broken")), false);
+  assert.equal(ui.submissionBelongs(started, ui.submissionContext("lab:reviewer", "ticket-desk")), false);
+  assert.equal(ui.submissionBelongs(started, ui.submissionContext("lab:analyst", undefined)), false);
+});

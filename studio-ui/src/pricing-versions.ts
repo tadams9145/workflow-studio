@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Release } from "./types";
-import { orderVersions, panelHeading, shownVersion } from "./version-status";
+import {
+  heldVersions,
+  holdVersions,
+  orderVersions,
+  panelHeading,
+  shownVersion,
+  versionsKey,
+  type HeldVersions,
+} from "./version-status";
 
 type Listed = Release & { status?: string };
 
@@ -19,8 +27,24 @@ export function useReleaseVersions(
   report: (message: string) => void,
   /** What is reported when the versions cannot be read. */
   unavailable = "Unable to load submitted pricing reviews.",
+  /** Whom the list is read for, where another person's list must not be shown. */
+  scope = "",
 ) {
-  const [versions, setVersions] = useState<Listed[]>([]);
+  const key = versionsKey(workflowId, scope);
+  // The list is held with the workflow and person it was read for, so another workflow's
+  // list is never shown, not even while this one's is read.
+  const [held, setHeld] = useState<HeldVersions<Listed>>(() => holdVersions(key, []));
+  const versions = heldVersions(held, key);
+  const setVersions = useCallback(
+    (next: Listed[] | ((held: Listed[]) => Listed[])) =>
+      setHeld((current) =>
+        holdVersions(
+          key,
+          typeof next === "function" ? next(heldVersions(current, key)) : next,
+        ),
+      ),
+    [key],
+  );
   const [chosen, setChosen] = useState<string>();
   const [read, setRead] = useState<{ id: string; status: unknown }>();
   const [changes, setChanges] = useState(0);
@@ -46,14 +70,14 @@ export function useReleaseVersions(
     return () => {
       current = false;
     };
-  }, [api, enabled, workflowId, submitted, report, unavailable]);
+  }, [api, enabled, workflowId, submitted, report, unavailable, setVersions]);
   const onStatus = useCallback((id: string, status: unknown) => {
     setRead({ id, status });
     if (typeof status === "string")
       setVersions((held) =>
         held.map((item) => (item.id === id ? { ...item, status } : item)),
       );
-  }, []);
+  }, [setVersions]);
   const onChanged = useCallback(() => setChanges((count) => count + 1), []);
   const onSelect = useCallback((id: string) => {
     setRead(undefined);

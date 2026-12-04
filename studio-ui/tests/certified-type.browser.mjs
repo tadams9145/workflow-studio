@@ -349,8 +349,25 @@ try {
     await button(cases, "I have read the summary and it does what I meant").click();
     await cases.getByText(/^Summary confirmed by analyst at /).waitFor({ timeout: 30000 });
     await cases.getByText("Ready to submit for activation.").waitFor();
+    // The submission's answer is held while the analyst asks for another draft.
+    const submitting = holdNext((item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/publish");
     await button(cases, "Submit for activation").click();
-    await analyst.getByText("Version 1 submitted for activation.").waitFor({ timeout: 30000 });
+    await submitting.seen;
+    await analyst.evaluate(() => {
+      window.location.hash = "#/workflows/ticket-broken";
+    });
+    // The other draft waits for the submission, and its answer is not shown there.
+    submitting.release();
+    await analyst.getByRole("heading", { name: "Ticket desk without review", level: 1 }).waitFor({ timeout: 30000 });
+    await typeHeading(analyst).waitFor();
+    await analyst.waitForTimeout(500);
+    assert.equal(await analyst.getByText("Version 1 submitted for activation.").count(), 0);
+    assert.equal(await analyst.getByRole("heading", { name: "Release for activation" }).count(), 0);
+    // Back on the submitted draft, its version is there.
+    await analyst.evaluate(() => {
+      window.location.hash = "#/workflows/ticket-desk";
+    });
+    await analyst.getByRole("heading", { name: "Release for activation" }).waitFor({ timeout: 30000 });
   });
 
   const release = (page) =>
