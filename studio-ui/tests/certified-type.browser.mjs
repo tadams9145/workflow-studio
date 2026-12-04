@@ -6,9 +6,9 @@
 // Every /api request is answered by the real Studio app, in-process in a short Python helper
 // (certified-type-fixture.py) that keeps one throwaway store for the whole check, offers the
 // ticket review type and installs its operation and rule as two other people. Each page is
-// one demo role, so each request is answered for that role. The only answers changed here are
-// two lost acknowledgements: the request reaches the Studio and is recorded, and its answer
-// is then dropped before the page receives it.
+// one demo role, so each request is answered for that role. The only answer changed here is
+// one lost acknowledgement: the requester's first request reaches the Studio and is recorded,
+// and its answer is then dropped before the page receives it.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
