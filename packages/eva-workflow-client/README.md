@@ -91,6 +91,13 @@ so the same bytes are accepted or refused in both, with the same digest.
 - A workflow with no type leaves the entry out. An empty entry is refused.
 - A carried definition is written exactly as it is stored, with every entry
   present and each number in its stored form. Its digest is the pin's digest.
+- A version-1 bundle that names or carries a type is read as the SDK stores it:
+  an ordinary entry that was left out takes its default, and the digest is that
+  of the stored form. A version-1 bundle with no type is read as written, as before.
+- A definition, and a bundle or a release that carries one, holds no number
+  outside ±(2^53 − 1). A bundle that carries one may nest 64 levels.
+- A comparison with a type treats 1 and 1.0 as one number; a boolean equals only
+  the same boolean.
 - An unknown pin, a pin for another definition, and a definition beside a
   workflow that has no pin are refused. An unknown type is never treated as no type.
 - An approval of a certified workflow saves what the reviewer saw less its one
@@ -99,6 +106,10 @@ so the same bytes are accepted or refused in both, with the same digest.
   governs saves the exact packet.
 - Any operation ID may use the `scripted-model` connection if it returns exactly
   one required, non-null text field. `model.summary.v1` keeps its earlier rule.
+- `importBundle` and `exportBundle` hold a version-1 bundle to the type that
+  governs it, including a workflow that belongs to a built-in type through its
+  reserved ID alone. A bundle that names a type is checked and sent from a
+  private copy, so what is sent is what was checked.
 
 The built-in definitions are generated into the package from the same source as
 the Python SDK's and cannot be changed by a caller.
