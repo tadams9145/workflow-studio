@@ -167,8 +167,41 @@ const pricingConflicts = [
 ];
 statusCodes[404] = [...statusCodes[404], "pricing_cases_unavailable", "pricing_evidence_unavailable"];
 statusCodes[409] = [...statusCodes[409], ...pricingConflicts];
+// Every other certified type reports the same refusals under one fixed prefix.
+const typeConflicts = [
+    "type_cases_required",
+    "type_cases_failing",
+    "type_results_changed",
+    "type_summary_changed",
+    "type_rehearsal_failed",
+    "certified_type_changed",
+    "rule_unapproved",
+];
+const typeRejected = [
+    ...typeConflicts,
+    "type_cases_unavailable",
+    "type_evidence_unavailable",
+    "type_invalid_cases",
+    "invalid_variant",
+];
+// A type that cannot be resolved is also reported when a saved release is read back, which
+// can follow a committed write, so it is never counted as a clean refusal.
+statusCodes[404] = [
+    ...statusCodes[404],
+    "type_cases_unavailable",
+    "type_evidence_unavailable",
+    "certified_type_unavailable",
+];
+statusCodes[409] = [...statusCodes[409], ...typeConflicts];
+statusCodes[422] = [
+    ...statusCodes[422],
+    "type_invalid_cases",
+    "invalid_variant",
+    "certified_type_unavailable",
+];
 const admissionCodes = new Set([
     ...pricingConflicts,
+    ...typeRejected,
     ...logicAdmissionCodes,
     "session_expired",
     "origin_denied",
