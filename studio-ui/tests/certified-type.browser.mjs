@@ -666,14 +666,14 @@ try {
     const from = answers.length;
     await goTo(page, "Run history");
     await goTo(page, "Builder");
-    await answered((item) => item.role === "analyst" && item.path === "/api/workflow-types/ticket-review", from);
+    await answered(typeList("analyst"), from);
     await typeHeading(page).waitFor();
     // The earlier answer arrives last and, rewritten here to leave the ticket review out, would
     // make the draft unavailable if it were used.
     const after = answers.length;
     earlier.release(withoutTicket);
-    await answered((item) => item.role === "analyst" && item.path === "/api/workflow-types/pricing-review", after);
-    await page.waitForTimeout(500);
+    await answered(typeList("analyst"), after);
+    await page.waitForTimeout(1000);
     assert.equal(await typeHeading(page).count(), 1);
     assert.equal(await page.getByRole("heading", { name: "Workflow type unavailable" }).count(), 0);
     await page.context().close();
@@ -740,6 +740,47 @@ try {
     await page.goto(`${origin}/#/workflows/ticket-desk`);
     await typeHeading(page).waitFor({ timeout: 30000 });
     await page.getByRole("heading", { name: "Ticket review request", exact: true }).waitFor({ timeout: 30000 });
+    await page.context().close();
+  });
+
+  const records = (role, from = 0) =>
+    answers
+      .slice(from)
+      .filter((item) => item.role === role && item.path.startsWith("/api/workflow-types/"))
+      .map((item) => item.path);
+
+  await part("a type's record is read only when a screen needs it", async () => {
+    const from = answers.length;
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/plain-flow`);
+    await page.getByRole("heading", { name: "Plain service flow", level: 1 }).waitFor({ timeout: 30000 });
+    await answered(typeList("analyst"), from);
+    await page.waitForTimeout(1000);
+    assert.deepEqual(records("analyst", from), [], "a workflow of no type reads no record");
+    await page.evaluate(() => {
+      window.location.hash = "#/workflows/ticket-desk";
+    });
+    await typeHeading(page).waitFor({ timeout: 30000 });
+    await button(page, "New workflow").click();
+    await page.getByRole("dialog", { name: "New workflow" }).getByRole("radio", { name: "Ticket review" }).waitFor();
+    await page.waitForTimeout(1000);
+    // The pricing review's record is never needed: its reservation comes from the list.
+    assert.deepEqual([...new Set(records("analyst", from))], ["/api/workflow-types/ticket-review"]);
+    await page.context().close();
+  });
+
+  await part("a rule owner, who may not read the pricing type's record, reads only the list", async () => {
+    const from = answers.length;
+    const page = await signIn("rule-owner");
+    await page.goto(`${origin}/#/workflows/plain-flow`);
+    await page.getByRole("heading", { name: "Plain service flow", level: 1 }).waitFor({ timeout: 30000 });
+    await answered(typeList("rule-owner"), from);
+    await page.waitForTimeout(1000);
+    assert.deepEqual(records("rule-owner", from), []);
+    assert.deepEqual(
+      answers.slice(from).filter((item) => item.role === "rule-owner" && item.status === 403).map((item) => item.path),
+      [],
+    );
     await page.context().close();
   });
 

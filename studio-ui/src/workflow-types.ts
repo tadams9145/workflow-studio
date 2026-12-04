@@ -19,6 +19,8 @@ export interface OfferedType {
   label: string;
   noun: string;
   description: string;
+  /** The workflow ID this type reserves, or null when it reserves none. */
+  workflow_id: string | null;
   pin: TypePin;
 }
 export interface Choice {
@@ -60,27 +62,27 @@ export interface WorkflowType {
   cases: TypeCase[];
   access: string[];
 }
-/** The types this Studio offers, and the full record of each one this person may read. */
+/** The types this Studio offers, and the full records read so far for this person. */
 export interface TypeCatalog {
   offered: OfferedType[];
   types: WorkflowType[];
 }
 
-/** Reads the offered types and each type's full record. A type that cannot be read is left out. */
+/**
+ * Reads the list of offered types. Each type's full record is read separately, only when a
+ * screen needs it, with `readTypeDetail`; reservations come from the list itself.
+ */
 export async function readTypeCatalog(api: TypesApi): Promise<TypeCatalog> {
   const offered = await api<OfferedType[]>("/workflow-types");
-  const types = await Promise.all(
-    offered.map((item) =>
-      api<WorkflowType>(
-        `/workflow-types/${encodeURIComponent(item.id)}`,
-      ).catch(() => null),
-    ),
-  );
-  return {
-    offered,
-    types: types.filter((item): item is WorkflowType => item !== null),
-  };
+  return { offered, types: [] };
 }
+
+/** Reads one offered type's full record. */
+export function readTypeDetail(api: TypesApi, typeId: string): Promise<WorkflowType> {
+  return api<WorkflowType>(`/workflow-types/${encodeURIComponent(typeId)}`);
+}
+
+const PRICING_WORKFLOW_ID = "finance-acr-demo-v1";
 
 const samePin = (a: TypePin, b: TypePin) =>
   a.id === b.id && a.version === b.version && a.digest === b.digest;
@@ -98,11 +100,31 @@ export function hasPin(spec: { certified_type?: unknown }): boolean {
   return !!pin && typeof pin.id === "string" && pin.id.length > 0;
 }
 
-/** The workflow IDs the offered types reserve. */
+/** The workflow IDs the offered types reserve, as the types list gives them. */
 export function reservedIds(catalog: TypeCatalog): string[] {
-  return catalog.types
-    .map((item) => item.definition.workflow_id)
+  return catalog.offered
+    .map((item) => item.workflow_id)
     .filter((id): id is string => typeof id === "string");
+}
+
+/** The offered type whose full record a draft needs: the one its pin names, or that reserves its ID. */
+export function neededType(
+  catalog: TypeCatalog | null,
+  spec: { id: unknown; certified_type?: unknown } | null | undefined,
+): string | undefined {
+  if (!catalog || !spec) return undefined;
+  const pin = pinOf(spec);
+  if (pin) return catalog.offered.find((item) => samePin(item.pin, pin))?.id;
+  return catalog.offered.find(
+    (item) => item.workflow_id !== null && item.workflow_id === spec.id,
+  )?.id;
+}
+
+/** The types the New workflow dialog lists beside the pricing review's own entry. */
+export function dialogTypes(catalog: TypeCatalog | null): string[] {
+  return (catalog?.offered ?? [])
+    .filter((item) => item.workflow_id !== PRICING_WORKFLOW_ID)
+    .map((item) => item.id);
 }
 
 /** The offered type a draft belongs to: the one its pin names exactly, or the one reserving its ID. */
@@ -113,11 +135,8 @@ export function draftType(
   if (!catalog || !spec) return undefined;
   const pin = pinOf(spec);
   if (pin) return catalog.types.find((item) => samePin(item.pin, pin));
-  return catalog.types.find(
-    (item) =>
-      item.definition.workflow_id !== null &&
-      item.definition.workflow_id === spec.id,
-  );
+  const id = neededType(catalog, spec);
+  return catalog.types.find((item) => item.definition.id === id);
 }
 
 /** Creates a draft of one type with its pin and starting cases. */
@@ -143,6 +162,8 @@ export interface TypeReads {
   latest: number;
   status: "loading" | "read" | "failed";
   catalog: TypeCatalog | null;
+  /** Types whose full record could not be read since the list was last read. */
+  failed: string[];
 }
 
 export const noTypeReads: TypeReads = {
@@ -150,6 +171,7 @@ export const noTypeReads: TypeReads = {
   latest: 0,
   status: "loading",
   catalog: null,
+  failed: [],
 };
 
 export function startTypeRead(
@@ -158,7 +180,7 @@ export function startTypeRead(
   number: number,
 ): TypeReads {
   if (state.identity !== identity)
-    return { identity, latest: number, status: "loading", catalog: null };
+    return { identity, latest: number, status: "loading", catalog: null, failed: [] };
   // While the types are read again, what was read stays on screen.
   return {
     ...state,
@@ -174,17 +196,52 @@ export function finishTypeRead(
   outcome: { catalog: TypeCatalog } | { failed: true },
 ): TypeReads {
   if (state.identity !== identity || state.latest !== number) return state;
-  return "catalog" in outcome
-    ? { ...state, status: "read", catalog: outcome.catalog }
-    : { ...state, status: "failed" };
+  if (!("catalog" in outcome)) return { ...state, status: "failed" };
+  // Records already read stay while their type is still offered; failures are tried again.
+  const offered = outcome.catalog.offered;
+  const given = outcome.catalog.types;
+  const kept = [
+    ...given,
+    ...(state.catalog?.types ?? []).filter(
+      (type) => !given.some((item) => item.definition.id === type.definition.id),
+    ),
+  ].filter((type) => offered.some((item) => samePin(item.pin, type.pin)));
+  return {
+    ...state,
+    status: "read",
+    catalog: { offered, types: kept },
+    failed: [],
+  };
+}
+
+/** Adds one type's full record, read for `identity`. */
+export function addTypeDetail(
+  state: TypeReads,
+  identity: string,
+  type: WorkflowType,
+): TypeReads {
+  if (state.identity !== identity || !state.catalog) return state;
+  const types = [
+    ...state.catalog.types.filter((item) => item.definition.id !== type.definition.id),
+    type,
+  ];
+  return { ...state, catalog: { ...state.catalog, types } };
+}
+
+/** Records that one type's full record could not be read for `identity`. */
+export function failTypeDetail(
+  state: TypeReads,
+  identity: string,
+  typeId: string,
+): TypeReads {
+  if (state.identity !== identity || state.failed.includes(typeId)) return state;
+  return { ...state, failed: [...state.failed, typeId] };
 }
 
 /** The types read for this identity, or null when none have been. */
 export function catalogFor(state: TypeReads, identity: string): TypeCatalog | null {
   return state.identity === identity ? state.catalog : null;
 }
-
-const PRICING_WORKFLOW_ID = "finance-acr-demo-v1";
 
 /**
  * How a draft with a type pin may be opened: once its type is resolved for the person signed
@@ -201,5 +258,9 @@ export function pinnedView(
   if (state.identity !== identity) return "loading";
   if (draftType(state.catalog, spec)) return "typed";
   if (state.status === "loading") return "loading";
-  return state.status === "failed" ? "failed" : "not-offered";
+  if (state.status === "failed") return "failed";
+  const needed = neededType(state.catalog, spec);
+  if (!needed) return "not-offered";
+  // Offered, and its full record is being read or could not be.
+  return state.failed.includes(needed) ? "failed" : "loading";
 }

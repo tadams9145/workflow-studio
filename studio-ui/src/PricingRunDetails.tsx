@@ -51,7 +51,11 @@ export function PricingRunDetails({
 }: {
   api: PricingApi;
   run: Run;
-  typed?: { catalog: TypeCatalog | null };
+  typed?: {
+    catalog: TypeCatalog | null;
+    /** Asks for the full record of the run's type, which names its blocks. */
+    need?: (typeId: string) => void;
+  };
 }) {
   const [readback, setReadback] = useState<{
     runId: string;
@@ -107,6 +111,11 @@ export function PricingRunDetails({
   const review = evidence?.review;
   const dossier = record(run.inputs.dossier);
   const type = typed && spec ? draftType(typed.catalog, spec) : undefined;
+  const pinnedType = typed && spec?.certified_type ? spec.certified_type.id : undefined;
+  const need = typed?.need;
+  useEffect(() => {
+    if (pinnedType) need?.(pinnedType);
+  }, [pinnedType, need]);
   if (typed && !typedRelease(spec)) return null;
   const title = typed ? historyTitle(type) : "Pricing step history";
   const saved = typed ? savedFields(run) : [];

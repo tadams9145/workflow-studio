@@ -56,7 +56,17 @@ const pricing = {
   cases: [],
   access: [],
 };
-const catalog = { offered: [ticket.definition, pricing.definition], types: [ticket, pricing] };
+/** An item of the types list, as the server gives it. */
+const listed = (type) => ({
+  id: type.definition.id,
+  version: 1,
+  label: type.definition.label,
+  noun: type.definition.noun,
+  description: "",
+  workflow_id: type.definition.workflow_id,
+  pin: type.pin,
+});
+const catalog = { offered: [listed(ticket), listed(pricing)], types: [ticket, pricing] };
 
 test("a draft carrying a pin is certified", () => {
   assert.equal(ui.isCertifiedDraft({ id: "ticket-desk", certified_type: pin }, catalog), true);
@@ -68,13 +78,13 @@ test("a draft whose ID an offered type reserves is certified", () => {
   assert.equal(ui.isCertifiedDraft({ id: "finance-acr-demo-v1" }, catalog), true);
   assert.equal(ui.isCertifiedDraft({ id: "service-brief" }, catalog), false);
   // Reservation comes from the types: a catalog that no longer reserves the ID does not.
-  const withoutPricing = { offered: [ticket.definition], types: [ticket] };
+  const withoutPricing = { offered: [listed(ticket)], types: [ticket] };
   assert.equal(ui.isCertifiedDraft({ id: "finance-acr-demo-v1" }, withoutPricing), false);
 });
 
 test("an offered type whose record cannot be read keeps the built-in reservation", () => {
   // The pricing review is offered, but this person may not read its full record.
-  const unread = { offered: [ticket.definition, pricing.definition], types: [ticket] };
+  const unread = { offered: [listed(ticket), listed(pricing)], types: [ticket] };
   assert.equal(ui.isCertifiedDraft({ id: "finance-acr-demo-v1" }, unread), true);
   assert.equal(ui.isCertifiedDraft({ id: "service-brief" }, unread), false);
 });
@@ -134,29 +144,65 @@ test("the type of a draft is the offered type its pin or reservation names", () 
   assert.equal(ui.draftType(null, { id: "ticket-desk", certified_type: pin }), undefined);
 });
 
-test("the offered types are read once each, and a type that cannot be read is left out", async () => {
+test("the types list is read alone; a type's full record is read only when needed", async () => {
   const asked = [];
-  const answers = {
-    "/workflow-types": [
-      { id: "ticket-review", version: 1, label: "Ticket review", noun: "ticket review", description: "", pin },
-      { id: "pricing-review", version: 1, label: "Pricing change review", noun: "pricing review", description: "", pin: pricingPin },
-    ],
-    "/workflow-types/ticket-review": ticket,
-  };
   const api = async (path) => {
     asked.push(path);
-    if (path in answers) return answers[path];
+    if (path === "/workflow-types") return [listed(ticket), listed(pricing)];
     throw new Error("unavailable");
   };
   const read = await ui.readTypeCatalog(api);
-  assert.deepEqual(asked.sort(), [
-    "/workflow-types",
-    "/workflow-types/pricing-review",
-    "/workflow-types/ticket-review",
-  ]);
-  assert.deepEqual(read.offered.map((item) => item.id), ["ticket-review", "pricing-review"]);
-  assert.deepEqual(read.types, [ticket]);
+  assert.deepEqual(asked, ["/workflow-types"]);
+  assert.deepEqual(read, { offered: [listed(ticket), listed(pricing)], types: [] });
   await assert.rejects(ui.readTypeCatalog(async () => { throw new Error("offline"); }));
+  // One type's full record, read on its own.
+  const one = await ui.readTypeDetail(async (path) => (asked.push(path), ticket), "ticket-review");
+  assert.equal(one, ticket);
+  assert.equal(asked.at(-1), "/workflow-types/ticket-review");
+});
+
+test("reservations come from the list, so a type whose record is unreadable still reserves", () => {
+  // As for a rule owner, who may not read the pricing type's record.
+  const listOnly = { offered: [listed(ticket), listed(pricing)], types: [] };
+  assert.equal(ui.isCertifiedDraft({ id: "finance-acr-demo-v1" }, listOnly), true);
+  assert.equal(ui.isCertifiedDraft({ id: "service-brief" }, listOnly), false);
+  const withoutPricing = { offered: [listed(ticket)], types: [] };
+  assert.equal(ui.isCertifiedDraft({ id: "finance-acr-demo-v1" }, withoutPricing), false);
+});
+
+test("the record needed for a draft is its pinned or reserving type's, if offered", () => {
+  const listOnly = { offered: [listed(ticket), listed(pricing)], types: [] };
+  assert.equal(ui.neededType(listOnly, { id: "ticket-desk", certified_type: pin }), "ticket-review");
+  assert.equal(ui.neededType(listOnly, { id: "finance-acr-demo-v1" }), "pricing-review");
+  assert.equal(ui.neededType(listOnly, { id: "plain" }), undefined);
+  assert.equal(
+    ui.neededType(listOnly, { id: "ticket-desk", certified_type: { ...pin, digest: "c".repeat(64) } }),
+    undefined,
+  );
+  assert.equal(ui.neededType(null, { id: "ticket-desk", certified_type: pin }), undefined);
+  // The New workflow dialog needs the types it offers beside the pricing review's own entry.
+  assert.deepEqual(ui.dialogTypes(listOnly), ["ticket-review"]);
+});
+
+test("a type's record is added for the identity that read it, and its failure is told", () => {
+  let state = ui.finishTypeRead(ui.startTypeRead(ui.noTypeReads, "lab:analyst", 1), "lab:analyst", 1, {
+    catalog: { offered: [listed(ticket), listed(pricing)], types: [] },
+  });
+  const pinned = { id: "ticket-desk", certified_type: pin };
+  // Listed, its record not yet read: still loading.
+  assert.equal(ui.pinnedView(pinned, state, "lab:analyst"), "loading");
+  const failed = ui.failTypeDetail(state, "lab:analyst", "ticket-review");
+  assert.equal(ui.pinnedView(pinned, failed, "lab:analyst"), "failed");
+  // A record read for someone else is not added.
+  assert.equal(ui.addTypeDetail(state, "lab:reviewer", ticket), state);
+  state = ui.addTypeDetail(state, "lab:analyst", ticket);
+  assert.equal(ui.pinnedView(pinned, state, "lab:analyst"), "typed");
+  assert.equal(ui.draftType(ui.catalogFor(state, "lab:analyst"), pinned), ticket);
+  // A newer read of the list keeps the records already read.
+  const again = ui.finishTypeRead(ui.startTypeRead(state, "lab:analyst", 2), "lab:analyst", 2, {
+    catalog: { offered: [listed(ticket), listed(pricing)], types: [] },
+  });
+  assert.equal(ui.draftType(ui.catalogFor(again, "lab:analyst"), pinned), ticket);
 });
 
 test("type reads belong to one identity, and only the latest read for it counts", () => {
@@ -167,7 +213,7 @@ test("type reads belong to one identity, and only the latest read for it counts"
   // The later read answers first; the earlier answer, arriving after it, is ignored.
   state = ui.finishTypeRead(state, "lab:analyst", 2, { catalog });
   state = ui.finishTypeRead(state, "lab:analyst", 1, { catalog: { offered: [], types: [] } });
-  assert.equal(ui.catalogFor(state, "lab:analyst"), catalog);
+  assert.deepEqual(ui.catalogFor(state, "lab:analyst"), catalog);
   assert.equal(state.status, "read");
   // Another identity sees nothing of the first identity's types.
   assert.equal(ui.catalogFor(state, "lab:reviewer"), null);
@@ -188,7 +234,7 @@ test("a failed read is told apart from one still loading", () => {
   const read = ui.finishTypeRead(ui.startTypeRead(state, "lab:analyst", 2), "lab:analyst", 2, { catalog });
   const again = ui.startTypeRead(read, "lab:analyst", 3);
   assert.equal(again.status, "read");
-  assert.equal(ui.catalogFor(again, "lab:analyst"), catalog);
+  assert.deepEqual(ui.catalogFor(again, "lab:analyst"), catalog);
 });
 
 test("a pinned draft opens only once its type is resolved for the person signed in", () => {
@@ -197,7 +243,7 @@ test("a pinned draft opens only once its type is resolved for the person signed 
   const read = ui.finishTypeRead(loading, "lab:analyst", 1, { catalog });
   const failed = ui.finishTypeRead(loading, "lab:analyst", 1, { failed: true });
   const other = ui.finishTypeRead(loading, "lab:analyst", 1, {
-    catalog: { offered: [pricing.definition], types: [pricing] },
+    catalog: { offered: [listed(pricing)], types: [pricing] },
   });
   assert.equal(ui.pinnedView(pinned, loading, "lab:analyst"), "loading");
   assert.equal(ui.pinnedView(pinned, read, "lab:analyst"), "typed");

@@ -14,10 +14,15 @@ import {
   isCertifiedDraft,
 } from "./authoring-rights";
 import {
+  addTypeDetail,
   catalogFor,
   createTypedDraft,
+  dialogTypes,
   draftType,
+  failTypeDetail,
   finishTypeRead,
+  neededType,
+  readTypeDetail,
   noTypeReads,
   pinnedView,
   readTypeCatalog,
@@ -727,6 +732,39 @@ function StudioApp() {
         ),
     );
   }, [api, loading, canRead, reviewIdentity, inBuilder, typeRetries]);
+  // A type's full record is read only when a screen needs it: the open draft's type, the types
+  // the New workflow dialog lists, and the type of a run whose details are on screen.
+  const [historyType, setHistoryType] = useState<string>();
+  const wantedTypes = [
+    ...new Set(
+      [
+        isPricing ? undefined : neededType(typeCatalog, spec),
+        ...(newWorkflowOpen ? dialogTypes(typeCatalog) : []),
+        view === "history" ? historyType : undefined,
+      ].filter((id): id is string => !!id),
+    ),
+  ];
+  const typeDetailsStarted = useRef(new Set<string>());
+  useEffect(() => {
+    if (!typeCatalog) return;
+    const identity = reviewIdentity;
+    for (const id of wantedTypes) {
+      const key = `${identity}\n${typeReads.latest}\n${id}`;
+      if (
+        typeCatalog.types.some((type) => type.definition.id === id) ||
+        typeReads.failed.includes(id) ||
+        typeDetailsStarted.current.has(key)
+      )
+        continue;
+      typeDetailsStarted.current.add(key);
+      readTypeDetail(api, id).then(
+        (type) => setTypeReads((state) => addTypeDetail(state, identity, type)),
+        () => setTypeReads((state) => failTypeDetail(state, identity, id)),
+      );
+    }
+    // The wanted list is compared by its contents.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, typeCatalog, typeReads.latest, typeReads.failed, reviewIdentity, wantedTypes.join("\n")]);
   // The release panel's versions. The heading describes the one the panel shows.
   // A typed workflow's versions use the same panel, with its own evidence and results.
   const pricingVersions = useReleaseVersions(api,
@@ -3570,7 +3608,11 @@ function StudioApp() {
               {run && run.id === routeRunId &&
                 historyKind(run, pricingHistoryChecked, pricingHistoryRelease) === "other" && (
                 // Shown only once the run's frozen workflow is read and is of a certified type.
-                <PricingRunDetails api={api} run={run} typed={{ catalog: typeCatalog }} />
+                <PricingRunDetails
+                  api={api}
+                  run={run}
+                  typed={{ catalog: typeCatalog, need: setHistoryType }}
+                />
               )}
               {routeRunId && unavailableRun === routeRunId ? (
                 <p role="alert" className="run-empty">
