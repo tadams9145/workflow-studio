@@ -323,9 +323,15 @@ try {
     assert.match(await aging.innerText(), /Failed/);
     await aging.getByText("Expected queue to be standard, but it was urgent.").waitFor();
     await cases.getByText("At least three cases must pass.").waitFor();
+    // A space can be typed inside an expectation; values are trimmed only when sent.
+    const expected = caseGroup(2).getByRole("textbox", { name: "Expected queue" });
+    await expected.fill("");
+    await expected.pressSequentially("very urgent");
+    assert.equal(await expected.inputValue(), "very urgent");
     // The expectation is corrected; the server then passes every case.
-    await caseGroup(2).getByRole("textbox", { name: "Expected queue" }).fill("urgent");
+    await expected.fill(" urgent ");
     await button(cases, "Run cases").click();
+    await cases.getByRole("status").getByText("Cases ran: 3 of 3 passed.").waitFor({ timeout: 60000 });
     await results().getByRole("row", { name: /aging-ticket/ }).getByText("Passed").waitFor({ timeout: 60000 });
     assert.equal(await results().getByText("Failed").count(), 0);
     const summary = analyst.getByRole("region", { name: "Plain-language summary" });
@@ -369,6 +375,7 @@ try {
   await part("an analyst confirms the summary and submits the draft", async () => {
     await button(cases, "I have read the summary and it does what I meant").click();
     await cases.getByText(/^Summary confirmed by analyst at /).waitFor({ timeout: 30000 });
+    await cases.getByRole("status").getByText("Summary confirmed.").waitFor();
     await cases.getByText("Ready to submit for activation.").waitFor();
     // Elsewhere, the cases are run again with one renamed, so the confirmed summary no longer
     // matches the results. The screen still shows the draft as ready; the gate refuses it.
@@ -508,6 +515,11 @@ try {
     await status.waitFor({ timeout: 30000 });
     runId = (await status.getByText(/^Run run_/).innerText()).replace(/^Run /, "");
     await status.getByRole("heading", { name: "Awaiting review" }).waitFor({ timeout: 30000 });
+    // The button that was pressed is gone, so focus moves to the request's status.
+    assert.equal(
+      await requester.evaluate(() => document.activeElement?.getAttribute("id")),
+      "type-request-status-ticket-review",
+    );
     await status.getByText(/^A reviewer must decide by .* UTC\.$/).waitFor({ timeout: 30000 });
     // Both sends carried the identical request, key included.
     const sends = answers.filter(
@@ -552,7 +564,9 @@ try {
     await saved.getByText("urgent", { exact: true }).waitFor();
     const draft = details.locator(".result-field", { hasText: "AI summary (draft)" });
     await draft.getByText("AI draft", { exact: true }).waitFor();
-    await draft.getByText("Shown to the reviewer only. It was not saved.").waitFor();
+    await draft
+      .getByText("Written by AI and shown for the review. It was left out of the saved result.")
+      .waitFor();
   });
 
   const typeList = (role) => (item) =>

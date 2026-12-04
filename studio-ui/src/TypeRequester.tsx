@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Choice } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -70,6 +70,15 @@ export function TypeRequester({
   const [canRestart, setCanRestart] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const submitting = useRef(false);
+  // The submit button disappears once a request is answered; focus moves to its status.
+  const statusHeading = useRef<HTMLHeadingElement>(null);
+  const focusStatus = useRef(false);
+  useEffect(() => {
+    if (run && focusStatus.current) {
+      focusStatus.current = false;
+      statusHeading.current?.focus();
+    }
+  }, [run]);
   const { activeReleaseId, lookupError, setLookupError, lookUpActive } =
     useActiveVersion(
       api,
@@ -117,6 +126,7 @@ export function TypeRequester({
       }
       const answer = await submitTypeIntent(api, current);
       held?.drop();
+      focusStatus.current = true;
       setRun(answer);
     } catch (failure) {
       const told = requestFailure(failure);
@@ -241,7 +251,12 @@ export function TypeRequester({
           aria-label={`${label} request status`}
         >
           <div className="review-decision-body">
-            <h3 aria-live="polite">
+            <h3
+              id={`type-request-status-${type.definition.id}`}
+              ref={statusHeading}
+              tabIndex={-1}
+              aria-live="polite"
+            >
               {run.status === "completed" && review?.status === "approved"
                 ? "Approved"
                 : statusLabels[run.status]}

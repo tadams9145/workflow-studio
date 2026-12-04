@@ -31,6 +31,10 @@ export function draftLabel(type: Described | undefined): string {
   return role ? `${role.label} (draft)` : "AI draft";
 }
 
+/** Said beside the AI draft in run details, to whoever is reading them. */
+export const DRAFT_NOTE =
+  "Written by AI and shown for the review. It was left out of the saved result.";
+
 export function historyTitle(type: Described | undefined): string {
   return `${type?.definition.label ?? "Certified workflow"} step history`;
 }

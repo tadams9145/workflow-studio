@@ -112,3 +112,10 @@ test("a run's kind is decided before any run details are drawn", () => {
   // A run without one is never the pricing review's.
   assert.equal(ui.historyKind(other, undefined, undefined), "other");
 });
+
+test("the AI draft in run details is described truthfully for whoever reads it", () => {
+  assert.equal(
+    ui.DRAFT_NOTE,
+    "Written by AI and shown for the review. It was left out of the saved result.",
+  );
+});

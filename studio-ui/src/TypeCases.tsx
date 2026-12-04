@@ -15,8 +15,10 @@ import {
   MIN_CASES,
   newCase,
   outcomeWords,
+  CONFIRMED_ANNOUNCEMENT,
   readCases,
   reloadsCases,
+  runAnnouncement,
   resultRows,
   runCases,
   setExpected,
@@ -248,7 +250,7 @@ function TypeCaseRow({
                 value={value}
                 disabled={disabled}
                 onChange={(event) =>
-                  onChange(setExpected(item, field.name, event.target.value.trim()))
+                  onChange(setExpected(item, field.name, event.target.value))
                 }
               />
             )}
@@ -296,6 +298,8 @@ export function TypeCases({
   const [busy, setBusy] = useState<"" | "run" | "confirm" | "submit">("");
   const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState("");
+  // Announced when results or a confirmation arrive.
+  const [announced, setAnnounced] = useState("");
   const sequence = useRef(0);
 
   const accept = useCallback(
@@ -349,13 +353,16 @@ export function TypeCases({
     act("run", async () => {
       const problems = caseProblems(cases);
       if (problems.length) throw new Error(problems.join(" "));
-      accept(await runCases(api, workflowId, revision, cases));
+      const next = await runCases(api, workflowId, revision, cases);
+      accept(next);
+      if (next.run) setAnnounced(runAnnouncement(next.run));
     });
   const confirm = () =>
     act("confirm", async () => {
       if (!state?.run) return;
       try {
         accept(await confirmCases(api, workflowId, state));
+        setAnnounced(CONFIRMED_ANNOUNCEMENT);
       } catch (failure) {
         // The results or summary changed elsewhere: show what is now held, to confirm afresh.
         if (reloadsCases(refusal(failure).code))
@@ -401,6 +408,9 @@ export function TypeCases({
         </p>
       )}
       {!state && !error && <p className="pricing-meta">Loading cases…</p>}
+      <p className="pricing-meta" role="status" aria-live="polite">
+        {announced}
+      </p>
       {state && (
         <>
           <div className="pricing-case-list">

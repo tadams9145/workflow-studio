@@ -271,3 +271,24 @@ test("a refusal that means the server's cases changed reloads them for a fresh c
   for (const code of ["type_cases_failing", "type_invalid_cases", "draft_conflict", null])
     assert.equal(ui.reloadsCases(code), false, String(code));
 });
+
+test("values are trimmed when the cases are sent, not while they are typed", () => {
+  const typed = {
+    ...formCase,
+    form: { age_minutes: " 12 " },
+    expected: { queue: " very urgent " },
+  };
+  assert.deepEqual(ui.setExpected(formCase, "queue", "very ").expected, { queue: "very " });
+  const [sent] = ui.casesBody(2, [typed]).cases;
+  assert.deepEqual(sent.form, { age_minutes: "12" });
+  assert.deepEqual(sent.expected, { queue: "very urgent" });
+});
+
+test("the arrival of results and of a confirmation is announced", () => {
+  assert.equal(ui.runAnnouncement(run), "Cases ran: 0 of 2 passed.");
+  assert.equal(
+    ui.runAnnouncement({ ...run, results: run.results.map((r) => ({ ...r, passed: true })) }),
+    "Cases ran: 2 of 2 passed.",
+  );
+  assert.equal(ui.CONFIRMED_ANNOUNCEMENT, "Summary confirmed.");
+});

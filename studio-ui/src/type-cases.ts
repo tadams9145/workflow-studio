@@ -129,17 +129,28 @@ export function caseProblems(cases: readonly TypeCase[]): string[] {
   return problems;
 }
 
-/** The body of a rehearsal: each case with only the request it has. */
+const trimmed = (values: Record<string, string>) =>
+  Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()]));
+
+/** The body of a rehearsal: each case with only the request it has, its values trimmed. */
 export function casesBody(revision: number, cases: readonly TypeCase[]) {
   return {
     revision,
     cases: cases.map(({ name, form, inputs, action, expected_outcome, expected }) =>
       form
-        ? { name, form, action, expected_outcome, expected }
-        : { name, inputs, action, expected_outcome, expected },
+        ? { name, form: trimmed(form), action, expected_outcome, expected: trimmed(expected) }
+        : { name, inputs, action, expected_outcome, expected: trimmed(expected) },
     ),
   };
 }
+
+/** What is announced when results arrive. */
+export function runAnnouncement(run: { results: { passed: boolean }[] }): string {
+  const passed = run.results.filter((result) => result.passed).length;
+  return `Cases ran: ${passed} of ${run.results.length} passed.`;
+}
+
+export const CONFIRMED_ANNOUNCEMENT = "Summary confirmed.";
 
 export const actionWords: Record<CaseAction, string> = {
   approve: "Approve",

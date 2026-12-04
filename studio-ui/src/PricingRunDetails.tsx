@@ -3,7 +3,13 @@ import { Badge } from "@/components/ui/badge";
 import { ReviewPacketField } from "./ReviewPacketField";
 import { pricingStepHistory } from "./pricing-history";
 import type { PricingApi } from "./pricing-request";
-import { draftLabel, historyTitle, savedFields, typedRelease } from "./type-run";
+import {
+  DRAFT_NOTE,
+  draftLabel,
+  historyTitle,
+  savedFields,
+  typedRelease,
+} from "./type-run";
 import { draftType, type TypeCatalog } from "./workflow-types";
 import type {
   FrozenRelease,
@@ -243,7 +249,7 @@ export function PricingRunDetails({
                   >
                     {typed && (
                       <p className="section-description">
-                        Shown to the reviewer only. It was not saved.
+                        {DRAFT_NOTE}
                       </p>
                     )}
                   </ReviewPacketField>
