@@ -3,7 +3,7 @@
 // so a release or a bundle is refused here exactly when the Python SDK refuses it.
 // Reading a definition from its wire form is in release-contract.ts.
 
-import { canonicalJson, parseWireJson } from "./canonical.js";
+import { canonicalJson, parseWireJson, wireEntries } from "./canonical.js";
 import { shippedTypes } from "./certified-types.generated.js";
 import type {
   CertifiedTypeDefinition,
@@ -536,12 +536,11 @@ export function savedFields(
     !names.every((name) => Object.hasOwn(origins, name))
   )
     return undefined;
-  const saved: Reviewed = { fields: {}, origins: {} };
+  const kept: string[] = [];
   for (const name of names) {
     if (Object.hasOwn(bound, name)) {
       if (!trustedOrigins.includes(origins[name])) return undefined;
-      saved.fields[name] = fields[name];
-      saved.origins[name] = origins[name];
+      kept.push(name);
     } else if (
       !draftAllowed ||
       name !== aiDraftField ||
@@ -550,5 +549,9 @@ export function savedFields(
     )
       return undefined;
   }
-  return saved;
+  // What is saved is compared by digest, so 1.0 stays 1.0 and 1 stays 1.
+  return {
+    fields: wireEntries(fields, kept),
+    origins: wireEntries(origins, kept),
+  };
 }

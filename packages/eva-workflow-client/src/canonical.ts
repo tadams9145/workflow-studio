@@ -61,6 +61,26 @@ export function wireFloat(value: object, key: string): boolean {
   return floatFields.get(value)?.has(key) ?? false;
 }
 
+/** Record that a number is written with a fraction, as 50.0 is, and digested that way. */
+export function markWireFloat(value: object, key: string): void {
+  const fields = floatFields.get(value) ?? new Set<string>();
+  fields.add(key);
+  floatFields.set(value, fields);
+}
+
+/** A copy of some entries of an object in which each number keeps its written form. */
+export function wireEntries<Value>(
+  source: Record<string, Value>,
+  keys: readonly string[],
+): Record<string, Value> {
+  const copy: Record<string, Value> = {};
+  for (const key of keys) {
+    copy[key] = source[key];
+    if (wireFloat(source, key)) markWireFloat(copy, key);
+  }
+  return copy;
+}
+
 function encodeJson(
   value: unknown,
   preserveFloats: boolean,
