@@ -281,3 +281,241 @@ def test_evidence_remains_readable_when_its_certified_type_is_withdrawn(lab, mon
         response = requester.get(path)
         assert response.status_code == 200, response.text
         assert response.json() == expected.json()
+
+
+def test_type_submit_grant_is_checked_before_any_request_write(lab, monkeypatch):
+    from dataclasses import replace
+
+    from studio_lab.contracts import Denied
+    from studio_tests import sample_type
+    from studio_tests.certified_support import offer
+    from studio_tests.test_type_cases_api import release
+
+    published = release(lab)
+    release_id = published["id"]
+    assert lab.activate(release_id).status_code == 200
+    allowed = False
+    built = []
+
+    def authorize(service, team, actor, right):
+        if actor == "requester" and right == "submit" and not allowed:
+            raise Denied("ticket_submit_denied", "The type grant is missing.", 403)
+
+    def build(values, now):
+        built.append(dict(values))
+        return sample_type.PACK.build_input(values, now)
+
+    offer(monkeypatch, replace(sample_type.PACK, authorize=authorize, build_input=build))
+    path = f"/api/releases/{release_id}/requests"
+    body = {"form": {}, "idempotency_key": "grant-then-retry"}
+    requester = lab["requester"]
+    _refused(requester.post(path, json=body), 403, "ticket_submit_denied")
+    assert not built
+    assert lab.studio.items("type_request", TEAM) == []
+    assert lab.studio.items("run", TEAM) == []
+    allowed = True
+    accepted = requester.post(path, json=body)
+    assert accepted.status_code == 202, accepted.text
+    assert accepted.json()["status"] == "queued" and len(built) == 1
+
+
+def test_request_replay_precheck_rejects_a_key_used_for_different_raw_inputs(lab, monkeypatch):
+    from dataclasses import replace
+
+    from studio_tests import sample_type
+    from studio_tests.certified_support import INPUTS, offer
+    from studio_tests.test_type_cases_api import release
+
+    published = release(lab)
+    release_id = published["id"]
+    assert lab.activate(release_id).status_code == 200
+    key = "shared-with-raw-submit"
+    raw = lab.submit(release_id, INPUTS, key)
+    assert raw.status_code == 202, raw.text
+    prepared = []
+
+    def before_submit(service, team, actor, inputs):
+        prepared.append(inputs)
+
+    offer(monkeypatch, replace(sample_type.PACK, before_submit=before_submit))
+    response = lab["requester"].post(
+        f"/api/releases/{release_id}/requests",
+        json={"form": {"age_minutes": "35"}, "idempotency_key": key},
+    )
+    _refused(response, 409, "idempotency_conflict")
+    assert not prepared
+    assert lab.studio.items("type_request", TEAM) == []
+    assert [run["id"] for run in lab.studio.items("run", TEAM)] == [raw.json()["id"]]
+
+
+def test_type_creation_requires_the_pack_author_grant(lab, monkeypatch):
+    from dataclasses import replace
+
+    from studio_lab.contracts import Denied
+    from studio_tests import sample_type
+    from studio_tests.certified_support import offer
+    from studio_tests.test_type_cases_api import TYPE_PATH, WORKFLOW
+
+    def authorize(service, team, actor, right):
+        if actor == "analyst" and right == "author":
+            raise Denied("ticket_author_denied", "The type grant is missing.", 403)
+
+    offer(monkeypatch, replace(sample_type.PACK, authorize=authorize))
+    body = {"id": WORKFLOW, "name": "Ticket intake", "optional": ["summary"]}
+    response = lab["analyst"].post(f"{TYPE_PATH}/workflows", json=body)
+    assert response.status_code == 403, response.text
+    _refused(response, 403, "ticket_author_denied")
+    assert lab.studio.get("draft", WORKFLOW, TEAM, required=False) is None
+    assert lab.studio.items("type_cases", TEAM) == []
+
+
+def test_type_detail_requires_the_pack_read_grant(lab, monkeypatch):
+    from dataclasses import replace
+
+    from studio_lab.contracts import Denied
+    from studio_tests import sample_type
+    from studio_tests.certified_support import offer
+    from studio_tests.test_type_cases_api import TYPE_PATH
+
+    def authorize(service, team, actor, right):
+        if actor == "requester" and right == "read":
+            raise Denied("ticket_type_read_denied", "The type grant is missing.", 403)
+
+    offer(monkeypatch, replace(sample_type.PACK, authorize=authorize))
+    assert lab["requester"].get("/api/workflow-types").status_code == 200
+    response = lab["requester"].get(TYPE_PATH)
+    assert response.status_code == 403, response.text
+    _refused(response, 403, "ticket_type_read_denied")
+
+
+def test_validate_passes_offered_types_and_workspace_approved_rules(lab, monkeypatch):
+    from studio_lab import api
+    from studio_lab.fixtures import template
+    from studio_tests import sample_type
+
+    arguments = {}
+    validate = api.validate
+
+    def capture(spec, catalog, **kwargs):
+        arguments.update(kwargs)
+        return validate(spec, catalog, **kwargs)
+
+    monkeypatch.setattr(api, "validate", capture)
+    response = lab["analyst"].post("/api/validate", json=template().model_dump())
+    assert response.status_code == 200 and response.json()["valid"], response.text
+    assert sample_type.TYPE.pin() in {kind.pin() for kind in arguments.get("types", ())}
+    rule = sample_type.rule()
+    assert arguments.get("approved_rules", {}).get((rule.id, rule.version)) == rule.digest
+
+
+def test_case_routes_require_access_to_the_workflows_rule(lab):
+    from studio_lab import custom_logic
+    from studio_tests import sample_type
+    from studio_tests.test_type_cases_api import CASES, create, panel
+
+    create(lab)
+    cases = panel(lab)["cases"]
+    rule = sample_type.rule()
+    key = custom_logic._key(rule.id, rule.version)
+    stored = lab.studio.get("logic_version", key, TEAM)
+    stored["acl"] = {"owner": "developer", "visibility": "private", "workflow_id": "other-ticket"}
+    lab.studio.put("logic_version", key, TEAM, stored)
+    analyst = lab["analyst"]
+    calls = (
+        analyst.get(CASES, params={"revision": 1}),
+        analyst.post(f"{CASES}/test", json={"revision": 1, "cases": cases}),
+        analyst.post(
+            f"{CASES}/confirm",
+            json={"revision": 1, "results_digest": "a" * 64, "summary_digest": "b" * 64},
+        ),
+    )
+    for response in calls:
+        assert response.status_code == 403, response.text
+        _refused(response, 403, "logic_scope")
+
+
+def test_rehearsal_discards_results_if_draft_material_changes_under_the_same_revision(
+    lab, monkeypatch
+):
+    from studio_lab import type_cases
+    from studio_tests.test_type_cases_api import CASES, WORKFLOW, create, panel
+
+    create(lab)
+    cases = panel(lab)["cases"]
+    run_cases = type_cases.run_cases
+
+    def edit_after_rehearsal(*args):
+        results = run_cases(*args)
+        draft = lab.studio.get("draft", WORKFLOW, TEAM)
+        draft["spec"]["name"] = "Changed while the rehearsal was running"
+        lab.studio.put("draft", WORKFLOW, TEAM, draft)
+        return results
+
+    monkeypatch.setattr(type_cases, "run_cases", edit_after_rehearsal)
+    initial = lab.studio.get("type_cases", f"{WORKFLOW}@1", TEAM)
+    response = lab["analyst"].post(f"{CASES}/test", json={"revision": 1, "cases": cases})
+    assert response.status_code == 409, response.text
+    _refused(response, 409, "draft_conflict")
+    assert lab.studio.get("type_cases", f"{WORKFLOW}@1", TEAM) == initial
+
+
+def test_case_state_rejects_retained_confirmation_of_a_different_summary(lab):
+    from studio_tests.test_type_cases_api import WORKFLOW, confirm, create, panel, rehearse
+
+    create(lab)
+    ready = confirm(lab, rehearse(lab))
+    assert ready["ready"]
+    key = f"{WORKFLOW}@1"
+    retained = lab.studio.get("type_cases", key, TEAM)
+    retained["confirmation"]["summary_digest"] = "a" * 64
+    lab.studio.put("type_cases", key, TEAM, retained)
+    assert not panel(lab)["ready"]
+    _refused(lab.publish(WORKFLOW, 1), 409, "type_cases_required")
+
+
+def test_case_evidence_must_match_the_release_digest(lab):
+    from studio_tests.test_type_cases_api import release
+
+    release_id = release(lab)["id"]
+    retained = lab.studio.get("type_release_evidence", release_id, TEAM)
+    retained["release_digest"] = "a" * 64
+    lab.studio.put("type_release_evidence", release_id, TEAM, retained)
+    response = lab["requester"].get(f"/api/releases/{release_id}/evidence")
+    assert response.status_code == 404, response.text
+    _refused(response, 404, "type_evidence_unavailable")
+    _refused(lab.activate(release_id), 404, "type_evidence_unavailable")
+
+
+def test_uncertified_release_has_no_request_form(lab):
+    published = lab.publish("service-brief", 1, role="developer")
+    assert published.status_code == 200, published.text
+    response = lab["requester"].post(
+        f"/api/releases/{published.json()['id']}/requests",
+        json={"form": {}, "idempotency_key": "no-type-form"},
+    )
+    _refused(response, 409, "release_unavailable")
+    assert lab.studio.items("type_request", TEAM) == []
+    assert lab.studio.items("run", TEAM) == []
+
+
+def test_reserved_pricing_workflow_can_be_created_from_its_type_template(lab):
+    from studio_lab import type_packs
+
+    workflow_id = pricing_demo.WORKFLOW_ID
+    body = {"id": workflow_id, "name": "Pricing review", "optional": []}
+    analyst = lab["analyst"]
+    created = analyst.post("/api/workflow-types/pricing-review/workflows", json=body)
+    assert created.status_code == 201, created.text
+    draft = created.json()
+    assert (
+        draft["spec"]["certified_type"]
+        == type_packs.get("pricing-review").descriptor.pin().model_dump()
+    )
+    expected = [case.model_dump() for case in pricing_demo.example_cases()]
+    assert lab.studio.get("pricing_cases", f"{workflow_id}@1", TEAM)["cases"] == expected
+    panel = analyst.get(f"/api/workflows/{workflow_id}/cases", params={"revision": 1})
+    assert panel.status_code == 200 and panel.json()["cases"] == expected
+    lab.qualify_cases(workflow_id, 1)
+    published = lab.publish(workflow_id, 1)
+    assert published.status_code == 200, published.text
+    assert lab.activate(published.json()["id"]).status_code == 200
