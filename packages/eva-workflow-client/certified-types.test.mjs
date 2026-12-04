@@ -22,6 +22,7 @@ import {
   certifiedIssues,
   TypeUnavailable,
 } from "./dist/certified-types.js";
+import { shippedTypes } from "./dist/certified-types.generated.js";
 import { approvedResult } from "./dist/dependency-contract.js";
 import {
   bindWorkflow,
@@ -117,6 +118,13 @@ test("the client ships the built-in types the SDK ships, and no caller can chang
     () => shipped[0].definition.variants[1].edges.splice(0),
   ];
   for (const change of spoil) assert.throws(change, TypeError);
+  // Nor can the generated text the definitions are read from.
+  assert.throws(() => shippedTypes.pop(), TypeError);
+  assert.throws(() => (shippedTypes[0].definition = "{}"), TypeError);
+  assert.equal(
+    shippedTypes[0].definition,
+    canonicalJson(shipped[0].definition),
+  );
   assert.equal(canonicalJson(builtinTypes()), before);
   assert.equal(builtinTypes()[0], shipped[0]);
   const pricing = await read(rows.get("pricing/release/with-summary"));

@@ -32,14 +32,14 @@ _CLIENT_HEADER = """\
 
 /**
  * Every certified type that reserves a workflow ID: its pin, and its definition as the
- * canonical JSON the pin's digest is taken over.
+ * canonical JSON the pin's digest is taken over. Nothing here can be changed.
  */
 export const shippedTypes: readonly {
   readonly id: string;
   readonly version: number;
   readonly digest: string;
   readonly definition: string;
-}[] = [
+}[] = Object.freeze([
 """
 
 
@@ -77,14 +77,14 @@ def client_text(kinds: Sequence[CertifiedType] | None = None) -> str:
     for kind in reserving() if kinds is None else kinds:
         pin = kind.pin()
         entries.append(
-            "  {\n"
+            "  Object.freeze({\n"
             f"    id: {json.dumps(pin.id)},\n"
             f"    version: {pin.version},\n"
             f"    digest: {json.dumps(pin.digest)},\n"
             f"    definition:\n      {_literal(encoded(kind.document()))},\n"
-            "  },\n"
+            "  }),\n"
         )
-    return _CLIENT_HEADER + "".join(entries) + "];\n"
+    return _CLIENT_HEADER + "".join(entries) + "]);\n"
 
 
 def main(arguments: list[str] | None = None) -> int:

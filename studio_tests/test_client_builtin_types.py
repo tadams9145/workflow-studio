@@ -26,8 +26,9 @@ def _literal(text: str) -> str:
 def _entries(source: str) -> list[dict[str, object]]:
     """The pins and definitions a generated client module holds."""
     found = re.findall(
-        r'\{\n    id: "([^"]+)",\n    version: ([0-9]+),\n    digest: "([a-f0-9]{64})",\n'
-        r"    definition:\n      ('(?:[^'\\\n]|\\.)*'),\n  \},\n",
+        r'  Object\.freeze\(\{\n    id: "([^"]+)",\n    version: ([0-9]+),\n'
+        r'    digest: "([a-f0-9]{64})",\n'
+        r"    definition:\n      ('(?:[^'\\\n]|\\.)*'),\n  \}\),\n",
         source,
     )
     return [
@@ -49,7 +50,8 @@ def test_the_client_module_holds_exactly_the_definitions_the_sdk_ships():
         # The text is the canonical JSON the pin's digest is taken over, number forms included.
         assert entry["definition"] == encoded(kind.document())
         assert CertifiedType.model_validate(json.loads(str(entry["definition"]))).pin() == pin
-    assert source.isascii() and source.endswith("];\n")
+    assert source.isascii() and source.endswith("]);\n")
+    assert "}[] = Object.freeze([\n" in source
     assert "Never edit this file by hand" in source
 
 
