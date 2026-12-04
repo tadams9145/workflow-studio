@@ -134,3 +134,16 @@ test("an answer that never arrived keeps the same request for a retry", () => {
         "The request acknowledgement is unavailable. Retry the same request to recover its status.",
     });
 });
+
+test("only a request whose outcome is unknown is retried; a refused one is started anew", () => {
+  // Nothing prepared, or values the form refused: the form is sent as a new request.
+  assert.deepEqual(ui.requestActions(false, null), { submit: true, retry: false, startNew: false });
+  // An unknown outcome: only the exact original, with its key, may be sent again.
+  const lost = ui.requestFailure(new Error("Studio is unavailable."));
+  assert.deepEqual(ui.requestActions(true, lost), { submit: false, retry: true, startNew: false });
+  // A definite refusal of the prepared request: never sent again under its key.
+  const refused = ui.requestFailure(answered(409, "release_inactive"));
+  assert.deepEqual(ui.requestActions(true, refused), { submit: false, retry: false, startNew: true });
+  // A prepared request not yet answered either way can be sent as prepared.
+  assert.deepEqual(ui.requestActions(true, null), { submit: false, retry: true, startNew: false });
+});

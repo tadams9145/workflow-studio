@@ -7,10 +7,12 @@ import { useActiveVersion, useRequestProgress } from "./request-progress";
 import {
   createTypeIntent,
   formDefaults,
+  requestActions,
   requestFailure,
   submitTypeIntent,
   valuesFromBody,
   type FormValues,
+  type RequestFailure,
   type TypeIntent,
 } from "./type-request";
 import type { Run } from "./types";
@@ -67,7 +69,10 @@ export function TypeRequester({
   const [run, setRun] = useState<Run | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(restored?.message ?? "");
-  const [canRestart, setCanRestart] = useState(false);
+  // How the last send failed; a request kept from an earlier visit failed with no answer.
+  const [failed, setFailed] = useState<RequestFailure | null>(
+    restored ? requestFailure(undefined) : null,
+  );
   const [refresh, setRefresh] = useState(0);
   const submitting = useRef(false);
   // The submit button disappears once a request is answered; focus moves to its status.
@@ -100,10 +105,12 @@ export function TypeRequester({
   const submit = async () => {
     if (submitting.current || !canSubmit || run || (!intent && !activeReleaseId))
       return;
+    // A refused request is never sent again under its key.
+    if (requestActions(!!intent, failed).startNew) return;
     submitting.current = true;
     setSending(true);
     setError("");
-    setCanRestart(false);
+    setFailed(null);
     // A retry sends the request as it was prepared, with its key. A new request is prepared
     // for the version that is active now; with none, nothing is sent.
     let current = intent;
@@ -131,7 +138,7 @@ export function TypeRequester({
     } catch (failure) {
       const told = requestFailure(failure);
       setError(told.message);
-      setCanRestart(told.startNew);
+      setFailed(told);
       // Only a request whose outcome is unknown is kept; a refusal ends it.
       if (told.lost && current) held?.hold({ intent: current, message: told.message });
       else held?.drop();
@@ -148,11 +155,12 @@ export function TypeRequester({
     setRun(null);
     clear();
     setError("");
-    setCanRestart(false);
+    setFailed(null);
     // The active version is looked up again for the new request.
     setRefresh((value) => value + 1);
   };
 
+  const actions = requestActions(!!intent, failed);
   const waiting =
     run?.status === "awaiting_review"
       ? requesterStatus(reviewStatus, sinceOpened)
@@ -212,13 +220,15 @@ export function TypeRequester({
             );
           })}
           <div className="review-actions">
-            <Button
-              type="submit"
-              disabled={sending || (!intent && !activeReleaseId)}
-            >
-              {intent ? "Retry same request" : `Submit ${noun} request`}
-            </Button>
-            {canRestart && (
+            {!actions.startNew && (
+              <Button
+                type="submit"
+                disabled={sending || (!intent && !activeReleaseId)}
+              >
+                {actions.retry ? "Retry same request" : `Submit ${noun} request`}
+              </Button>
+            )}
+            {actions.startNew && (
               <Button type="button" variant="outline" onClick={startNew}>
                 Start a new request
               </Button>

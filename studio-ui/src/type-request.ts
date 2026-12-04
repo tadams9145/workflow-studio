@@ -89,3 +89,17 @@ export function requestFailure(failure: unknown): RequestFailure {
   const editAgain = told.code === "invalid_inputs";
   return { lost: false, editAgain, startNew: !editAgain, message: told.message };
 }
+
+/**
+ * What the form offers: a new request when nothing is prepared; the exact prepared request,
+ * with its key, while its outcome is unknown; and after a definite refusal only a new request,
+ * so a refused key is never sent again, least of all with changed values.
+ */
+export function requestActions(
+  prepared: boolean,
+  failure: RequestFailure | null,
+): { submit: boolean; retry: boolean; startNew: boolean } {
+  if (!prepared) return { submit: true, retry: false, startNew: false };
+  if (failure && !failure.lost) return { submit: false, retry: false, startNew: true };
+  return { submit: false, retry: true, startNew: false };
+}

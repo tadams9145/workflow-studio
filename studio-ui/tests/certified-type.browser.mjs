@@ -616,6 +616,52 @@ try {
     );
   });
 
+  await part("after a definite refusal the request is corrected and sent with a new key", async () => {
+    const status = requester.getByRole("region", { name: "Ticket review request status" });
+    const opened = answers.length;
+    const versionsRead = (item) =>
+      item.role === "requester" && item.method === "GET" && item.path === "/api/releases";
+    await button(status, "Start a new request").click();
+    // Starting anew looks the active version up once; that read is let through.
+    await answered(versionsRead, opened);
+    const panel = requestPanel();
+    await panel.getByRole("textbox", { name: "Age in minutes" }).fill("20");
+    // The active version is looked up when the request is sent; it is suspended just after.
+    const lookup = holdNext(versionsRead);
+    const from = answers.length;
+    await button(panel, "Submit ticket review request").click();
+    await lookup.seen;
+    const listed = await studio("release-owner", "GET", "/api/releases");
+    const version = listed.body.find((item) => item.workflow_id === "ticket-desk");
+    const base = `/api/releases/${version.id}`;
+    assert.equal((await studio("release-owner", "POST", `${base}/quarantine`, "{}")).status, 200);
+    lookup.release();
+    await panel
+      .getByRole("alert")
+      .getByText(
+        "This version is no longer active, so nothing was submitted. Start a new request to use the active version.",
+      )
+      .waitFor({ timeout: 30000 });
+    const refused = answers.slice(from).find((item) => item.method === "POST" && /\/requests$/.test(item.path));
+    assert.equal(refused.status, 409);
+    // A refused request is not sent again under its key: only a new request is offered.
+    assert.equal(await button(panel, "Retry same request").count(), 0);
+    assert.equal(await panel.getByRole("textbox", { name: "Age in minutes" }).isDisabled(), true);
+    assert.equal((await studio("release-owner", "POST", `${base}/restore`, "{}")).status, 200);
+    assert.equal((await studio("release-owner", "POST", `${base}/activate`, "{}")).status, 200);
+    await button(panel, "Start a new request").click();
+    const age = panel.getByRole("textbox", { name: "Age in minutes" });
+    assert.equal(await age.inputValue(), "20", "the values are kept to be corrected");
+    await age.fill("21");
+    const next = answers.length;
+    await button(panel, "Submit ticket review request").click();
+    await requester.getByRole("region", { name: "Ticket review request status" }).getByRole("heading", { name: /Awaiting review|Queued|Running checks/ }).waitFor({ timeout: 30000 });
+    const accepted = answers.slice(next).find((item) => item.method === "POST" && /\/requests$/.test(item.path));
+    assert.equal(accepted.status, 202);
+    assert.notEqual(accepted.sent.idempotency_key, refused.sent.idempotency_key);
+    assert.equal(accepted.sent.form.age_minutes, "21");
+  });
+
   const reviewer = await signIn("reviewer");
   await part("a reviewer sees the AI draft labelled as a draft and approves", async () => {
     const waiting = await studio("requester", "GET", `/api/runs/${runId}`);
