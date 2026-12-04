@@ -980,6 +980,30 @@ try {
     await page.context().close();
   });
 
+  await part("a record read for an older list does not reopen a withdrawn type", async () => {
+    const page = await signIn("analyst");
+    const record = holdNext(
+      (item) => item.role === "analyst" && item.path === "/api/workflow-types/ticket-review",
+    );
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await record.seen;
+    // Rewritten here: a newer read of the list no longer offers the ticket review.
+    const newer = holdNext(typeList("analyst"));
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await newer.seen;
+    newer.release(withoutTicket);
+    await page.getByRole("heading", { name: "Workflow type unavailable" }).waitFor({ timeout: 30000 });
+    // The older read's record now arrives; the type stays withdrawn.
+    const from = answers.length;
+    record.release();
+    await answered((item) => item.path === "/api/workflow-types/ticket-review", from);
+    await page.waitForTimeout(1000);
+    assert.equal(await typeHeading(page).count(), 0);
+    await page.getByRole("heading", { name: "Workflow type unavailable" }).waitFor();
+    await page.context().close();
+  });
+
   await part("after a change of identity the previous person's types are not used", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-desk`);

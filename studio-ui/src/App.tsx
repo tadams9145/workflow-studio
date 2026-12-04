@@ -753,9 +753,11 @@ function StudioApp() {
       )
         continue;
       typeDetailsStarted.current.add(key);
+      // The answer counts only while this list read is still the latest and offers the type.
+      const number = typeReads.latest;
       readTypeDetail(api, id).then(
-        (type) => setTypeReads((state) => addTypeDetail(state, identity, type)),
-        () => setTypeReads((state) => failTypeDetail(state, identity, id)),
+        (type) => setTypeReads((state) => addTypeDetail(state, identity, number, type)),
+        () => setTypeReads((state) => failTypeDetail(state, identity, number, id)),
       );
     }
     // The wanted list is compared by its contents.

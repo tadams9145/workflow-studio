@@ -191,11 +191,11 @@ test("a type's record is added for the identity that read it, and its failure is
   const pinned = { id: "ticket-desk", certified_type: pin };
   // Listed, its record not yet read: still loading.
   assert.equal(ui.pinnedView(pinned, state, "lab:analyst"), "loading");
-  const failed = ui.failTypeDetail(state, "lab:analyst", "ticket-review");
+  const failed = ui.failTypeDetail(state, "lab:analyst", 1, "ticket-review");
   assert.equal(ui.pinnedView(pinned, failed, "lab:analyst"), "failed");
   // A record read for someone else is not added.
-  assert.equal(ui.addTypeDetail(state, "lab:reviewer", ticket), state);
-  state = ui.addTypeDetail(state, "lab:analyst", ticket);
+  assert.equal(ui.addTypeDetail(state, "lab:reviewer", 1, ticket), state);
+  state = ui.addTypeDetail(state, "lab:analyst", 1, ticket);
   assert.equal(ui.pinnedView(pinned, state, "lab:analyst"), "typed");
   assert.equal(ui.draftType(ui.catalogFor(state, "lab:analyst"), pinned), ticket);
   // A newer read of the list keeps the records already read.
@@ -254,4 +254,29 @@ test("a pinned draft opens only once its type is resolved for the person signed 
   // Drafts without a pin, and the pricing review, are not held back.
   assert.equal(ui.pinnedView({ id: "plain" }, loading, "lab:analyst"), "none");
   assert.equal(ui.pinnedView({ id: "finance-acr-demo-v1", certified_type: pricingPin }, loading, "lab:analyst"), "none");
+});
+
+test("a type's record is accepted only for the latest list read that still offers its pin", () => {
+  const listed2 = { offered: [listed(ticket), listed(pricing)], types: [] };
+  const read = ui.finishTypeRead(ui.startTypeRead(ui.noTypeReads, "lab:analyst", 1), "lab:analyst", 1, {
+    catalog: listed2,
+  });
+  // A newer list omits the ticket review; the record read for the older list then arrives.
+  const newer = ui.finishTypeRead(ui.startTypeRead(read, "lab:analyst", 2), "lab:analyst", 2, {
+    catalog: { offered: [listed(pricing)], types: [] },
+  });
+  const pinned = { id: "ticket-desk", certified_type: pin };
+  assert.equal(ui.pinnedView(pinned, newer, "lab:analyst"), "not-offered");
+  assert.equal(ui.addTypeDetail(newer, "lab:analyst", 1, ticket), newer, "an older read's record");
+  assert.equal(ui.addTypeDetail(newer, "lab:analyst", 2, ticket), newer, "a type no longer offered");
+  assert.equal(ui.failTypeDetail(newer, "lab:analyst", 1, "ticket-review"), newer);
+  assert.equal(ui.pinnedView(pinned, newer, "lab:analyst"), "not-offered");
+  // While a newer list is still being read, an older read's record is not taken either.
+  const reading = ui.startTypeRead(read, "lab:analyst", 3);
+  assert.equal(ui.addTypeDetail(reading, "lab:analyst", 1, ticket), reading);
+  // A record whose pin differs from the one offered is not taken.
+  const other = { ...ticket, pin: { ...pin, digest: "e".repeat(64) } };
+  assert.equal(ui.addTypeDetail(read, "lab:analyst", 1, other), read);
+  // The record for the latest list that offers exactly its pin is.
+  assert.equal(ui.pinnedView(pinned, ui.addTypeDetail(read, "lab:analyst", 1, ticket), "lab:analyst"), "typed");
 });

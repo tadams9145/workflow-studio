@@ -214,13 +214,24 @@ export function finishTypeRead(
   };
 }
 
-/** Adds one type's full record, read for `identity`. */
+/**
+ * True when a record read while list read `number` was the latest may still be used: that list
+ * is still the latest, it has been read, and it offers exactly the record's pin.
+ */
+function recordCurrent(state: TypeReads, identity: string, number: number, pin?: TypePin) {
+  if (state.identity !== identity || state.latest !== number) return false;
+  if (state.status !== "read" || !state.catalog) return false;
+  return !pin || state.catalog.offered.some((item) => samePin(item.pin, pin));
+}
+
+/** Adds one type's full record, read for `identity` while list read `number` was the latest. */
 export function addTypeDetail(
   state: TypeReads,
   identity: string,
+  number: number,
   type: WorkflowType,
 ): TypeReads {
-  if (state.identity !== identity || !state.catalog) return state;
+  if (!recordCurrent(state, identity, number, type.pin) || !state.catalog) return state;
   const types = [
     ...state.catalog.types.filter((item) => item.definition.id !== type.definition.id),
     type,
@@ -228,13 +239,15 @@ export function addTypeDetail(
   return { ...state, catalog: { ...state.catalog, types } };
 }
 
-/** Records that one type's full record could not be read for `identity`. */
+/** Records that one type's full record could not be read for the same latest list read. */
 export function failTypeDetail(
   state: TypeReads,
   identity: string,
+  number: number,
   typeId: string,
 ): TypeReads {
-  if (state.identity !== identity || state.failed.includes(typeId)) return state;
+  if (!recordCurrent(state, identity, number) || state.failed.includes(typeId)) return state;
+  if (!state.catalog?.offered.some((item) => item.id === typeId)) return state;
   return { ...state, failed: [...state.failed, typeId] };
 }
 
