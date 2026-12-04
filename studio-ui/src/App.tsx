@@ -15,9 +15,11 @@ import {
 } from "./authoring-rights";
 import {
   createTypedDraft,
+  draftType,
   readTypeCatalog,
   type TypeCatalog,
 } from "./workflow-types";
+import { TypeBuilder } from "./TypeBuilder";
 import { refusal, type Refusal } from "./type-refusals";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -495,6 +497,9 @@ function StudioApp() {
     spec ? { certified: isCertifiedDraft(spec, typeCatalog) } : null,
   );
   const { canAuthor, certifiedOnly } = rights;
+  // The offered type of the open draft, other than the pricing review, which keeps its own
+  // screens. A draft pinned to a type this Studio does not offer opens in the general builder.
+  const typedType = isPricing ? undefined : draftType(typeCatalog, spec);
   // An import is judged by the workflow being imported, whatever workflow is open.
   const importRefused = importPreview &&
     importRefusal(
@@ -1523,7 +1528,7 @@ function StudioApp() {
             </div>
           </div>
         )}
-        {!loading && spec && showWorkflowContext && !isPricing && (
+        {!loading && spec && showWorkflowContext && !isPricing && !typedType && (
           <fieldset
             className="heading-actions"
             aria-label="Workflow actions"
@@ -2013,6 +2018,29 @@ function StudioApp() {
                 )}
               </div>
             </section>
+          ) : view === "build" && typedType && canAuthor ? (
+            <>
+              <TypeBuilder
+                key={identity.subject + spec.id}
+                api={api}
+                type={typedType}
+                spec={spec}
+                editable
+                dirty={dirty}
+                busy={!!busy}
+                onChange={(next) => {
+                  setDraft((previous) => previous && { ...previous, spec: next });
+                  setDirty(true);
+                  setRelease(null);
+                }}
+                onSave={() =>
+                  void work("Saving", async () => {
+                    await save();
+                    setNotice("Draft saved in Studio.");
+                  })
+                }
+              />
+            </>
           ) : view === "build" && isPricing && canAuthor ? (
             <>
             <PricingCanvas

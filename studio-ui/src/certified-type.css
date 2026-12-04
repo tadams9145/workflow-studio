@@ -1,0 +1,55 @@
+/* Screens for drafts of a certified type other than the pricing review. They share the
+   pricing review's panels (pricing-cases.css) and add only what a type's blocks need. */
+.type-builder-fields {
+  display: grid;
+  gap: 0.5rem 0.75rem;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+}
+.type-blocks {
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+}
+.type-block {
+  display: grid;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  padding: 0.75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.type-block-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.type-block h4 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.type-problems {
+  color: var(--danger);
+}
+.type-request-value {
+  overflow-x: auto;
+  max-width: 100%;
+  border-radius: var(--radius-control);
+  background: var(--chrome);
+  padding: 0.5rem;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.type-saved-result {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 0.75rem;
+}
+.type-saved-result dt {
+  font-weight: 600;
+}

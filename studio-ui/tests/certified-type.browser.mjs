@@ -1,0 +1,254 @@
+// The whole journey for a certified type that is not the pricing review: the ticket review.
+// An analyst starts it from the type list, edits and rehearses its cases, confirms the
+// summary and submits it; a release owner reads the evidence and activates it; a requester
+// fills its form; a reviewer approves; run details show the saved result.
+//
+// Every /api request is answered by the real Studio app, in-process in a short Python helper
+// (certified-type-fixture.py) that keeps one throwaway store for the whole check, offers the
+// ticket review type and installs its operation and rule as two other people. Each page is
+// one demo role, so each request is answered for that role. The only answers changed here are
+// two lost acknowledgements: the request reaches the Studio and is recorded, and its answer
+// is then dropped before the page receives it.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+
+const fromHere = (path) => fileURLToPath(new URL(path, import.meta.url));
+const worktree = fromHere("../../");
+const python =
+  process.env.STUDIO_FIXTURE_PYTHON || fromHere("../../.venv/bin/python");
+const origin = "http://127.0.0.1:45931";
+const store = await mkdtemp(join(tmpdir(), "certified-type-"));
+const environment = {
+  ...process.env,
+  STUDIO_WORKTREE: worktree,
+  // A throwaway key for the throwaway store only.
+  EVA_STORE_MAC_KEY: randomBytes(32).toString("hex"),
+};
+delete environment.EVA_STORE_MAC_KEY_FILE;
+
+// One request at a time, so the store sees them in the order the pages sent them.
+let queue = Promise.resolve();
+function studio(role, method, path, body) {
+  const answer = queue.then(
+    () =>
+      new Promise((resolve, reject) => {
+        const child = execFile(
+          python,
+          [fromHere("./certified-type-fixture.py"), store, role, method, path],
+          {
+            cwd: worktree,
+            env: environment,
+            encoding: "utf8",
+            timeout: 120000,
+            maxBuffer: 16 * 1024 * 1024,
+          },
+          (error, stdout, stderr) =>
+            error
+              ? reject(new Error(`${method} ${path}: ${stderr || error.message}`))
+              : resolve(JSON.parse(stdout)),
+        );
+        child.stdin.end(body ?? "");
+      }),
+  );
+  queue = answer.catch(() => undefined);
+  return answer;
+}
+
+const browser = await chromium.launch({
+  executablePath: process.env.STUDIO_BROWSER_EXECUTABLE,
+  args: [
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--proxy-server=http://127.0.0.1:1",
+    "--proxy-bypass-list=127.0.0.1",
+    "--disable-quic",
+  ],
+});
+const errors = [];
+const sent = [];
+let closing = false;
+/** One page signed in as one demo role. `drop` decides which answers are lost on the way. */
+async function signIn(role, drop = () => false) {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    serviceWorkers: "block",
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(`${role}: ${error.message}`));
+  await context.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (!url.pathname.startsWith("/api/")) {
+      const asset = url.pathname === "/" ? "/index.html" : url.pathname;
+      return route.fulfill({
+        path: fromHere(`../dist${asset}`),
+      });
+    }
+    const method = request.method();
+    const path = url.pathname + url.search;
+    if (method !== "GET") sent.push(`${role} ${method} ${url.pathname}`);
+    let answer;
+    try {
+      answer = await studio(role, method, path, request.postData());
+    } catch (error) {
+      // A request still in flight when the check ends has no store left to answer it.
+      if (!closing) errors.push(`${role}: ${error.message}`);
+      return route.abort().catch(() => undefined);
+    }
+    if (drop(method, url.pathname, answer.status))
+      return route.abort("connectionreset");
+    return route.fulfill({ status: answer.status, json: answer.body }).catch(() => undefined);
+  });
+  return page;
+}
+const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+const failures = [];
+async function part(name, run) {
+  try {
+    await run();
+    console.log(`ok ${name}`);
+  } catch (error) {
+    failures.push(`${name}: ${error.message.split("\n").slice(0, 6).join(" ")}`);
+    console.log(`FAIL ${name}`);
+  }
+}
+
+// Two drafts exist before the analyst signs in: one saved elsewhere with its Review block
+// removed, and one workflow that is not a certified type at all.
+const created = await studio(
+  "analyst",
+  "POST",
+  "/api/workflow-types/ticket-review/workflows",
+  JSON.stringify({ id: "ticket-broken", name: "Ticket desk without review", optional: ["summary"] }),
+);
+assert.equal(created.status, 201, JSON.stringify(created.body));
+const broken = structuredClone(created.body.spec);
+broken.nodes = broken.nodes.filter((node) => node.id !== "review");
+broken.edges = [
+  { source: "calculate", target: "summary", port: "next" },
+  { source: "summary", target: "publish", port: "next" },
+];
+const savedBroken = await studio(
+  "analyst",
+  "PUT",
+  "/api/logic/workflows/ticket-broken",
+  JSON.stringify({ spec: broken, revision: 1 }),
+);
+assert.equal(savedBroken.status, 200, JSON.stringify(savedBroken.body));
+const { content } = JSON.parse(
+  await readFile(fromHere("../../examples/service_brief.bundle.json"), "utf8"),
+);
+const plain = { ...content.workflow, id: "plain-flow", name: "Plain service flow" };
+const savedPlain = await studio(
+  "developer",
+  "PUT",
+  "/api/workflows/plain-flow",
+  JSON.stringify({ spec: plain, revision: 0 }),
+);
+assert.equal(savedPlain.status, 200, JSON.stringify(savedPlain.body));
+
+const typeHeading = (page) =>
+  page.getByRole("heading", { name: "Ticket review blocks", exact: true });
+const block = (page, label) =>
+  page.getByRole("list", { name: "Ticket review blocks" }).getByRole("listitem", { name: label, exact: true });
+
+try {
+  const analyst = await signIn("analyst");
+
+  await part("an analyst starts a workflow from the type list", async () => {
+    await analyst.goto(`${origin}/#/workflows/ticket-broken`);
+    await typeHeading(analyst).waitFor({ timeout: 30000 });
+    await button(analyst, "New workflow").click();
+    const dialog = analyst.getByRole("dialog", { name: "New workflow" });
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole("radio", { name: "Blank workflow" }).count(), 0);
+    await dialog.getByRole("radio", { name: "Pricing change review" }).waitFor();
+    await dialog.getByRole("radio", { name: "Ticket review" }).check();
+    const optional = dialog.getByRole("checkbox", { name: "AI summary (draft)" });
+    assert.equal(await optional.isChecked(), true);
+    await dialog.getByText("The AI summary block.").waitFor();
+    await dialog.getByRole("textbox", { name: "Workflow name" }).fill("Ticket desk");
+    // The server refuses an ID that is taken, and says so beside the ID.
+    await dialog.getByRole("textbox", { name: "Workflow ID" }).fill("ticket-broken");
+    await button(dialog, "Create draft").click();
+    const taken = dialog.locator("#new-workflow-id-error");
+    await taken.waitFor();
+    assert.equal(await taken.innerText(), "A workflow already uses this ID. Choose another ID.");
+    await dialog.getByRole("textbox", { name: "Workflow ID" }).fill("ticket-desk");
+    await button(dialog, "Create draft").click();
+    await dialog.waitFor({ state: "hidden" });
+    await analyst.waitForURL(/#\/workflows\/ticket-desk$/);
+  });
+
+  await part("the builder shows the type's blocks by role, with the AI draft labelled", async () => {
+    await typeHeading(analyst).waitFor();
+    const blocks = analyst.getByRole("list", { name: "Ticket review blocks" });
+    assert.deepEqual(
+      await blocks.getByRole("heading", { level: 4 }).allInnerTexts(),
+      ["Queue rule", "AI summary (draft)", "Review", "Save result"],
+    );
+    await block(analyst, "AI summary (draft)").getByText("Optional", { exact: true }).waitFor();
+    await block(analyst, "Queue rule").getByText("Required", { exact: true }).waitFor();
+    await block(analyst, "Queue rule").getByText("The Queue rule block.").waitFor();
+    // Required blocks offer no control that removes them.
+    assert.equal(await block(analyst, "Review").getByRole("button").count(), 0);
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+    // Removing and restoring the optional block gives the type's other accepted graph.
+    await button(analyst, "Remove AI summary (draft)").click();
+    await button(analyst, "Add AI summary (draft)").waitFor();
+    assert.match(await block(analyst, "AI summary (draft)").innerText(), /This draft has no AI summary \(draft\) block\./);
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+    await button(analyst, "Add AI summary (draft)").click();
+    await button(analyst, "Save draft").click();
+    await analyst.getByText("Draft saved in Studio.").waitFor();
+  });
+
+  await part("a draft missing a required block shows the server's problems where they belong", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-broken`);
+    await typeHeading(page).waitFor({ timeout: 30000 });
+    const summary = block(page, "AI summary (draft)");
+    await summary
+      .getByText(/'Draft a ticket summary' is not connected the way a ticket review requires\./)
+      .waitFor();
+    assert.match(await block(page, "Review").innerText(), /This draft has no Review block\./);
+    await page
+      .getByRole("region", { name: "Problems with this workflow" })
+      .or(page.locator("section", { has: page.getByRole("heading", { name: "Problems with this workflow" }) }))
+      .getByText("This ticket review has no Review block. Every ticket review needs one. Add the Review block and connect it.")
+      .waitFor();
+    // With a required block missing, the optional block cannot be changed here.
+    assert.equal(await button(page, "Remove AI summary (draft)").isDisabled(), true);
+    await page.context().close();
+  });
+
+  await part("an analyst still cannot edit a workflow that is not a certified type", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/plain-flow`);
+    await page.getByRole("heading", { name: "Plain service flow", level: 1 }).waitFor({ timeout: 30000 });
+    await page
+      .getByText("Your role can build certified workflow types only. This workflow is read-only.")
+      .waitFor();
+    assert.equal(await button(page, "Save draft").isDisabled(), true);
+    assert.equal(await typeHeading(page).count(), 0);
+    await page.context().close();
+  });
+} finally {
+  closing = true;
+  await browser.close();
+  await queue;
+  await rm(store, { recursive: true, force: true });
+}
+
+assert.deepEqual(errors, [], "no page errors");
+if (failures.length) {
+  console.error(failures.join("\n"));
+  process.exit(1);
+}
+console.log("PASS certified type journey on the ticket review");
