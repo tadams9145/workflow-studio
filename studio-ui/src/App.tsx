@@ -13,7 +13,12 @@ import {
   importRefusal,
   isCertifiedDraft,
 } from "./authoring-rights";
-import { readTypeCatalog, type TypeCatalog } from "./workflow-types";
+import {
+  createTypedDraft,
+  readTypeCatalog,
+  type TypeCatalog,
+} from "./workflow-types";
+import { refusal, type Refusal } from "./type-refusals";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -399,6 +404,8 @@ function StudioApp() {
     [issues, setIssues] = useState<Issue[]>([]);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
+  // The server's refusal of the last draft started from a certified type.
+  const [typedRefusal, setTypedRefusal] = useState<Refusal | null>(null);
   const [workflowInputsOpen, setWorkflowInputsOpen] = useState(false);
   const [inputEditsPending, setInputEditsPending] = useState(false);
   const newWorkflowTrigger = useRef<HTMLButtonElement>(null);
@@ -620,6 +627,10 @@ function StudioApp() {
             new Set(),
             new Set(),
           );
+          // Codes the client's table does not list, such as a certified type's own, are kept
+          // beside it so a screen can still tell one refusal from another.
+          if (typeof data?.code === "string")
+            Object.assign(failure, { detailCode: data.code });
           failure.message =
             unreadable ||
             (typeof data?.message === "string"
@@ -1607,6 +1618,7 @@ function StudioApp() {
               }
               onClick={() => {
                 setError("");
+                setTypedRefusal(null);
                 setNewWorkflowOpen(true);
               }}
             >
@@ -1647,6 +1659,28 @@ function StudioApp() {
         onOpenChange={setNewWorkflowOpen}
         restoreFocus={restoreNewWorkflowFocus}
         allowBlank={rights.offersBlank}
+        // The pricing review keeps its own canvas, so it is offered as before and not here.
+        types={(typeCatalog?.types ?? []).filter(
+          (type) => type.definition.workflow_id !== pricingWorkflowId,
+        )}
+        refusal={typedRefusal}
+        onCreateTyped={rights.offersCertified ? (type, body) =>
+          void work("Creating draft", async () => {
+            setTypedRefusal(null);
+            try {
+              const saved = await createTypedDraft(api, type.definition.id, body);
+              openWorkflow(saved);
+              setDirty(false);
+              setNewWorkflowOpen(false);
+              navigate({ view: "build", workflowId: saved.spec.id });
+              setNotice(
+                `${type.definition.label} draft created. Run its example cases before submitting it.`,
+              );
+            } catch (failure) {
+              // Shown in the dialog, beside the field it concerns.
+              setTypedRefusal(refusal(failure));
+            }
+          }) : undefined}
         onCreatePricing={rights.offersCertified ? () => void work("Creating draft", async () => {
           const existing = workflows.find((flow) => flow.spec.id === pricingWorkflowId);
           const blueprint = existing ? null : await api<PricingBlueprint>("/pricing-review/blueprint");

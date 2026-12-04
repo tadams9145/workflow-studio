@@ -13,6 +13,9 @@ import {
 } from "@/components/ui/dialog";
 import type { Workflow } from "./types";
 import { newWorkflow, validWorkflowId } from "./workflow-authoring";
+import type { WorkflowType } from "./workflow-types";
+import { optionalRoles, roleLabel, startingOptional } from "./type-builder";
+import type { Refusal } from "./type-refusals";
 
 export function NewWorkflowDialog({
   open,
@@ -23,6 +26,9 @@ export function NewWorkflowDialog({
   onCreatePricing,
   allowBlank = true,
   restoreFocus,
+  types = [],
+  onCreateTyped,
+  refusal = null,
 }: {
   open: boolean;
   busy: boolean;
@@ -34,18 +40,48 @@ export function NewWorkflowDialog({
   /** False for a person who may not start a blank workflow, whatever else is offered. */
   allowBlank?: boolean;
   restoreFocus: () => void;
+  /** The other certified types this person may start, each created through the server. */
+  types?: readonly WorkflowType[];
+  onCreateTyped?: (
+    type: WorkflowType,
+    body: { id: string; name: string; optional: string[] },
+  ) => void;
+  /** The server's refusal of the last typed draft, shown beside the field it concerns. */
+  refusal?: Refusal | null;
 }) {
   const [name, setName] = useState("");
   const [id, setId] = useState("");
   const [description, setDescription] = useState("");
-  const [type, setType] = useState<"blank" | "pricing">("blank");
+  const [type, setType] = useState<string>("blank");
   const [invalid, setInvalid] = useState<"name" | "id" | null>(null);
+  const [optional, setOptional] = useState<string[]>([]);
   const nameRef = useRef<HTMLInputElement>(null);
   const idRef = useRef<HTMLInputElement>(null);
-  const certifiedOnly = !allowBlank && !!onCreatePricing;
-  const pricing = !!onCreatePricing && (type === "pricing" || certifiedOnly);
+  const offeredTypes = onCreateTyped ? types : [];
+  const anyCertified = !!onCreatePricing || offeredTypes.length > 0;
+  const certifiedOnly = !allowBlank && anyCertified;
+  // A person who builds certified types only starts on the first one offered.
+  const chosen =
+    certifiedOnly && type === "blank"
+      ? onCreatePricing
+        ? "pricing"
+        : `type:${offeredTypes[0]?.definition.id}`
+      : type;
+  const pricing = !!onCreatePricing && chosen === "pricing";
+  const typed = offeredTypes.find(
+    (item) => `type:${item.definition.id}` === chosen,
+  );
+  const reserved = typed?.definition.workflow_id ?? null;
   // Nothing can be started when neither a blank workflow nor a certified type is offered.
-  const nothingOffered = !allowBlank && !onCreatePricing;
+  const nothingOffered = !allowBlank && !anyCertified;
+  const told = (field: Refusal["field"]) =>
+    typed && refusal && refusal.field === field ? refusal.message : "";
+  const choose = (next: string) => {
+    setType(next);
+    setInvalid(null);
+    const item = offeredTypes.find((t) => `type:${t.definition.id}` === next);
+    setOptional(item ? startingOptional(item.definition) : []);
+  };
   useEffect(() => {
     if (!open) {
       setName("");
@@ -53,8 +89,16 @@ export function NewWorkflowDialog({
       setDescription("");
       setType("blank");
       setInvalid(null);
+      setOptional([]);
     }
   }, [open]);
+  useEffect(() => {
+    // The first type offered to a person who builds certified types only starts selected.
+    if (open && certifiedOnly && !onCreatePricing && typed && !optional.length)
+      setOptional(startingOptional(typed.definition));
+    // Only when the dialog opens or the offered types arrive.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, typed?.definition.id]);
   return (
     <Dialog
       open={open}
@@ -88,6 +132,22 @@ export function NewWorkflowDialog({
             if (pricing) {
               setInvalid(null);
               onCreatePricing?.();
+            } else if (typed) {
+              const workflowId = reserved ?? id;
+              if (!name.trim()) {
+                setInvalid("name");
+                nameRef.current?.focus();
+              } else if (!validWorkflowId(workflowId)) {
+                setInvalid("id");
+                idRef.current?.focus();
+              } else {
+                setInvalid(null);
+                onCreateTyped?.(typed, {
+                  id: workflowId,
+                  name: name.trim(),
+                  optional,
+                });
+              }
             } else if (!name.trim()) {
               setInvalid("name");
               nameRef.current?.focus();
@@ -100,8 +160,12 @@ export function NewWorkflowDialog({
             }
           }}
         >
-          {onCreatePricing && (
-            <fieldset className="workflow-type-choice" disabled={busy}>
+          {anyCertified && (
+            <fieldset
+              className="workflow-type-choice"
+              disabled={busy}
+              aria-describedby={told("type") ? "new-workflow-type-error" : undefined}
+            >
               <legend className="field-label">Workflow type</legend>
               {allowBlank && (
                 <label>
@@ -115,27 +179,160 @@ export function NewWorkflowDialog({
                   Blank workflow
                 </label>
               )}
-              <label>
-                <input
-                  type="radio"
-                  name="new-workflow-type"
-                  value="pricing"
-                  checked={pricing}
-                  aria-describedby="new-workflow-pricing-help"
-                  onChange={() => {
-                    setType("pricing");
-                    setInvalid(null);
-                  }}
-                />{" "}
-                Pricing change review
-              </label>
-              <p id="new-workflow-pricing-help" className="field-hint">
-                Starts an empty canvas. The name, inputs and example request
-                come from the pricing review blueprint.
-              </p>
+              {onCreatePricing && (
+                <>
+                  <label>
+                    <input
+                      type="radio"
+                      name="new-workflow-type"
+                      value="pricing"
+                      checked={pricing}
+                      aria-describedby="new-workflow-pricing-help"
+                      onChange={() => choose("pricing")}
+                    />{" "}
+                    Pricing change review
+                  </label>
+                  <p id="new-workflow-pricing-help" className="field-hint">
+                    Starts an empty canvas. The name, inputs and example request
+                    come from the pricing review blueprint.
+                  </p>
+                </>
+              )}
+              {offeredTypes.map((item) => {
+                const value = `type:${item.definition.id}`;
+                const help = `new-workflow-type-${item.definition.id}-help`;
+                return (
+                  <div key={value}>
+                    <label>
+                      <input
+                        type="radio"
+                        name="new-workflow-type"
+                        value={value}
+                        checked={chosen === value}
+                        aria-describedby={
+                          item.definition.description ? help : undefined
+                        }
+                        onChange={() => choose(value)}
+                      />{" "}
+                      {item.definition.label}
+                    </label>
+                    {item.definition.description && (
+                      <p id={help} className="field-hint">
+                        {item.definition.description}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {told("type") && (
+                <p id="new-workflow-type-error" role="alert" className="inline-error">
+                  {told("type")}
+                </p>
+              )}
             </fieldset>
           )}
-          {!pricing && !nothingOffered && (
+          {typed && (
+            <>
+              <Field label="Workflow name" htmlFor="new-workflow-name">
+                <Input
+                  id="new-workflow-name"
+                  ref={nameRef}
+                  value={name}
+                  maxLength={80}
+                  required
+                  readOnly={busy}
+                  aria-invalid={invalid === "name"}
+                  aria-describedby={
+                    invalid === "name" ? "new-workflow-error" : undefined
+                  }
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    setInvalid(null);
+                  }}
+                />
+              </Field>
+              <Field label="Workflow ID" htmlFor="new-workflow-id">
+                <Input
+                  id="new-workflow-id"
+                  ref={idRef}
+                  value={reserved ?? id}
+                  maxLength={64}
+                  required
+                  readOnly={busy || reserved !== null}
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-invalid={invalid === "id" || !!told("id")}
+                  aria-describedby={[
+                    "new-workflow-id-help",
+                    invalid === "id" ? "new-workflow-error" : "",
+                    told("id") ? "new-workflow-id-error" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onChange={(event) => {
+                    setId(event.target.value);
+                    setInvalid(null);
+                  }}
+                />
+                <p id="new-workflow-id-help" className="field-hint">
+                  {reserved !== null
+                    ? `${typed.definition.label} uses this workflow ID only.`
+                    : "Start with a lowercase letter. Use lowercase letters, digits, hyphens, underscores or periods."}
+                </p>
+                {told("id") && (
+                  <p id="new-workflow-id-error" role="alert" className="inline-error">
+                    {told("id")}
+                  </p>
+                )}
+              </Field>
+              {optionalRoles(typed.definition).length > 0 && (
+                <fieldset
+                  className="workflow-type-choice"
+                  disabled={busy}
+                  aria-describedby={
+                    told("optional") ? "new-workflow-optional-error" : undefined
+                  }
+                >
+                  <legend className="field-label">Optional blocks</legend>
+                  {optionalRoles(typed.definition).map((role) => (
+                    <div key={role.role}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={optional.includes(role.role)}
+                          aria-describedby={`new-workflow-role-${role.role}-help`}
+                          onChange={(event) =>
+                            setOptional((all) =>
+                              event.target.checked
+                                ? [...all.filter((r) => r !== role.role), role.role]
+                                : all.filter((r) => r !== role.role),
+                            )
+                          }
+                        />{" "}
+                        {roleLabel(role)}
+                      </label>
+                      <p
+                        id={`new-workflow-role-${role.role}-help`}
+                        className="field-hint"
+                      >
+                        {role.detail}
+                      </p>
+                    </div>
+                  ))}
+                  {told("optional") && (
+                    <p
+                      id="new-workflow-optional-error"
+                      role="alert"
+                      className="inline-error"
+                    >
+                      {told("optional")}
+                    </p>
+                  )}
+                </fieldset>
+              )}
+            </>
+          )}
+          {!pricing && !typed && !nothingOffered && (
             <>
               <Field label="Workflow name" htmlFor="new-workflow-name">
                 <Input
@@ -193,13 +390,16 @@ export function NewWorkflowDialog({
               </Field>
             </>
           )}
-          {(invalid || error) && (
+          {(invalid ||
+            (typed ? refusal && !refusal.field : error)) && (
             <p id="new-workflow-error" role="alert" className="inline-error">
               {invalid === "name"
                 ? "Enter a workflow name."
                 : invalid === "id"
                   ? "Enter a workflow ID in the format shown above."
-                  : error}
+                  : typed
+                    ? refusal?.message
+                    : error}
             </p>
           )}
           <DialogFooter>
