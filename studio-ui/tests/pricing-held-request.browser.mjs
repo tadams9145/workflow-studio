@@ -136,6 +136,99 @@ await browserTest(async (newPage) => {
     assert.equal(await form.getByText(lost).count(), 0);
   });
 
+  /**
+   * A page whose submission answers are held until released. Each release answers the held
+   * submission with the given status and body.
+   */
+  const heldSubmissions = async () => {
+    const desk = studio();
+    const { page, errors: seen } = await newPage("requester", ["read", "submit"], desk.respond);
+    errors.push(seen);
+    const sent = [];
+    let release;
+    let arrived;
+    const next = () => ({
+      arrived: new Promise((resolve) => (arrived = resolve)),
+      answer: new Promise((resolve) => (release = resolve)),
+    });
+    let held = next();
+    // Registered on the page, so it answers submissions before the shared fixture does.
+    await page.route("**/api/submissions", async (route) => {
+      sent.push(route.request().postDataJSON());
+      const current = held;
+      arrived();
+      const answer = await current.answer;
+      held = next();
+      await route.fulfill(answer).catch(() => undefined);
+    });
+    return {
+      page,
+      sent,
+      arrived: () => held.arrived,
+      release: (answer) => release(answer),
+    };
+  };
+  /** Sends a request, holds its answer, and leaves the form for another view and back. */
+  const sendAndReturn = async (desk) => {
+    await desk.page.goto(`${origin}/#/workflows/${workflowId}`);
+    const form = formOf(desk.page);
+    await form.getByLabel("Requested price (USD)").fill("105.00");
+    await form.getByLabel("OPA status").selectOption("in_flight");
+    const arrived = desk.arrived();
+    await form.getByRole("button", { name: "Submit pricing request" }).click();
+    await arrived;
+    await goTo(desk.page, "Run history");
+    await formOf(desk.page).waitFor({ state: "detached" });
+    await goTo(desk.page, "Builder");
+    const back = formOf(desk.page);
+    await back.getByText("Submitting the case for review…").waitFor();
+    // While the request is in flight, nothing new can be sent and its values stay as sent.
+    assert.equal(await back.getByRole("button", { name: "Submit pricing request" }).count(), 0);
+    for (const button of await back.getByRole("button", { name: "Retry same request" }).all())
+      assert.equal(await button.isDisabled(), true);
+    assert.equal(await back.getByLabel("Requested price (USD)").inputValue(), "105.00");
+    assert.equal(await back.getByLabel("Requested price (USD)").isDisabled(), true);
+    return back;
+  };
+
+  await part("a request still in flight on return answers unknown, and only a retry is offered", async () => {
+    const desk = await heldSubmissions();
+    const form = await sendAndReturn(desk);
+    desk.release({ status: 503, json: { code: "service_unavailable" } });
+    await form.getByRole("alert").filter({ hasText: lost }).waitFor();
+    const retry = form.getByRole("button", { name: "Retry same request" });
+    assert.equal(await retry.isDisabled(), false);
+    assert.equal(await form.getByRole("button", { name: "Submit pricing request" }).count(), 0);
+    const arrived = desk.arrived();
+    await retry.click();
+    await arrived;
+    desk.release({ status: 202, json: runFor(1) });
+    await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
+    assert.equal(desk.sent.length, 2);
+    assert.deepEqual(desk.sent[1], desk.sent[0]);
+  });
+
+  await part("a request still in flight on return that is accepted shows its status", async () => {
+    const desk = await heldSubmissions();
+    const form = await sendAndReturn(desk);
+    desk.release({ status: 202, json: runFor(1) });
+    await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
+    assert.equal(desk.sent.length, 1);
+  });
+
+  await part("a request still in flight on return that is refused shows the refusal", async () => {
+    const desk = await heldSubmissions();
+    const form = await sendAndReturn(desk);
+    desk.release({ status: 409, json: { code: "release_inactive", message: "This release is not active." } });
+    await form.getByRole("alert").filter({ hasText: "This release is not active." }).waitFor();
+    await form.getByRole("button", { name: "Start a new request" }).waitFor();
+    assert.equal(desk.sent.length, 1);
+    // A refused request is not kept: a later visit starts a fresh form.
+    await goTo(desk.page, "Run history");
+    await goTo(desk.page, "Builder");
+    await formOf(desk.page).getByRole("button", { name: "Submit pricing request" }).waitFor();
+  });
+
   assert.deepEqual(errors.flat(), [], "no page errors");
   if (failures.length) {
     console.error(failures.join("\n"));

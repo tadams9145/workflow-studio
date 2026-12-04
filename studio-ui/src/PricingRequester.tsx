@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,14 +12,19 @@ import {
 import { requesterStatus, sinceOpened } from "./review-status";
 import { useActiveVersion, useRequestProgress } from "./request-progress";
 import type { Run } from "./types";
-import type { HeldSlot } from "./held-work";
+import {
+  attemptOpen,
+  beginAttempt,
+  HeldWork,
+  settleAttempt,
+  useHeld,
+  type HeldAttempt,
+  type HeldSlot,
+} from "./held-work";
 
 type PricingIntent = ReturnType<typeof createPricingIntent>;
-/** A prepared request whose outcome is unknown, with what the requester was told about it. */
-export interface HeldPricingRequest {
-  intent: PricingIntent;
-  message: string;
-}
+/** One send of a prepared pricing request, held across views until its outcome is shown. */
+export type HeldPricingRequest = HeldAttempt<PricingIntent, Run>;
 
 const statusLabels: Record<Run["status"], string> = {
   queued: "Queued",
@@ -46,18 +51,25 @@ export function PricingRequester({
   /** Where a request whose outcome is unknown is kept while the person is on another view. */
   held?: HeldSlot<HeldPricingRequest>;
 }) {
-  // A request whose outcome is unknown, kept from an earlier visit, can only be retried.
-  const [restored] = useState(() => held?.get());
-  const [price, setPrice] = useState(restored?.intent.requested ?? "120.00");
+  // Without a place to hold work across views, the form holds its sends for itself.
+  const [own] = useState(() => new HeldWork().slot<HeldPricingRequest>("", "request"));
+  const slot = held ?? own;
+  // The latest send, pending or with its outcome unknown, observed while the form is open.
+  const attempt = useHeld(slot);
+  const open = attemptOpen(attempt) ? attempt : undefined;
+  const pending = open?.state === "pending";
+  const [price, setPrice] = useState(attempt?.intent.requested ?? "120.00");
   const [opaStatus, setOpaStatus] = useState<OpaStatus>(
-    restored?.intent.opaStatus ?? "none",
+    attempt?.intent.opaStatus ?? "none",
   );
-  const [intent, setIntent] = useState<PricingIntent | null>(
-    restored?.intent ?? null,
-  );
+  const [ownIntent, setIntent] = useState<PricingIntent | null>(null);
+  const intent = open?.intent ?? ownIntent;
   const [run, setRun] = useState<Run | null>(null);
-  const [progress, setProgress] = useState("");
-  const [error, setError] = useState(restored?.message ?? "");
+  const [ownProgress, setProgress] = useState("");
+  // A send still in flight from an earlier visit is shown as being submitted.
+  const progress = ownProgress || (pending ? "Submitting the case for review…" : "");
+  const [ownError, setError] = useState("");
+  const error = open?.state === "unknown" ? open.message : ownError;
   const [canRestart, setCanRestart] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const { activeReleaseId, lookupError, setLookupError, lookUpActive } =
@@ -78,9 +90,23 @@ export function PricingRequester({
     setRun,
   );
 
+  // An answer that arrives, here or while the form was closed, is shown once and then dropped.
+  useEffect(() => {
+    if (attempt?.state === "accepted") {
+      slot.drop();
+      setRun(attempt.run);
+    } else if (attempt?.state === "refused") {
+      slot.drop();
+      setIntent(attempt.intent);
+      setCanRestart(true);
+      setError(attempt.message);
+    }
+  }, [attempt, slot]);
+
   const submit = async () => {
     if (
       submitting.current ||
+      pending ||
       !canSubmit ||
       run ||
       (!intent && !activeReleaseId)
@@ -116,20 +142,25 @@ export function PricingRequester({
         current = createPricingIntent(active.id, normalized, opaStatus);
         setIntent(current);
       }
-      const answer = await submitPricingIntent(api, current, setProgress);
-      held?.drop();
-      setRun(answer);
-    } catch (failure) {
-      const refused =
-        failure instanceof StudioRequestError && failure.outcome === "rejected";
-      const message = refused
-        ? failure.message
-        : "The request acknowledgement is unavailable. Retry the same request to recover its status.";
-      setCanRestart(refused);
-      setError(message);
-      // Only a request whose outcome is unknown is kept; a refusal ends it.
-      if (!refused && current) held?.hold({ intent: current, message });
-      else held?.drop();
+      // The send is held as pending; only its own answer may settle it.
+      const id = beginAttempt(slot, current);
+      try {
+        const answer = await submitPricingIntent(api, current, setProgress);
+        settleAttempt(slot, id, { state: "accepted", run: answer });
+      } catch (failure) {
+        const refused =
+          failure instanceof StudioRequestError && failure.outcome === "rejected";
+        const message = refused
+          ? failure.message
+          : "The request acknowledgement is unavailable. Retry the same request to recover its status.";
+        settleAttempt(
+          slot,
+          id,
+          refused
+            ? { state: "refused", message, failure }
+            : { state: "unknown", message },
+        );
+      }
     } finally {
       submitting.current = false;
       setProgress("");

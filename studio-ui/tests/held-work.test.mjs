@@ -97,3 +97,35 @@ test("a slot from an earlier sign-in holds nothing, even when the same person si
   again.hold({ key: "stale" });
   assert.equal(back.get(), undefined);
 });
+
+test("a request attempt is held while pending, and only that attempt may settle it", () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:requester", "request:ticket-desk");
+  const seen = [];
+  const stop = slot.subscribe(() => seen.push(slot.get()?.state ?? "none"));
+  const intent = { releaseId: "rel_1", body: { form: { age: "12" }, idempotency_key: "key-1" } };
+  const first = ui.beginAttempt(slot, intent);
+  assert.deepEqual(slot.get(), { id: first, intent, state: "pending" });
+  // No answer for another attempt changes it.
+  assert.equal(ui.settleAttempt(slot, first + 100, { state: "unknown", message: "Lost." }), false);
+  assert.equal(slot.get().state, "pending");
+  assert.equal(ui.settleAttempt(slot, first, { state: "unknown", message: "Lost." }), true);
+  assert.deepEqual(slot.get(), { id: first, intent, state: "unknown", message: "Lost." });
+  // A retry is a new attempt with the same request; the earlier attempt's late answer is ignored.
+  const retry = ui.beginAttempt(slot, intent);
+  assert.notEqual(retry, first);
+  assert.equal(ui.settleAttempt(slot, first, { state: "accepted", run: { id: "run_old" } }), false);
+  assert.equal(slot.get().state, "pending");
+  assert.equal(ui.settleAttempt(slot, retry, { state: "accepted", run: { id: "run_1" } }), true);
+  assert.deepEqual(slot.get().run, { id: "run_1" });
+  assert.deepEqual(seen, ["pending", "unknown", "pending", "accepted"]);
+  stop();
+  slot.drop();
+  assert.equal(seen.length, 4, "no longer notified once unsubscribed");
+  // Whether a held attempt still stands in the form's way.
+  assert.equal(ui.attemptOpen({ state: "pending" }), true);
+  assert.equal(ui.attemptOpen({ state: "unknown" }), true);
+  assert.equal(ui.attemptOpen({ state: "accepted" }), false);
+  assert.equal(ui.attemptOpen({ state: "refused" }), false);
+  assert.equal(ui.attemptOpen(undefined), false);
+});

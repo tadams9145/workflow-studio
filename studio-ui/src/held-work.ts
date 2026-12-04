@@ -12,11 +12,15 @@ export function holdsRequest(outcome: RequestOutcome): boolean {
   return outcome === "unknown";
 }
 
+import { useSyncExternalStore } from "react";
+
 /** One place work can be held: one form or panel of the signed-in person. */
 export interface HeldSlot<T> {
   get(): T | undefined;
   hold(value: T): void;
   drop(): void;
+  /** Calls `listener` after anything held changes; returns how to stop. */
+  subscribe(listener: () => void): () => void;
 }
 
 export class HeldWork {
@@ -25,6 +29,11 @@ export class HeldWork {
   // taken in an ended generation reads and writes nothing, even if the same person signs in.
   private generation = 0;
   private entries = new Map<string, unknown>();
+  private listeners = new Set<() => void>();
+
+  private changed() {
+    for (const listener of [...this.listeners]) listener();
+  }
 
   /** Starts holding for `identity`, ending the session of whoever held before. */
   private enter(identity: string) {
@@ -32,6 +41,8 @@ export class HeldWork {
       this.identity = identity;
       this.generation += 1;
       this.entries.clear();
+      // Told after rendering, so no form is updated while another is drawn.
+      queueMicrotask(() => this.changed());
     }
   }
 
@@ -43,10 +54,18 @@ export class HeldWork {
     return {
       get: () => (current() ? (this.entries.get(name) as T | undefined) : undefined),
       hold: (value: T) => {
-        if (current()) this.entries.set(name, value);
+        if (!current()) return;
+        this.entries.set(name, value);
+        this.changed();
       },
       drop: () => {
-        if (current()) this.entries.delete(name);
+        if (!current() || !this.entries.has(name)) return;
+        this.entries.delete(name);
+        this.changed();
+      },
+      subscribe: (listener: () => void) => {
+        this.listeners.add(listener);
+        return () => this.listeners.delete(listener);
       },
     };
   }
@@ -56,7 +75,58 @@ export class HeldWork {
     this.identity = "";
     this.generation += 1;
     this.entries.clear();
+    this.changed();
   }
+}
+
+/** What a mounted form shows of a slot, kept current as the slot changes. */
+export function useHeld<T>(slot: HeldSlot<T>): T | undefined {
+  return useSyncExternalStore(slot.subscribe, slot.get, slot.get);
+}
+
+/**
+ * One send of a prepared request. It is held while pending and while its outcome is unknown.
+ * An acceptance or a refusal is held only until a form shows it, so a form opened again while
+ * the answer was on its way still learns the outcome; then the form drops it.
+ */
+export type HeldAttempt<I, R, F = unknown> = { id: number; intent: I } & (
+  | { state: "pending" }
+  | { state: "unknown"; message: string }
+  | { state: "accepted"; run: R }
+  | { state: "refused"; message: string; failure: F }
+);
+export type AttemptOutcome<R, F = unknown> =
+  | { state: "unknown"; message: string }
+  | { state: "accepted"; run: R }
+  | { state: "refused"; message: string; failure: F };
+
+let attempts = 0;
+
+/** Holds a new send of `intent` as pending and returns its number. */
+export function beginAttempt<I, R, F>(
+  slot: HeldSlot<HeldAttempt<I, R, F>>,
+  intent: I,
+): number {
+  const id = ++attempts;
+  slot.hold({ id, intent, state: "pending" });
+  return id;
+}
+
+/** Records the outcome of send `id`; an answer to any other send changes nothing. */
+export function settleAttempt<I, R, F>(
+  slot: HeldSlot<HeldAttempt<I, R, F>>,
+  id: number,
+  outcome: AttemptOutcome<R, F>,
+): boolean {
+  const held = slot.get();
+  if (!held || held.id !== id) return false;
+  slot.hold({ id, intent: held.intent, ...outcome } as HeldAttempt<I, R, F>);
+  return true;
+}
+
+/** True while a held send stands in the form's way: pending, or its outcome unknown. */
+export function attemptOpen(attempt: { state: string } | undefined): boolean {
+  return attempt?.state === "pending" || attempt?.state === "unknown";
 }
 
 /** Unrun case edits, kept with the draft revision they were made to. */

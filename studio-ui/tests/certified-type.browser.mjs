@@ -157,8 +157,11 @@ async function signIn(signedIn, drop = () => false) {
       hold.used = true;
       hold.notify(record);
       const rewrite = await hold.gate;
+      // What the Studio itself answered, kept beside what the page is given instead.
+      record.original = answer.body;
       if (rewrite) Object.assign(answer, rewrite(answer));
       record.body = answer.body;
+      record.status = answer.status;
     }
     answers.push(record);
     if (url.pathname === "/api/session/identity" && answer.status === 200)
@@ -663,6 +666,79 @@ try {
     assert.equal(accepted.status, 202);
     assert.notEqual(accepted.sent.idempotency_key, refused.sent.idempotency_key);
     assert.equal(accepted.sent.form.age_minutes, "21");
+  });
+
+  /**
+   * On a fresh requester page: sends a request whose answer is held, leaves the form for
+   * another view and comes back while the answer is still held.
+   */
+  const inFlightOnReturn = async (age) => {
+    const page = await signIn("requester");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = () =>
+      page.locator("section", { has: page.getByRole("heading", { name: "Ticket review request", exact: true }) });
+    await button(panel(), "Submit ticket review request").waitFor({ timeout: 30000 });
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill(age);
+    const held = holdNext(
+      (item) => item.role === "requester" && item.method === "POST" && /\/requests$/.test(item.path) && item.sent.form.age_minutes === age,
+    );
+    const from = answers.length;
+    await button(panel(), "Submit ticket review request").click();
+    await held.seen;
+    await goTo(page, "Run history");
+    await panel().waitFor({ state: "detached" });
+    await goTo(page, "Builder");
+    await panel().getByText("Submitting the request for review…").waitFor({ timeout: 30000 });
+    // While it is in flight, no fresh request is offered and the values stay as sent.
+    assert.equal(await button(panel(), "Submit ticket review request").count(), 0);
+    for (const control of await panel().getByRole("button", { name: "Retry same request" }).all())
+      assert.equal(await control.isDisabled(), true);
+    assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).inputValue(), age);
+    assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).isDisabled(), true);
+    const sends = () =>
+      answers.slice(from).filter((item) => item.method === "POST" && /\/requests$/.test(item.path));
+    return { page, panel, held, sends };
+  };
+
+  await part("a typed request still in flight on return: answered unknown, then retried", async () => {
+    const flight = await inFlightOnReturn("31");
+    // Rewritten here: the Studio recorded the request, and its answer is lost on the way.
+    flight.held.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await flight
+      .panel()
+      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+      .waitFor({ timeout: 30000 });
+    assert.equal(await button(flight.panel(), "Retry same request").isDisabled(), false);
+    await button(flight.panel(), "Retry same request").click();
+    await flight.page
+      .getByRole("region", { name: "Ticket review request status" })
+      .waitFor({ timeout: 30000 });
+    const [first, second] = flight.sends();
+    assert.equal(flight.sends().length, 2);
+    assert.deepEqual(second.sent, first.sent);
+    assert.equal(second.body.id, first.original.id, "the retry answered with the run first started");
+    await flight.page.context().close();
+  });
+
+  await part("a typed request still in flight on return: accepted", async () => {
+    const flight = await inFlightOnReturn("32");
+    flight.held.release();
+    await flight.page
+      .getByRole("region", { name: "Ticket review request status" })
+      .waitFor({ timeout: 30000 });
+    assert.equal(flight.sends().length, 1);
+    await flight.page.context().close();
+  });
+
+  await part("a typed request still in flight on return: refused", async () => {
+    // Values the form does not allow: the Studio refuses them before storing anything.
+    const flight = await inFlightOnReturn("not-a-number");
+    flight.held.release();
+    await flight.panel().getByRole("alert").getByText("Use values allowed by the request form.").waitFor({ timeout: 30000 });
+    assert.equal(flight.sends().length, 1);
+    assert.equal(flight.sends()[0].status, 422);
+    assert.equal(await button(flight.panel(), "Retry same request").count(), 0);
+    await flight.page.context().close();
   });
 
   const reviewer = await signIn("reviewer");
