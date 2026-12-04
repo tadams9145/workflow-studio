@@ -41,6 +41,18 @@
     "reason": "Registration, connector import and workflow import check capacity before inserting any operations.",
     "sources": ["studio_lab/runtime.py:368", "studio_lab/runtime.py:442", "studio_lab/runtime.py:552"]
   },
+  "certified_type_changed": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "Saves and imports check that the workflow keeps its certified type before they write.",
+    "sources": ["studio_lab/runtime.py:95", "studio_lab/runtime.py:872"]
+  },
+  "certified_type_unavailable": {
+    "statuses": [404, 422],
+    "outcome": "unknown",
+    "reason": "Drafts, admissions and release actions refuse before writing, but any read-back of a release can also raise it after a request has committed.",
+    "sources": ["studio_lab/runtime.py:87", "studio_lab/runtime.py:826", "studio_lab/runtime.py:901", "studio_lab/runtime.py:911", "studio_lab/api.py:805", "studio_lab/api.py:1116"]
+  },
   "checkpoint_integrity": {
     "statuses": [409],
     "outcome": "unknown",
@@ -401,6 +413,12 @@
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
     "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
   },
+  "invalid_variant": {
+    "statuses": [422],
+    "outcome": "rejected",
+    "reason": "Type creation checks the chosen optional roles before it saves the draft.",
+    "sources": ["studio_lab/api.py:872"]
+  },
   "invalid_workflow": {
     "statuses": [422],
     "outcome": "rejected",
@@ -641,6 +659,12 @@
     "reason": "Approval checks the exact digest before writing either the approval or its audit record.",
     "sources": ["studio_lab/custom_logic.py:649", "studio_lab/custom_logic.py:657", "studio_lab/custom_logic.py:660"]
   },
+  "rule_unapproved": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "Publication, admission and activation check rule approvals before their writes, and a worker records it as the run's reason.",
+    "sources": ["studio_lab/runtime.py:104", "studio_lab/runtime.py:736", "studio_lab/runtime.py:935", "studio_lab/runtime.py:1144", "studio_lab/type_cases.py:139"]
+  },
   "service_unavailable": {
     "statuses": [500],
     "outcome": "unknown",
@@ -671,11 +695,59 @@
     "reason": "The step already has a recorded invocation owner in a durable run.",
     "sources": ["studio_lab/runtime.py:1285", "studio_lab/runtime.py:1180"]
   },
+  "type_cases_failing": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "Confirmation checks the judged results before it writes the confirmation.",
+    "sources": ["studio_lab/type_cases.py:402"]
+  },
+  "type_cases_required": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "Publication either checks missing cases before writing or rolls back the release transaction.",
+    "sources": ["studio_lab/type_cases.py:420", "studio_lab/type_cases.py:426", "studio_lab/type_cases.py:432"]
+  },
+  "type_cases_unavailable": {
+    "statuses": [404],
+    "outcome": "rejected",
+    "reason": "The case routes check that the draft is certified before any write.",
+    "sources": ["studio_lab/type_cases.py:167"]
+  },
+  "type_evidence_unavailable": {
+    "statuses": [404],
+    "outcome": "rejected",
+    "reason": "Activation checks stored evidence before changing governance or audit rows.",
+    "sources": ["studio_lab/type_cases.py:466", "studio_lab/type_cases.py:538"]
+  },
+  "type_invalid_cases": {
+    "statuses": [422],
+    "outcome": "rejected",
+    "reason": "Cases are checked before the rehearsal runs and before any case record is written.",
+    "sources": ["studio_lab/type_cases.py:323", "studio_lab/type_case_runner.py:87", "studio_lab/type_case_runner.py:162", "studio_lab/api.py:931"]
+  },
   "type_mismatch": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "HTTP definition validation rejects before writing, while evaluation type failures are stored with the run.",
     "sources": ["studio_lab/logic_engine.py:144", "studio_lab/logic_engine.py:401", "studio_lab/custom_logic.py:292", "studio_lab/runtime.py:1721", "studio_lab/runtime.py:967"]
+  },
+  "type_rehearsal_failed": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "A rehearsal that cannot run leaves the workspace's case record unwritten.",
+    "sources": ["studio_lab/type_cases.py:328", "studio_lab/type_case_runner.py:138"]
+  },
+  "type_results_changed": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "Confirmation compares the result digest before it writes the confirmation.",
+    "sources": ["studio_lab/type_cases.py:392"]
+  },
+  "type_summary_changed": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "Confirmation compares the summary digest before it writes the confirmation.",
+    "sources": ["studio_lab/type_cases.py:398"]
   },
   "unavailable": {
     "statuses": [403, 404],

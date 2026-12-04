@@ -139,8 +139,36 @@ _CODES_BY_STATUS[404].update({"pricing_cases_unavailable", "pricing_evidence_una
 _CODES_BY_STATUS[409].update(_PRICING_CONFLICTS)
 _CODES_BY_STATUS[422].add("invalid_cases")
 
+# Every other certified type reports the same refusals under one fixed prefix.
+_TYPE_CONFLICTS = {
+    "type_cases_required",
+    "type_cases_failing",
+    "type_results_changed",
+    "type_summary_changed",
+    "type_rehearsal_failed",
+    "certified_type_changed",
+    "rule_unapproved",
+}
+_TYPE_REJECTED = {
+    *_TYPE_CONFLICTS,
+    "type_cases_unavailable",
+    "type_evidence_unavailable",
+    "type_invalid_cases",
+    "invalid_variant",
+}
+# A type that cannot be resolved is also reported when a saved release is read back, which
+# can follow a committed write, so it is never counted as a clean refusal.
+_CODES_BY_STATUS[404].update(
+    {"type_cases_unavailable", "type_evidence_unavailable", "certified_type_unavailable"}
+)
+_CODES_BY_STATUS[409].update(_TYPE_CONFLICTS)
+_CODES_BY_STATUS[422].update(
+    {"type_invalid_cases", "invalid_variant", "certified_type_unavailable"}
+)
+
 _REJECTED = {
     *_PRICING_CONFLICTS,
+    *_TYPE_REJECTED,
     "invalid_cases",
     "origin_denied",
     "request_too_large",
@@ -280,6 +308,17 @@ _MESSAGES = {
     "uncertified_workflow": (
         "This role can build certified workflow types only. "
         "Choose a certified type, or ask a developer."
+    ),
+    "certified_type_unavailable": "This workflow's certified type is not offered in this Studio.",
+    "certified_type_changed": (
+        "This workflow belongs to a certified type. Keep that type when you save or import it."
+    ),
+    "rule_unapproved": "A rule this workflow uses has not been approved by a second person.",
+    "type_cases_required": (
+        "Run this workflow's example cases and confirm its summary before submitting it."
+    ),
+    "type_evidence_unavailable": (
+        "This version has no stored case evidence, so it cannot be activated."
     ),
     "idempotency_conflict": "Inspect the request already associated with this key.",
     "review_conflict": "Inspect the existing review and its decision.",
