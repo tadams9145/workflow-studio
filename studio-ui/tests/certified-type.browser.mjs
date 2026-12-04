@@ -71,7 +71,39 @@ const browser = await chromium.launch({
 });
 const errors = [];
 const sent = [];
+// Every answer the Studio gave, in order: which role asked, what was sent and what came back.
+const answers = [];
+// Answers to hold back until a part releases them. Each is used once.
+const holds = [];
 let closing = false;
+/**
+ * Holds the next answer that `test` matches after the Studio has given it, until `release` is
+ * called. `seen` settles with the answer once it is held. `release` may be given a function
+ * that rewrites the answer before the page receives it.
+ */
+function holdNext(test) {
+  let release;
+  let seen;
+  const hold = {
+    test,
+    used: false,
+    gate: new Promise((resolve) => (release = resolve)),
+    seen: new Promise((resolve) => (seen = resolve)),
+  };
+  hold.notify = seen;
+  holds.push(hold);
+  return { seen: hold.seen, release: (rewrite) => release(rewrite) };
+}
+/** Waits for an answer, given after `from` answers had already been given, that `test` matches. */
+async function answered(test, from = 0, timeout = 60000) {
+  const until = Date.now() + timeout;
+  for (;;) {
+    const found = answers.slice(from).find(test);
+    if (found) return found;
+    if (Date.now() > until) throw new Error("No matching answer arrived.");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
 /** One page signed in as one demo role. `drop` decides which answers are lost on the way. */
 async function signIn(role, drop = () => false) {
   const context = await browser.newContext({
@@ -93,14 +125,33 @@ async function signIn(role, drop = () => false) {
     const method = request.method();
     const path = url.pathname + url.search;
     if (method !== "GET") sent.push(`${role} ${method} ${url.pathname}`);
+    const body = request.postData();
     let answer;
     try {
-      answer = await studio(role, method, path, request.postData());
+      answer = await studio(role, method, path, body);
     } catch (error) {
       // A request still in flight when the check ends has no store left to answer it.
       if (!closing) errors.push(`${role}: ${error.message}`);
       return route.abort().catch(() => undefined);
     }
+    const record = {
+      role,
+      method,
+      path: url.pathname,
+      search: url.search,
+      sent: body ? JSON.parse(body) : undefined,
+      status: answer.status,
+      body: answer.body,
+    };
+    const hold = holds.find((item) => !item.used && item.test(record));
+    if (hold) {
+      hold.used = true;
+      hold.notify(record);
+      const rewrite = await hold.gate;
+      if (rewrite) Object.assign(answer, rewrite(answer));
+      record.body = answer.body;
+    }
+    answers.push(record);
     if (drop(method, url.pathname, answer.status))
       return route.abort("connectionreset");
     return route.fulfill({ status: answer.status, json: answer.body }).catch(() => undefined);
@@ -205,8 +256,31 @@ try {
     assert.match(await block(analyst, "AI summary (draft)").innerText(), /This draft has no AI summary \(draft\) block\./);
     await analyst.getByText("The server found no problems with this draft.").waitFor();
     await button(analyst, "Add AI summary (draft)").click();
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+  });
+
+  await part("a check is shown only for the draft it was made for, and a save locks the fields", async () => {
+    const name = analyst.getByRole("textbox", { name: "Workflow name", exact: true });
+    // The answer for the renamed draft is held: until it arrives, the earlier result is not shown.
+    const check = holdNext((item) => item.path === "/api/logic/validate" && item.sent?.name === "Ticket desk draft");
+    await name.fill("Ticket desk draft");
+    await check.seen;
+    await analyst.getByText("Checking the draft…").waitFor();
+    assert.equal(await analyst.getByText("The server found no problems with this draft.").count(), 0);
+    check.release();
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+    await name.fill("Ticket desk");
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+    // While the save is answered, nothing on the builder can be changed.
+    const saving = holdNext((item) => item.method === "PUT" && item.path === "/api/logic/workflows/ticket-desk");
     await button(analyst, "Save draft").click();
+    await saving.seen;
+    assert.equal(await name.isDisabled(), true);
+    assert.equal(await analyst.getByRole("textbox", { name: "Block name" }).first().isDisabled(), true);
+    saving.release();
     await analyst.getByText("Draft saved in Studio.").waitFor();
+    assert.equal(await name.inputValue(), "Ticket desk");
+    assert.equal(await name.isDisabled(), false);
   });
 
   const cases = analyst.getByRole("region", { name: "Example cases" }).or(

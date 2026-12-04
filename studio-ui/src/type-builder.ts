@@ -174,3 +174,26 @@ export function placeIssues(
   }
   return { byNode, general };
 }
+
+/** The server's answer for one exact draft: its problems, or why it could not be checked. */
+export type DraftCheck =
+  | { spec: Workflow; issues: Issue[] }
+  | { spec: Workflow; failed: string };
+
+export type ShownCheck =
+  | { state: "checking" }
+  | { state: "checked"; issues: Issue[] }
+  | { state: "failed"; message: string };
+
+/** What is shown for the draft on screen: an answer only if it was given for this very draft. */
+export function shownCheck(check: DraftCheck | null, spec: Workflow): ShownCheck {
+  if (!check || check.spec !== spec) return { state: "checking" };
+  return "failed" in check
+    ? { state: "failed", message: check.failed }
+    : { state: "checked", issues: check.issues };
+}
+
+/** Whether the builder's fields may be changed: never while an action such as a save is in flight. */
+export function builderEditable(canEdit: boolean, busy: boolean): boolean {
+  return canEdit && !busy;
+}

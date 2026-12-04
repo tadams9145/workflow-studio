@@ -6,11 +6,14 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  builderEditable,
   draftBlocks,
   optionalChanges,
   placeIssues,
   roleLabel,
+  shownCheck,
   withOptional,
+  type DraftCheck,
 } from "./type-builder";
 import type { Issue, Step, Workflow } from "./types";
 import type { TypesApi, WorkflowType } from "./workflow-types";
@@ -54,13 +57,16 @@ export function TypeBuilder({
   onSave: () => void;
 }) {
   const { definition } = type;
-  const [issues, setIssues] = useState<Issue[] | null>(null);
-  const [checkFailed, setCheckFailed] = useState("");
+  // The latest answer, with the exact draft it was given for.
+  const [check, setCheck] = useState<DraftCheck | null>(null);
   const checks = useRef(0);
+  const shown = shownCheck(check, spec);
+  const issues = shown.state === "checked" ? shown.issues : null;
+  // Nothing can be changed while an action such as a save is in flight.
+  const open = builderEditable(editable, busy);
 
   useEffect(() => {
     const number = ++checks.current;
-    setCheckFailed("");
     const timer = setTimeout(() => {
       api<{ valid: boolean; issues: Issue[] }>(
         spec.schema_version === 4 ? "/logic/validate" : "/validate",
@@ -68,16 +74,16 @@ export function TypeBuilder({
         spec,
       ).then(
         (result) => {
-          if (number === checks.current) setIssues(result.issues);
+          if (number === checks.current) setCheck({ spec, issues: result.issues });
         },
         (failure: Error) => {
-          if (number === checks.current) {
-            setIssues(null);
-            setCheckFailed(
-              failure.message ||
+          if (number === checks.current)
+            setCheck({
+              spec,
+              failed:
+                failure.message ||
                 "The draft could not be checked. Try again in a moment.",
-            );
-          }
+            });
         },
       );
     }, 300);
@@ -128,7 +134,7 @@ export function TypeBuilder({
             id="type-workflow-name"
             value={spec.name}
             maxLength={80}
-            disabled={!editable}
+            disabled={!open}
             onChange={(event) => onChange({ ...spec, name: event.target.value })}
           />
         </Field>
@@ -142,7 +148,7 @@ export function TypeBuilder({
             rows={2}
             maxLength={400}
             value={spec.description}
-            disabled={!editable}
+            disabled={!open}
             onChange={(event) =>
               onChange({ ...spec, description: event.target.value })
             }
@@ -178,7 +184,7 @@ export function TypeBuilder({
                     id={`type-block-${role.role}-name`}
                     value={node.label}
                     maxLength={80}
-                    disabled={!editable}
+                    disabled={!open}
                     aria-describedby={problems.length ? problemsId : undefined}
                     aria-invalid={problems.length > 0}
                     onChange={(event) => rename(node, event.target.value)}
@@ -240,8 +246,8 @@ export function TypeBuilder({
         </section>
       )}
       <div role="status" aria-live="polite">
-        {checkFailed ? (
-          <p className="pricing-error">{checkFailed}</p>
+        {shown.state === "failed" ? (
+          <p className="pricing-error">{shown.message}</p>
         ) : issues === null ? (
           <p className="pricing-meta">Checking the draft…</p>
         ) : issues.length === 0 ? (

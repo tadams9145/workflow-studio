@@ -190,3 +190,24 @@ test("the server's problems are placed beside the block they name, the rest with
   assert.equal(placed.byNode.get("review"), undefined);
   assert.deepEqual(placed.general, [issues[1], issues[3]]);
 });
+
+test("a check is shown only for the exact draft the server checked", () => {
+  const spec = draft([rule, summary, review, save]);
+  const renamed = { ...spec, name: "Ticket desk 2" };
+  const issues = [{ code: "x", message: "A problem.", node_id: null, field: null }];
+  assert.deepEqual(ui.shownCheck(null, spec), { state: "checking" });
+  assert.deepEqual(ui.shownCheck({ spec, issues }, spec), { state: "checked", issues });
+  // An answer for an earlier draft is not shown for the one on screen.
+  assert.deepEqual(ui.shownCheck({ spec, issues }, renamed), { state: "checking" });
+  assert.deepEqual(ui.shownCheck({ spec, failed: "Offline." }, spec), {
+    state: "failed",
+    message: "Offline.",
+  });
+  assert.deepEqual(ui.shownCheck({ spec, failed: "Offline." }, renamed), { state: "checking" });
+});
+
+test("the builder is read-only while an action such as a save is in flight", () => {
+  assert.equal(ui.builderEditable(true, false), true);
+  assert.equal(ui.builderEditable(true, true), false);
+  assert.equal(ui.builderEditable(false, false), false);
+});
