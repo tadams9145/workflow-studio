@@ -369,3 +369,70 @@ def test_admission_can_reject_a_rule_after_retaining_the_intent(lab):
     ]
     assert row["outcome"] == "rejected"
     assert "type request may already have retained" in row["reason"]
+
+
+def _rehearse_while_workspace_changes(lab, monkeypatch, change):
+    from studio_lab import type_cases
+
+    workflow_id = "changing-during-rehearsal"
+    saved = lab.save(sample_type.pinned_document(workflow_id=workflow_id))
+    assert saved.status_code == 200, saved.text
+    run_cases = type_cases.run_cases
+
+    def run_then_change(*args):
+        results = run_cases(*args)
+        assert all(result.passed for result in results)
+        change(lab)
+        return results
+
+    monkeypatch.setattr(type_cases, "run_cases", run_then_change)
+    response = lab["analyst"].post(
+        f"/api/workflows/{workflow_id}/cases/test",
+        json={"revision": 1, "cases": [case.model_dump() for case in sample_type.PACK.cases]},
+    )
+    return (
+        response.status_code,
+        response.json().get("code"),
+        len(lab.studio.items("type_cases", TEAM)),
+    )
+
+
+def test_mid_rehearsal_rule_approval_withdrawal_discards_the_results(lab, monkeypatch):
+    outcome = _rehearse_while_workspace_changes(lab, monkeypatch, _withdraw_approval)
+    assert outcome == (409, "rule_unapproved", 0)
+
+
+def test_mid_rehearsal_operation_change_discards_the_results(lab, monkeypatch):
+    def replace_operation(lab):
+        operation = lab.studio.get("operation", sample_type.MODEL.id, TEAM)
+        operation["operation"]["label"] = "Changed ticket brief"
+        lab.studio.put("operation", sample_type.MODEL.id, TEAM, operation)
+
+    outcome = _rehearse_while_workspace_changes(lab, monkeypatch, replace_operation)
+    assert outcome == (409, "operation_revoked", 0)
+
+
+def test_unadmitted_key_is_bound_to_its_release_even_with_an_identical_form(lab, monkeypatch):
+    first = lab.active(sample_type.pinned_document(workflow_id="first-key-ticket"))
+    second = lab.active(sample_type.pinned_document(workflow_id="second-key-ticket"))
+    preparations = []
+
+    def prepare(service, team, actor, inputs):
+        preparations.append(actor)
+        if len(preparations) == 1:
+            raise Denied("source_pending", "Synthetic source is temporarily unavailable.", 409)
+
+    _replace_pack(monkeypatch, "ticket-review", before_submit=prepare)
+    requester = lab["requester"]
+    body = {"form": {}, "idempotency_key": "intent-release-binding"}
+    _refused(
+        requester.post(f"/api/releases/{first['id']}/requests", json=body), 409, "source_pending"
+    )
+    assert len(lab.studio.items("type_request", TEAM)) == 1
+    assert not lab.studio.items("run", TEAM)
+    before = documents(lab.studio)
+    response = requester.post(f"/api/releases/{second['id']}/requests", json=body)
+    assert response.status_code == 409, response.text
+    _refused(response, 409, "idempotency_conflict")
+    assert documents(lab.studio) == before
+    assert preparations == ["requester"]
