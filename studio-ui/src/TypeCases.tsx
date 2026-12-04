@@ -24,6 +24,12 @@ import {
   type TypeCaseState,
 } from "./type-cases";
 import { refusal } from "./type-refusals";
+import {
+  heldCaseEdits,
+  holdCaseEdits,
+  type HeldCaseEdits,
+  type HeldSlot,
+} from "./held-work";
 import type {
   FormField,
   ObservedField,
@@ -270,6 +276,7 @@ export function TypeCases({
   canAuthor,
   canPublish,
   onSubmit,
+  held,
 }: {
   api: TypesApi;
   workflowId: string;
@@ -278,6 +285,8 @@ export function TypeCases({
   canAuthor: boolean;
   canPublish: boolean;
   onSubmit: () => Promise<void>;
+  /** Where unrun case edits are kept while the person is on another view. */
+  held?: HeldSlot<HeldCaseEdits<TypeCase>>;
 }) {
   const [state, setState] = useState<TypeCaseState | null>(null);
   const [cases, setCases] = useState<TypeCase[]>([]);
@@ -286,23 +295,39 @@ export function TypeCases({
   const [error, setError] = useState("");
   const sequence = useRef(0);
 
-  const accept = useCallback((next: TypeCaseState) => {
-    setState(next);
-    setCases(next.cases);
-    setDirty(false);
-  }, []);
+  const accept = useCallback(
+    (next: TypeCaseState) => {
+      setState(next);
+      setCases(next.cases);
+      setDirty(false);
+      // The cases on screen are now the ones the server holds.
+      held?.drop();
+    },
+    [held],
+  );
 
   useEffect(() => {
     const current = ++sequence.current;
     setState(null);
     setError("");
     readCases(api, workflowId, revision)
-      .then((next) => current === sequence.current && accept(next))
+      .then((next) => {
+        if (current !== sequence.current) return;
+        // Edits made before the person left this view come back, still to be run.
+        const kept = held && heldCaseEdits(held, revision);
+        if (kept) {
+          setState(next);
+          setCases(kept);
+          setDirty(true);
+        } else accept(next);
+      })
       .catch(
         (failure: unknown) =>
           current === sequence.current && setError(refusal(failure).message),
       );
-  }, [api, workflowId, revision, accept]);
+    // Read once for each revision; the slot is looked at when the answer arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, workflowId, revision]);
 
   const act = async (kind: "run" | "confirm" | "submit", work: () => Promise<void>) => {
     setBusy(kind);
@@ -332,10 +357,14 @@ export function TypeCases({
       accept(await readCases(api, workflowId, revision));
     });
 
-  const edit = (index: number, next: TypeCase) => {
-    setCases((all) => all.map((item, i) => (i === index ? next : item)));
+  /** Changes the cases on screen; until they are run they are kept for this revision. */
+  const change = (next: TypeCase[]) => {
+    setCases(next);
     setDirty(true);
+    if (held) holdCaseEdits(held, revision, next);
   };
+  const edit = (index: number, next: TypeCase) =>
+    change(cases.map((item, i) => (i === index ? next : item)));
   const editable = canAuthor && !busy;
   const view = caseStateView(state, dirty);
 
@@ -364,10 +393,7 @@ export function TypeCases({
                 disabled={!editable}
                 canRemove={editable && cases.length > MIN_CASES}
                 onChange={(next) => edit(index, next)}
-                onRemove={() => {
-                  setCases((all) => all.filter((_, i) => i !== index));
-                  setDirty(true);
-                }}
+                onRemove={() => change(cases.filter((_, i) => i !== index))}
               />
             ))}
           </div>
@@ -377,10 +403,7 @@ export function TypeCases({
                 type="button"
                 variant="outline"
                 disabled={!editable || cases.length >= MAX_CASES}
-                onClick={() => {
-                  setCases((all) => [...all, newCase(type.form, all)]);
-                  setDirty(true);
-                }}
+                onClick={() => change([...cases, newCase(type.form, cases)])}
               >
                 <Plus aria-hidden /> Add case
               </Button>

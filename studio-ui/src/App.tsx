@@ -26,6 +26,7 @@ import { TypeRequester } from "./TypeRequester";
 import { typeEvidencePath, type TypeCaseRun } from "./type-cases";
 import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
+import { HeldWork } from "./held-work";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -411,6 +412,9 @@ function StudioApp() {
     [issues, setIssues] = useState<Issue[]>([]);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
+  // Work a person must not lose by visiting another view: requests whose outcome is unknown
+  // and unrun case edits. Memory only, for the signed-in identity only.
+  const heldWork = useRef(new HeldWork()).current;
   // The server's refusal of the last draft started from a certified type.
   const [typedRefusal, setTypedRefusal] = useState<Refusal | null>(null);
   const [workflowInputsOpen, setWorkflowInputsOpen] = useState(false);
@@ -1800,6 +1804,8 @@ function StudioApp() {
                   { access_code: accessCode },
                 );
                 csrf.current = session.csrf;
+                // What the previous person left held is not shown to the next.
+                heldWork.signOut();
                 setAccessCode("");
                 setShowAccessCode(false);
                 setIdentityOpen(false);
@@ -2077,6 +2083,7 @@ function StudioApp() {
                   onSubmit={async () => {
                     await publish();
                   }}
+                  held={heldWork.slot(reviewIdentity, `cases:${spec.id}`)}
                 />
               )}
               {pricingVersions.panel && (
@@ -2101,6 +2108,7 @@ function StudioApp() {
                   canSubmit={canSubmit}
                   releaseChanges={pricingVersions.changes}
                   openRun={openRunHistory}
+                  held={heldWork.slot(reviewIdentity, `request:${spec.id}`)}
                 />
               )}
               {(canActivate || canManageReleases) &&

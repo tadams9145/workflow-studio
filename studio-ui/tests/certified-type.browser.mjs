@@ -159,6 +159,12 @@ async function signIn(role, drop = () => false) {
   return page;
 }
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+/** Moves to another workspace view through the navigation rail. */
+const goTo = (page, name) =>
+  page
+    .getByRole("navigation", { name: "Workspace views" })
+    .getByRole("button", { name, exact: true })
+    .click();
 const failures = [];
 async function part(name, run) {
   try {
@@ -297,6 +303,13 @@ try {
     await age.fill("70");
     await caseGroup(2).getByRole("combobox", { name: "Severity" }).waitFor();
     await cases.getByText("Cases changed. Run them again to update results.").waitFor();
+    // Unrun edits are kept while the analyst looks at another view and comes back.
+    await goTo(analyst, "Run history");
+    await analyst.getByRole("heading", { name: "Ticket review blocks" }).waitFor({ state: "detached" });
+    await goTo(analyst, "Builder");
+    await caseGroup(2).waitFor({ timeout: 30000 });
+    assert.equal(await caseGroup(2).getByRole("textbox", { name: "Age in minutes" }).inputValue(), "70");
+    await cases.getByText("Cases changed. Run them again to update results.").waitFor();
     await button(cases, "Run cases").click();
     const aging = results().getByRole("row", { name: /aging-ticket/ });
     await aging.waitFor({ timeout: 60000 });
@@ -406,12 +419,33 @@ try {
       .waitFor({ timeout: 30000 });
     // The prepared request is kept exactly; only a retry is offered.
     assert.equal(await panel.getByRole("textbox", { name: "Age in minutes" }).isDisabled(), true);
-    await button(panel, "Retry same request").click();
+    // Leaving the form and coming back keeps the request whose outcome is unknown.
+    await goTo(requester, "Run history");
+    await requestPanel().waitFor({ state: "detached" });
+    await goTo(requester, "Builder");
+    await button(requestPanel(), "Retry same request").waitFor({ timeout: 30000 });
+    const kept = requestPanel().getByRole("textbox", { name: "Age in minutes" });
+    assert.equal(await kept.inputValue(), "12");
+    assert.equal(await kept.isDisabled(), true);
+    assert.equal(await button(requestPanel(), "Submit ticket review request").count(), 0);
+    assert.equal(await button(requestPanel(), "Start a new request").count(), 0);
+    await requestPanel()
+      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+      .waitFor();
+    await button(requestPanel(), "Retry same request").click();
     const status = requester.getByRole("region", { name: "Ticket review request status" });
     await status.waitFor({ timeout: 30000 });
     runId = (await status.getByText(/^Run run_/).innerText()).replace(/^Run /, "");
     await status.getByRole("heading", { name: "Awaiting review" }).waitFor({ timeout: 30000 });
     await status.getByText(/^A reviewer must decide by .* UTC\.$/).waitFor({ timeout: 30000 });
+    // Both sends carried the identical request, key included.
+    const sends = answers.filter(
+      (item) => item.role === "requester" && item.method === "POST" && /\/requests$/.test(item.path) && item.status === 202,
+    );
+    assert.equal(sends.length, 2);
+    assert.deepEqual(sends[1].sent, sends[0].sent);
+    assert.equal(sends[1].sent.idempotency_key, sends[0].sent.idempotency_key);
+    assert.deepEqual(sends[0].sent.form, { age_minutes: "12", severity: "critical", contract_tier: "standard" });
     // The retry answered with the run the lost request had started: there is only one.
     const runs = await studio("requester", "GET", "/api/runs");
     assert.deepEqual(

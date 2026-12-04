@@ -14,7 +14,14 @@ import {
   type TypeIntent,
 } from "./type-request";
 import type { Run } from "./types";
+import type { HeldSlot } from "./held-work";
 import type { TypesApi, WorkflowType } from "./workflow-types";
+
+/** A prepared request whose outcome is unknown, with what the requester was told about it. */
+export interface HeldRequest {
+  intent: TypeIntent;
+  message: string;
+}
 
 const statusLabels: Record<Run["status"], string> = {
   queued: "Queued",
@@ -38,8 +45,11 @@ export function TypeRequester({
   canSubmit,
   releaseChanges = 0,
   openRun,
+  held,
 }: {
   api: TypesApi;
+  /** Where a request whose outcome is unknown is kept while the person is on another view. */
+  held?: HeldSlot<HeldRequest>;
   workflowId: string;
   type: WorkflowType;
   canSubmit: boolean;
@@ -49,10 +59,14 @@ export function TypeRequester({
 }) {
   const { label, noun } = type.definition;
   const [values, setValues] = useState<FormValues>(() => formDefaults(type.form));
-  const [intent, setIntent] = useState<TypeIntent | null>(null);
+  // A request whose outcome is unknown, kept from an earlier visit, can only be retried.
+  const [restored] = useState(() => held?.get());
+  const [intent, setIntent] = useState<TypeIntent | null>(
+    restored?.intent ?? null,
+  );
   const [run, setRun] = useState<Run | null>(null);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(restored?.message ?? "");
   const [canRestart, setCanRestart] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const submitting = useRef(false);
@@ -81,10 +95,10 @@ export function TypeRequester({
     setSending(true);
     setError("");
     setCanRestart(false);
+    // A retry sends the request as it was prepared, with its key. A new request is prepared
+    // for the version that is active now; with none, nothing is sent.
+    let current = intent;
     try {
-      // A retry sends the request as it was prepared, with its key. A new request is prepared
-      // for the version that is active now; with none, nothing is sent.
-      let current = intent;
       if (!current) {
         const active = await lookUpActive();
         if (!active) {
@@ -101,11 +115,16 @@ export function TypeRequester({
         current = createTypeIntent(active.id, type.form, values);
         setIntent(current);
       }
-      setRun(await submitTypeIntent(api, current));
+      const answer = await submitTypeIntent(api, current);
+      held?.drop();
+      setRun(answer);
     } catch (failure) {
       const told = requestFailure(failure);
       setError(told.message);
       setCanRestart(told.startNew);
+      // Only a request whose outcome is unknown is kept; a refusal ends it.
+      if (told.lost && current) held?.hold({ intent: current, message: told.message });
+      else held?.drop();
       // Values the form does not allow were not recorded, so they may be corrected and sent anew.
       if (told.editAgain) setIntent(null);
     } finally {
