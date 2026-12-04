@@ -34,3 +34,18 @@ export function draftLabel(type: Described | undefined): string {
 export function historyTitle(type: Described | undefined): string {
   return `${type?.definition.label ?? "Certified workflow"} step history`;
 }
+
+/**
+ * Which run details a run gets: the pricing review's, another kind's, or none yet. A run with
+ * a pricing dossier waits until its release has been looked up (`checked`) and found to be, or
+ * not to be, the pricing review's (`pricing`), so only one kind is ever drawn and read.
+ */
+export function historyKind(
+  run: { release_id: string; inputs?: Record<string, unknown> | null },
+  checked: string | undefined,
+  pricing: string | undefined,
+): "pricing" | "other" | "unknown" {
+  if (!run.inputs?.dossier) return "other";
+  if (checked !== run.release_id) return "unknown";
+  return pricing === run.release_id ? "pricing" : "other";
+}

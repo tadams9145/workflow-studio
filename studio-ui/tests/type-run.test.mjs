@@ -100,3 +100,15 @@ test("the pricing run details render as before when no type is given", () => {
   assert.match(html, /Pricing step history/);
   assert.doesNotMatch(html, /Saved result/);
 });
+
+test("a run's kind is decided before any run details are drawn", () => {
+  const pricingRun = { release_id: "rel_p", inputs: { dossier: {} } };
+  const other = { release_id: "rel_t", inputs: { age_minutes: 12 } };
+  // A run with a dossier waits until its release is known to be, or not to be, the pricing review's.
+  assert.equal(ui.historyKind(pricingRun, undefined, undefined), "unknown");
+  assert.equal(ui.historyKind(pricingRun, "rel_other", undefined), "unknown");
+  assert.equal(ui.historyKind(pricingRun, "rel_p", "rel_p"), "pricing");
+  assert.equal(ui.historyKind(pricingRun, "rel_p", undefined), "other");
+  // A run without one is never the pricing review's.
+  assert.equal(ui.historyKind(other, undefined, undefined), "other");
+});

@@ -27,6 +27,7 @@ import {
 import { TypeBuilder } from "./TypeBuilder";
 import { TypeCaseResults, TypeCases } from "./TypeCases";
 import { TypeRequester } from "./TypeRequester";
+import { historyKind } from "./type-run";
 import {
   submissionBelongs,
   submissionContext,
@@ -742,15 +743,23 @@ function StudioApp() {
     subject: identity.subject,
   };
   const [pricingHistoryRelease, setPricingHistoryRelease] = useState<string>();
+  // The release last looked up for that, so no run details are drawn before it is known.
+  const [pricingHistoryChecked, setPricingHistoryChecked] = useState<string>();
   useEffect(() => {
     let current = true;
     if (view === "history" && run?.release_id && run.inputs?.dossier) {
       const id = run.release_id;
       void api<Release[]>("/releases").then(
-        (versions) => { if (current) setPricingHistoryRelease(
-          versions.find((v) => v.id === id && v.workflow_id === pricingWorkflowId)?.id,
-        ); },
-        () => { if (current) setPricingHistoryRelease(undefined); },
+        (versions) => { if (current) {
+          setPricingHistoryRelease(
+            versions.find((v) => v.id === id && v.workflow_id === pricingWorkflowId)?.id,
+          );
+          setPricingHistoryChecked(id);
+        } },
+        () => { if (current) {
+          setPricingHistoryRelease(undefined);
+          setPricingHistoryChecked(id);
+        } },
       );
     }
     return () => { current = false; };
@@ -3559,7 +3568,8 @@ function StudioApp() {
               {run && run.id === routeRunId && pricingHistoryRelease === run.release_id && (
                 <PricingRunDetails api={api} run={run} />
               )}
-              {run && run.id === routeRunId && pricingHistoryRelease !== run.release_id && (
+              {run && run.id === routeRunId &&
+                historyKind(run, pricingHistoryChecked, pricingHistoryRelease) === "other" && (
                 // Shown only once the run's frozen workflow is read and is of a certified type.
                 <PricingRunDetails api={api} run={run} typed={{ catalog: typeCatalog }} />
               )}
