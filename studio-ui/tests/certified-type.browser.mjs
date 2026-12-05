@@ -901,6 +901,13 @@ try {
       await page.getByText("Status could not be refreshed. Your submitted run remains available in Run history.").count(),
       0,
     );
+    // A refresh that is answered clears the refusal and shows the status again.
+    await button(page, "Refresh status").click();
+    await page.getByText(cannotOpen("This request's status")).waitFor({ state: "detached", timeout: 30000 });
+    await page
+      .getByRole("region", { name: "Ticket review request status" })
+      .getByRole("heading", { name: /Awaiting review|Queued|Running checks/ })
+      .waitFor({ timeout: 30000 });
     await page.context().close();
   });
 

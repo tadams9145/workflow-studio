@@ -92,6 +92,8 @@ export function useRequestProgress(
           setReviewStatus(statuses.current.entries.get(id) ?? null);
         }
         setReadError("");
+        // A read that is answered ends an earlier refusal.
+        setRefused(false);
         if (
           ["queued", "running", "recovering", "awaiting_review"].includes(
             next.status,
