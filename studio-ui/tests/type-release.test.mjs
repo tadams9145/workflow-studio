@@ -138,3 +138,15 @@ test("Activate is not offered on a typed version to a person who wrote or submit
   // The pricing review's panel is unchanged: without a type, what was visible stays visible.
   assert.equal(ui.activationOffered(true, undefined, published), true);
 });
+
+test("a typed version's submitter who is not among its authors is not offered Activate either", () => {
+  // The governance record keeps the authors and the submitter apart.
+  const submitted = { ...governance("published", ["analyst"]), publisher: "developer" };
+  assert.equal(ui.activationOffered(true, { subject: "developer" }, submitted), false);
+  assert.equal(
+    ui.activationNote(true, "developer", submitted),
+    "You wrote or submitted this version, so another person must activate it.",
+  );
+  assert.equal(ui.activationOffered(true, { subject: "release-owner" }, submitted), true);
+  assert.equal(ui.activationNote(true, "release-owner", submitted), null);
+});

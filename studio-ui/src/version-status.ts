@@ -201,15 +201,26 @@ export function panelHeading<T extends ListedVersion>(
  * Why the person on screen cannot activate a version that is waiting for activation, or null
  * when they may, or when it is not waiting. The server refuses activation all the same.
  */
+/**
+ * True when the person wrote or submitted the version. The governance record keeps its authors
+ * and its submitter (`publisher`) apart, and the submitter is not always among the authors.
+ */
+export function wroteOrSubmitted(
+  subject: string,
+  governance: { authors: readonly string[]; publisher?: string } | null,
+): boolean {
+  return !!governance && (governance.authors.includes(subject) || governance.publisher === subject);
+}
+
 export function activationNote(
   canActivate: boolean,
   subject: string,
-  governance: { status: string; authors: readonly string[] } | null,
+  governance: { status: string; authors: readonly string[]; publisher?: string } | null,
 ): string | null {
   if (governance?.status !== "published") return null;
   if (!canActivate)
     return "Your role cannot activate versions. A release owner activates this version after reading its evidence.";
-  if (governance.authors.includes(subject))
+  if (wroteOrSubmitted(subject, governance))
     return "You wrote or submitted this version, so another person must activate it.";
   return null;
 }
@@ -236,12 +247,12 @@ export function heldVersions<T>(held: HeldVersions<T>, key: string): T[] {
 
 /**
  * Whether Activate is offered. On a typed version it is not offered to a person who wrote or
- * submitted it, whom the server refuses. Without a type, what is visible stays offered.
+ * submitted it. Without a type, what is visible stays offered.
  */
 export function activationOffered(
   visible: boolean,
   typed: { subject: string } | undefined,
-  governance: { authors: readonly string[] } | null,
+  governance: { authors: readonly string[]; publisher?: string } | null,
 ): boolean {
-  return visible && !(typed && governance?.authors.includes(typed.subject));
+  return visible && !(typed && wroteOrSubmitted(typed.subject, governance));
 }
