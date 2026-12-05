@@ -359,6 +359,43 @@ try {
     await age().fill("0");
   });
 
+  await part("a rehearsal answering after a later one has finished keeps the newest edit", async () => {
+    const age = () => caseGroup(1).getByRole("textbox", { name: "Age in minutes" });
+    const rehearsalSent = (item) =>
+      item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test";
+    // A rehearsal runs to the end first, so no edits are held when the next ones begin.
+    let start = answers.length;
+    await button(cases, "Run cases").click();
+    await answered(rehearsalSent, start);
+    await cases.getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
+    await age().fill("61");
+    const first = holdNext(rehearsalSent);
+    await button(cases, "Run cases").click();
+    await first.seen;
+    await goTo(analyst, "Run history");
+    await goTo(analyst, "Builder");
+    await caseGroup(1).waitFor({ timeout: 30000 });
+    await age().fill("62");
+    // A second rehearsal runs to the end and releases the edits it ran.
+    let from = answers.length;
+    await cases.getByRole("status").getByText(/^Cases ran: /).waitFor({ state: "detached" }).catch(() => undefined);
+    await button(cases, "Run cases").click();
+    await answered(rehearsalSent, from);
+    await cases.getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
+    await age().fill("63");
+    // Now the first rehearsal answers.
+    from = answers.length;
+    first.release();
+    await answered(rehearsalSent, from);
+    await analyst.waitForTimeout(500);
+    await goTo(analyst, "Run history");
+    await goTo(analyst, "Builder");
+    await caseGroup(1).waitFor({ timeout: 30000 });
+    assert.equal(await age().inputValue(), "63");
+    // Put the case back as the rest of the journey expects it.
+    await age().fill("0");
+  });
+
   await part("an expectation is required, and its refusal is shown beside the field", async () => {
     await caseGroup(2).waitFor({ timeout: 30000 });
     assert.equal(await cases.getByText("Leave empty to state no expectation.").count(), 0);

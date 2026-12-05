@@ -139,13 +139,16 @@ export interface HeldCaseEdits<C> {
   generation: number;
 }
 
+// Edit generations come from one counter that never restarts, so a number once handed out is
+// never handed out again: an action holding an old one can never match a later edit.
+let editGenerations = 0;
+
 export function holdCaseEdits<C>(
   slot: HeldSlot<HeldCaseEdits<C>>,
   revision: number,
   cases: C[],
 ) {
-  const generation = (slot.get()?.generation ?? 0) + 1;
-  slot.hold({ revision, cases, generation });
+  slot.hold({ revision, cases, generation: ++editGenerations });
 }
 
 /** The generation of the edits held now, which an action records when it starts. */

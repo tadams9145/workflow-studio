@@ -147,3 +147,25 @@ test("only the action that owns the current edit generation may clear held edits
   assert.equal(ui.caseEditGeneration(slot), undefined);
   assert.equal(ui.releaseCaseEdits(slot, undefined), false);
 });
+
+test("an edit generation never repeats, so a rehearsal from before a release cannot clear a later edit", () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:analyst", "cases:ticket-desk");
+  ui.holdCaseEdits(slot, 2, [{ name: "first" }]);
+  const old = ui.caseEditGeneration(slot);
+  // A second rehearsal releases the edits it ran; the slot is then empty.
+  assert.equal(ui.releaseCaseEdits(slot, old), true);
+  // A new edit is held, and the first rehearsal answers late.
+  ui.holdCaseEdits(slot, 2, [{ name: "newest" }]);
+  assert.notEqual(ui.caseEditGeneration(slot), old);
+  assert.equal(ui.releaseCaseEdits(slot, old), false);
+  assert.deepEqual(ui.heldCaseEdits(slot, 2), [{ name: "newest" }]);
+  // Nor in another slot, or after signing in again.
+  const other = memory.slot("lab:analyst", "cases:other");
+  ui.holdCaseEdits(other, 1, []);
+  assert.notEqual(ui.caseEditGeneration(other), old);
+  memory.signOut();
+  const again = memory.slot("lab:analyst", "cases:ticket-desk");
+  ui.holdCaseEdits(again, 2, []);
+  assert.notEqual(ui.caseEditGeneration(again), old);
+});
