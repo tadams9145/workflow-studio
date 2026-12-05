@@ -39,6 +39,9 @@ export function Choice({
   label,
   placeholder = "Select…",
   disabled = false,
+  required,
+  invalid,
+  describedBy,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -46,10 +49,20 @@ export function Choice({
   label: string;
   placeholder?: string;
   disabled?: boolean;
+  /** Marks the choice as one that must be made. */
+  required?: boolean;
+  /** Marks the choice as refused, with `describedBy` naming the refusal shown beside it. */
+  invalid?: boolean;
+  describedBy?: string;
 }) {
   return (
     <SelectRoot value={value} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger aria-label={label}>
+      <SelectTrigger
+        aria-label={label}
+        aria-required={required ? "true" : undefined}
+        aria-invalid={invalid ? true : undefined}
+        aria-describedby={describedBy}
+      >
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent>

@@ -143,7 +143,7 @@ function FormInput({
   );
 }
 
-function TypeCaseRow({
+export function TypeCaseRow({
   item,
   index,
   type,
@@ -241,6 +241,9 @@ function TypeCaseRow({
                 label={label}
                 value={value}
                 disabled={disabled}
+                required
+                invalid={!!told}
+                describedBy={told ? toldId : undefined}
                 onChange={(next) => onChange(setExpected(item, field.name, next))}
                 items={field.choices}
               />
