@@ -45,14 +45,16 @@ export function valuesFromBody(
   );
 }
 
+/** A request for one version, with the key given when Submit was pressed, or a new one. */
 export function createTypeIntent(
   releaseId: string,
   fields: readonly FormField[],
   values: FormValues,
+  key: string = crypto.randomUUID(),
 ): TypeIntent {
   return {
     releaseId,
-    body: requestBody(fields, values, crypto.randomUUID()),
+    body: requestBody(fields, values, key),
   };
 }
 

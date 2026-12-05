@@ -21,6 +21,8 @@ export interface HeldSlot<T> {
   drop(): void;
   /** Calls `listener` after anything held changes; returns how to stop. */
   subscribe(listener: () => void): () => void;
+  /** True while the sign-in this slot was taken in has not ended. */
+  isCurrent(): boolean;
 }
 
 export class HeldWork {
@@ -67,6 +69,7 @@ export class HeldWork {
         this.listeners.add(listener);
         return () => this.listeners.delete(listener);
       },
+      isCurrent: current,
     };
   }
 
@@ -85,48 +88,145 @@ export function useHeld<T>(slot: HeldSlot<T>): T | undefined {
 }
 
 /**
- * One send of a prepared request. It is held while pending and while its outcome is unknown.
- * An acceptance or a refusal is held only until a form shows it, so a form opened again while
- * the answer was on its way still learns the outcome; then the form drops it.
+ * One request a person asked for, from the moment Submit was pressed: its values and key, and
+ * once the active version is known, the request itself. It is held for the sign-in it began in.
+ *
+ * - preparing: the active version is being looked up; nothing has been sent.
+ * - pending: the request has been sent and no answer has arrived.
+ * - unknown: no answer could be read as a refusal; only the same request may be sent again.
+ * - accepted, refused, ended: settled. Each is held only until a form shows it, then dropped.
+ *   Ended means nothing was sent (no active version, or the lookup failed).
  */
-export type HeldAttempt<I, R, F = unknown> = { id: number; intent: I } & (
+export type HeldAttempt<I, R, F = unknown, V = unknown> = {
+  id: number;
+  values: V;
+  key: string;
+  intent: I | null;
+} & (
+  | { state: "preparing" }
   | { state: "pending" }
   | { state: "unknown"; message: string }
   | { state: "accepted"; run: R }
   | { state: "refused"; message: string; failure: F }
+  | { state: "ended"; message: string }
 );
 export type AttemptOutcome<R, F = unknown> =
   | { state: "unknown"; message: string }
   | { state: "accepted"; run: R }
   | { state: "refused"; message: string; failure: F };
 
+// Attempt numbers come from one counter that never restarts.
 let attempts = 0;
 
-/** Holds a new send of `intent` as pending and returns its number. */
-export function beginAttempt<I, R, F>(
-  slot: HeldSlot<HeldAttempt<I, R, F>>,
-  intent: I,
-): number {
+/** True while an attempt stands in the form's way: preparing, pending, or its outcome unknown. */
+export function attemptOpen(attempt: { state: string } | undefined): boolean {
+  return (
+    attempt?.state === "preparing" ||
+    attempt?.state === "pending" ||
+    attempt?.state === "unknown"
+  );
+}
+
+/** True while attempt `id` is still the one held for the sign-in it began in. */
+export function holdsAttempt(slot: HeldSlot<{ id: number }>, id: number): boolean {
+  return slot.isCurrent() && slot.get()?.id === id;
+}
+
+/**
+ * Holds a new attempt the moment Submit is pressed, before anything is looked up or sent:
+ * preparing, or pending when its request is already prepared. Returns its number, or null when
+ * another attempt is still open, in which case nothing may start.
+ */
+export function startAttempt<I, R, F, V>(
+  slot: HeldSlot<HeldAttempt<I, R, F, V>>,
+  values: V,
+  key: string,
+  intent: I | null = null,
+): number | null {
+  if (!slot.isCurrent() || attemptOpen(slot.get())) return null;
   const id = ++attempts;
-  slot.hold({ id, intent, state: "pending" });
+  slot.hold(
+    intent
+      ? { id, values, key, intent, state: "pending" }
+      : { id, values, key, intent: null, state: "preparing" },
+  );
   return id;
 }
 
-/** Records the outcome of send `id`; an answer to any other send changes nothing. */
-export function settleAttempt<I, R, F>(
-  slot: HeldSlot<HeldAttempt<I, R, F>>,
+/** Moves a preparing attempt to pending with its request. Only the held attempt may move. */
+export function prepareAttempt<I, R, F, V>(
+  slot: HeldSlot<HeldAttempt<I, R, F, V>>,
+  id: number,
+  intent: I,
+): boolean {
+  const held = slot.get();
+  if (!holdsAttempt(slot, id) || held?.state !== "preparing") return false;
+  slot.hold({ id, values: held.values, key: held.key, intent, state: "pending" });
+  return true;
+}
+
+/** Ends a preparing attempt with nothing sent, so the form is free again. */
+export function endAttempt<I, R, F, V>(
+  slot: HeldSlot<HeldAttempt<I, R, F, V>>,
+  id: number,
+  message: string,
+): boolean {
+  const held = slot.get();
+  if (!holdsAttempt(slot, id) || held?.state !== "preparing") return false;
+  slot.hold({ id, values: held.values, key: held.key, intent: null, state: "ended", message });
+  return true;
+}
+
+/** Sends an unknown attempt's same request again, as a new attempt. Returns its number. */
+export function retryAttempt<I, R, F, V>(
+  slot: HeldSlot<HeldAttempt<I, R, F, V>>,
+): number | null {
+  const held = slot.get();
+  if (!slot.isCurrent() || held?.state !== "unknown" || !held.intent) return null;
+  const id = ++attempts;
+  slot.hold({ id, values: held.values, key: held.key, intent: held.intent, state: "pending" });
+  return id;
+}
+
+/** Records the answer to a pending attempt; an answer to any other attempt changes nothing. */
+export function settleAttempt<I, R, F, V>(
+  slot: HeldSlot<HeldAttempt<I, R, F, V>>,
   id: number,
   outcome: AttemptOutcome<R, F>,
 ): boolean {
   const held = slot.get();
-  if (!held || held.id !== id) return false;
-  slot.hold({ id, intent: held.intent, ...outcome } as HeldAttempt<I, R, F>);
+  if (!holdsAttempt(slot, id) || held?.state !== "pending") return false;
+  slot.hold({
+    id,
+    values: held.values,
+    key: held.key,
+    intent: held.intent,
+    ...outcome,
+  } as HeldAttempt<I, R, F, V>);
   return true;
 }
 
-/** True while a held send stands in the form's way: pending, or its outcome unknown. */
-export function attemptOpen(attempt: { state: string } | undefined): boolean {
-  return attempt?.state === "pending" || attempt?.state === "unknown";
+/** Thrown, before anything is sent, when the attempt a send belongs to is no longer held. */
+export class SendStopped extends Error {
+  constructor() {
+    super("The request was not sent, because it no longer belongs to the person signed in.");
+    this.name = "SendStopped";
+  }
+}
+
+/**
+ * The request function to send attempt `id` with: it sends only while that attempt is still
+ * held for the sign-in it began in, checked at the moment of sending.
+ */
+export function sendFor<Send extends (...args: never[]) => Promise<unknown>>(
+  slot: HeldSlot<{ id: number }>,
+  id: number,
+  send: Send,
+): Send {
+  return ((...args: Parameters<Send>) =>
+    holdsAttempt(slot, id)
+      ? send(...args)
+      : Promise.reject(new SendStopped())) as unknown as Send;
 }
 
 /**

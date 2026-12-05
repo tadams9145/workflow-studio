@@ -42,7 +42,7 @@ import {
 } from "./type-cases";
 import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
-import { HeldWork } from "./held-work";
+import { HeldWork, SendStopped } from "./held-work";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -431,6 +431,8 @@ function StudioApp() {
   // Work a person must not lose by visiting another view: requests whose outcome is unknown
   // and unrun case edits. Memory only, for the signed-in identity only.
   const heldWork = useRef(new HeldWork()).current;
+  // True while one identity is being exchanged for another.
+  const sessionChanging = useRef(false);
   // The server's refusal of the last draft started from a certified type.
   const [typedRefusal, setTypedRefusal] = useState<Refusal | null>(null);
   const [workflowInputsOpen, setWorkflowInputsOpen] = useState(false);
@@ -697,6 +699,14 @@ function StudioApp() {
     },
     [],
   );
+  // The request helper for the request forms: it sends nothing while the identity is being
+  // exchanged, checked at the moment of sending, since the session may then belong to someone
+  // else. The forms check, as they send, that their attempt still belongs to the sign-in.
+  const requestApi = useCallback(
+    (...args: Parameters<typeof api>) =>
+      sessionChanging.current ? Promise.reject(new SendStopped()) : api(...args),
+    [api],
+  ) as typeof api;
   const inBuilder = view === "build";
   const canRead = identity.permissions.includes("read");
   // The identity the offered types were last read for, and how many reads have started.
@@ -1900,14 +1910,22 @@ function StudioApp() {
                 return;
               }
               void work("Switching identity", async () => {
-                const session = await api<{ csrf: string }>(
-                  "/session/identity",
-                  "POST",
-                  { access_code: accessCode },
-                );
-                csrf.current = session.csrf;
-                // What the previous person left held is not shown to the next.
-                heldWork.signOut();
+                // From here until the previous person's held work has ended, no request form
+                // sends anything: the session may already be the next person's.
+                sessionChanging.current = true;
+                let session: { csrf: string };
+                try {
+                  session = await api<{ csrf: string }>(
+                    "/session/identity",
+                    "POST",
+                    { access_code: accessCode },
+                  );
+                  csrf.current = session.csrf;
+                  // What the previous person left held is not shown to the next.
+                  heldWork.signOut();
+                } finally {
+                  sessionChanging.current = false;
+                }
                 setAccessCode("");
                 setShowAccessCode(false);
                 setIdentityOpen(false);
@@ -2209,7 +2227,7 @@ function StudioApp() {
               {typedShown.request && (
                 <TypeRequester
                   key={identity.subject + spec.id}
-                  api={api}
+                  api={requestApi}
                   workflowId={spec.id}
                   type={typedType}
                   canSubmit={canSubmit}
@@ -2272,7 +2290,7 @@ function StudioApp() {
             {canSubmit && (
             <PricingRequester
               key={identity.subject}
-              api={api}
+              api={requestApi}
               canSubmit={canSubmit}
               releaseChanges={pricingVersions.changes}
               openRun={openRunHistory}

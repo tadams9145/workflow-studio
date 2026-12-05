@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,17 +14,25 @@ import { useActiveVersion, useRequestProgress } from "./request-progress";
 import type { Run } from "./types";
 import {
   attemptOpen,
-  beginAttempt,
+  endAttempt,
   HeldWork,
+  holdsAttempt,
+  prepareAttempt,
+  retryAttempt,
+  sendFor,
+  SendStopped,
   settleAttempt,
+  startAttempt,
   useHeld,
   type HeldAttempt,
   type HeldSlot,
 } from "./held-work";
 
 type PricingIntent = ReturnType<typeof createPricingIntent>;
-/** One send of a prepared pricing request, held across views until its outcome is shown. */
-export type HeldPricingRequest = HeldAttempt<PricingIntent, Run>;
+/** The price and status a requester asked for when Submit was pressed. */
+type PricingValues = { requested: string; opaStatus: OpaStatus };
+/** One pricing request from the moment Submit is pressed, held until its outcome is shown. */
+export type HeldPricingRequest = HeldAttempt<PricingIntent, Run, unknown, PricingValues>;
 
 const statusLabels: Record<Run["status"], string> = {
   queued: "Queued",
@@ -54,20 +62,27 @@ export function PricingRequester({
   // Without a place to hold work across views, the form holds its sends for itself.
   const [own] = useState(() => new HeldWork().slot<HeldPricingRequest>("", "request"));
   const slot = held ?? own;
-  // The latest send, pending or with its outcome unknown, observed while the form is open.
+  // The latest attempt, observed while the form is open: preparing, pending or unknown.
   const attempt = useHeld(slot);
   const open = attemptOpen(attempt) ? attempt : undefined;
+  const preparing = open?.state === "preparing";
   const pending = open?.state === "pending";
-  const [price, setPrice] = useState(attempt?.intent.requested ?? "120.00");
+  const [price, setPrice] = useState(attempt?.values.requested ?? "120.00");
   const [opaStatus, setOpaStatus] = useState<OpaStatus>(
-    attempt?.intent.opaStatus ?? "none",
+    attempt?.values.opaStatus ?? "none",
   );
   const [ownIntent, setIntent] = useState<PricingIntent | null>(null);
   const intent = open?.intent ?? ownIntent;
   const [run, setRun] = useState<Run | null>(null);
   const [ownProgress, setProgress] = useState("");
-  // A send still in flight from an earlier visit is shown as being submitted.
-  const progress = ownProgress || (pending ? "Submitting the case for review…" : "");
+  // An attempt still in flight from an earlier visit is shown at the step it has reached.
+  const progress =
+    ownProgress ||
+    (preparing
+      ? "Checking the active version…"
+      : pending
+        ? "Submitting the case for review…"
+        : "");
   const [ownError, setError] = useState("");
   const error = open?.state === "unknown" ? open.message : ownError;
   const [canRestart, setCanRestart] = useState(false);
@@ -81,7 +96,6 @@ export function PricingRequester({
       refresh,
       "Unable to check the active pricing review version.",
     );
-  const submitting = useRef(false);
   const runId = run?.id;
   const { review, reviewStatus, readError, clear } = useRequestProgress(
     api,
@@ -100,71 +114,97 @@ export function PricingRequester({
       setIntent(attempt.intent);
       setCanRestart(true);
       setError(attempt.message);
+    } else if (attempt?.state === "ended") {
+      // Nothing was sent; the form is free again.
+      slot.drop();
+      setError(attempt.message);
     }
   }, [attempt, slot]);
 
+  /**
+   * Sends attempt `id`. Each request it makes goes out only while the attempt is still held for
+   * the sign-in it began in, checked as it is sent; its answer is recorded only for that attempt.
+   */
+  const send = async (id: number, request: PricingIntent) => {
+    const report = (message: string) => {
+      if (holdsAttempt(slot, id)) setProgress(message);
+    };
+    try {
+      const answer = await submitPricingIntent(sendFor(slot, id, api), request, report);
+      settleAttempt(slot, id, { state: "accepted", run: answer });
+    } catch (failure) {
+      // Not sent, because the person who asked is no longer signed in here.
+      if (failure instanceof SendStopped) return;
+      const refused =
+        failure instanceof StudioRequestError && failure.outcome === "rejected";
+      const message = refused
+        ? failure.message
+        : "The request acknowledgement is unavailable. Retry the same request to recover its status.";
+      settleAttempt(
+        slot,
+        id,
+        refused
+          ? { state: "refused", message, failure }
+          : { state: "unknown", message },
+      );
+    } finally {
+      if (slot.isCurrent()) setProgress("");
+    }
+  };
+
   const submit = async () => {
-    if (
-      submitting.current ||
-      pending ||
-      !canSubmit ||
-      run ||
-      (!intent && !activeReleaseId)
-    )
+    if (open?.state === "unknown" && open.intent && canSubmit && !run) {
+      // An unknown outcome: only the same request, with its keys, is sent again.
+      setError("");
+      const id = retryAttempt(slot);
+      if (id !== null) await send(id, open.intent);
       return;
+    }
+    if (open || !canSubmit || run || (!intent && !activeReleaseId)) return;
+    if (intent) {
+      // A refused request offered again is sent exactly as it was prepared.
+      setError("");
+      setCanRestart(false);
+      const values = { requested: intent.requested, opaStatus: intent.opaStatus };
+      const id = startAttempt(slot, values, intent.submissionKey, intent);
+      if (id !== null) await send(id, intent);
+      return;
+    }
     const requested = price.trim();
     const normalized = requested.includes(".") ? requested : `${requested}.00`;
-    if (!intent && !/^(0|[1-9][0-9]{0,17})\.[0-9]{1,6}$/.test(normalized)) {
+    if (!/^(0|[1-9][0-9]{0,17})\.[0-9]{1,6}$/.test(normalized)) {
       setError("Enter a nonnegative price with up to six decimal places.");
       return;
     }
-    submitting.current = true;
+    // The attempt is held from this moment, before anything is looked up or sent.
+    const asked = { requested: normalized, opaStatus };
+    const key = crypto.randomUUID();
+    const id = startAttempt(slot, asked, key);
+    if (id === null) return;
     setError("");
     setCanRestart(false);
-    // A retry sends the request as it was prepared, with its keys. A new request is prepared
-    // for the version that is active now; with none, nothing is prepared or registered.
-    let current = intent;
-    try {
-      if (!current) {
-        setProgress("Checking the active version…");
-        const active = await lookUpActive();
-        if (!active) {
-          setError(
-            "The active version could not be checked, so nothing was submitted. Try again.",
-          );
-          return;
-        }
-        setLookupError("");
-        if (!active.id) {
-          setError("No version is active, so nothing was submitted.");
-          return;
-        }
-        current = createPricingIntent(active.id, normalized, opaStatus);
-        setIntent(current);
-      }
-      // The send is held as pending; only its own answer may settle it.
-      const id = beginAttempt(slot, current);
-      try {
-        const answer = await submitPricingIntent(api, current, setProgress);
-        settleAttempt(slot, id, { state: "accepted", run: answer });
-      } catch (failure) {
-        const refused =
-          failure instanceof StudioRequestError && failure.outcome === "rejected";
-        const message = refused
-          ? failure.message
-          : "The request acknowledgement is unavailable. Retry the same request to recover its status.";
-        settleAttempt(
-          slot,
-          id,
-          refused
-            ? { state: "refused", message, failure }
-            : { state: "unknown", message },
-        );
-      }
-    } finally {
-      submitting.current = false;
-      setProgress("");
+    // A new request is prepared for the version that is active now; with none, nothing is
+    // prepared or registered.
+    setProgress("Checking the active version…");
+    const active = await lookUpActive();
+    if (!holdsAttempt(slot, id)) return;
+    setProgress("");
+    if (!active) {
+      endAttempt(
+        slot,
+        id,
+        "The active version could not be checked, so nothing was submitted. Try again.",
+      );
+      return;
     }
+    setLookupError("");
+    if (!active.id) {
+      endAttempt(slot, id, "No version is active, so nothing was submitted.");
+      return;
+    }
+    const request = createPricingIntent(active.id, normalized, opaStatus, key);
+    if (!prepareAttempt(slot, id, request)) return;
+    await send(id, request);
   };
 
   const startNew = () => {

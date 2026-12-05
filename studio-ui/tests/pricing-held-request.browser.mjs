@@ -34,8 +34,10 @@ await browserTest(async (newPage) => {
           },
         };
       if (path === "/api/session/identity") {
-        state.subject = "second-requester";
-        return { json: { csrf: "fixture-second" } };
+        // Each synthetic code names its person; the second requester's names "second".
+        const code = request.postDataJSON().access_code;
+        state.subject = code.includes("second") ? "second-requester" : "requester";
+        return { json: { csrf: `fixture-${state.subject}` } };
       }
       if (path === "/api/pricing-review/example-input") {
         const fixture = packetFor(++sequence);
@@ -228,6 +230,131 @@ await browserTest(async (newPage) => {
     await goTo(desk.page, "Builder");
     await formOf(desk.page).getByRole("button", { name: "Submit pricing request" }).waitFor();
   });
+
+  /** Switches the page's synthetic identity with a code naming the person. */
+  const switchTo = async (page, code) => {
+    await page.getByRole("button", { name: "Switch fixture identity" }).click();
+    const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+    await dialog.getByLabel("Fixture access code").fill(code);
+    await dialog.getByRole("button", { name: "Use fixture identity" }).click();
+    await dialog.waitFor({ state: "hidden" });
+  };
+  /** The pricing form as a person sees it when nothing of theirs is held. */
+  const assertEmptyForm = async (page) => {
+    await page.goto(`${origin}/#/workflows/${workflowId}`);
+    const form = formOf(page);
+    await form.getByRole("button", { name: "Submit pricing request", disabled: false }).waitFor();
+    assert.equal(await form.getByLabel("Requested price (USD)").inputValue(), "120.00");
+    assert.equal(await form.getByRole("button", { name: "Retry same request" }).count(), 0);
+    assert.equal(await form.getByText(lost).count(), 0);
+    assert.equal(await form.getByRole("heading", { name: "Awaiting review" }).count(), 0);
+  };
+  /**
+   * A page whose next active-version lookup made after `arm` is held until released, and that
+   * counts every request it sends.
+   */
+  const heldLookup = async () => {
+    const desk = studio();
+    desk.state.failNext = false;
+    const { page, errors: seen } = await newPage("requester", ["read", "submit"], desk.respond);
+    errors.push(seen);
+    const posts = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET") posts.push(new URL(request.url()).pathname);
+    });
+    let hold = null;
+    await page.route("**/api/releases", async (route) => {
+      if (!hold) return route.fallback();
+      const current = hold;
+      hold = null;
+      current.arrived();
+      await current.released;
+      return route.fallback().catch(() => undefined);
+    });
+    return {
+      page,
+      posts,
+      arm: () => {
+        let arrived;
+        let release;
+        hold = {
+          arrived: () => arrived(),
+          released: new Promise((resolve) => (release = resolve)),
+        };
+        const seenLookup = new Promise((resolve) => (arrived = resolve));
+        return { seen: seenLookup, release: () => release() };
+      },
+    };
+  };
+  const sentHere = (desk) => desk.posts.filter((path) => path === "/api/submissions").length;
+
+  await part("a pricing request whose version is being looked up is held: a return offers no second submit", async () => {
+    const desk = await heldLookup();
+    await desk.page.goto(`${origin}/#/workflows/${workflowId}`);
+    const form = formOf(desk.page);
+    await form.getByRole("button", { name: "Submit pricing request", disabled: false }).waitFor();
+    await form.getByLabel("Requested price (USD)").fill("105.00");
+    const lookup = desk.arm();
+    await form.getByRole("button", { name: "Submit pricing request" }).click();
+    await lookup.seen;
+    await goTo(desk.page, "Run history");
+    await formOf(desk.page).waitFor({ state: "detached" });
+    await goTo(desk.page, "Builder");
+    const back = formOf(desk.page);
+    await back.getByText("Checking the active version…").waitFor();
+    assert.equal(
+      await back.getByRole("button", { name: "Submit pricing request", disabled: false }).count(),
+      0,
+    );
+    assert.equal(await back.getByLabel("Requested price (USD)").inputValue(), "105.00");
+    lookup.release();
+    await back.getByRole("heading", { name: "Awaiting review" }).waitFor();
+    await desk.page.waitForTimeout(1000);
+    assert.equal(sentHere(desk), 1, "one request in all");
+  });
+
+  await part("a pricing request whose version is being looked up is never sent once its person has left", async () => {
+    const desk = await heldLookup();
+    await desk.page.goto(`${origin}/#/workflows/${workflowId}`);
+    const form = formOf(desk.page);
+    await form.getByRole("button", { name: "Submit pricing request", disabled: false }).waitFor();
+    await form.getByLabel("Requested price (USD)").fill("105.00");
+    const lookup = desk.arm();
+    await form.getByRole("button", { name: "Submit pricing request" }).click();
+    await lookup.seen;
+    await switchTo(desk.page, "synthetic-second-requester");
+    lookup.release();
+    await desk.page.waitForTimeout(1500);
+    assert.deepEqual(
+      desk.posts.filter((path) => path !== "/api/session/identity"),
+      [],
+      "nothing was prepared, registered or sent",
+    );
+    await assertEmptyForm(desk.page);
+    // The first person signs back in: nothing of theirs is held, and still nothing was sent.
+    await switchTo(desk.page, "synthetic-first-requester");
+    await assertEmptyForm(desk.page);
+    assert.equal(sentHere(desk), 0);
+  });
+
+  for (const [ending, answer] of [
+    ["accepted", { status: 202, json: runFor(1) }],
+    ["lost", { status: 503, json: { code: "service_unavailable" } }],
+  ])
+    await part(`a sent pricing request answered (${ending}) after its person left shows nothing to the next`, async () => {
+      const desk = await heldSubmissions();
+      await desk.page.goto(`${origin}/#/workflows/${workflowId}`);
+      const form = formOf(desk.page);
+      await form.getByRole("button", { name: "Submit pricing request", disabled: false }).waitFor();
+      const arrived = desk.arrived();
+      await form.getByRole("button", { name: "Submit pricing request" }).click();
+      await arrived;
+      await switchTo(desk.page, "synthetic-second-requester");
+      desk.release(answer);
+      await desk.page.waitForTimeout(1500);
+      await assertEmptyForm(desk.page);
+      assert.equal(desk.sent.length, 1, "nothing more was sent for the first person");
+    });
 
   assert.deepEqual(errors.flat(), [], "no page errors");
   if (failures.length) {

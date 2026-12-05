@@ -20,17 +20,23 @@ import {
 import type { Run } from "./types";
 import {
   attemptOpen,
-  beginAttempt,
+  endAttempt,
   HeldWork,
+  holdsAttempt,
+  prepareAttempt,
+  retryAttempt,
+  sendFor,
+  SendStopped,
   settleAttempt,
+  startAttempt,
   useHeld,
   type HeldAttempt,
   type HeldSlot,
 } from "./held-work";
 import type { TypesApi, WorkflowType } from "./workflow-types";
 
-/** One send of a prepared typed request, held across views until its outcome is shown. */
-export type HeldRequest = HeldAttempt<TypeIntent, Run, RequestFailure>;
+/** One typed request from the moment Submit is pressed, held until its outcome is shown. */
+export type HeldRequest = HeldAttempt<TypeIntent, Run, RequestFailure, FormValues>;
 
 const statusLabels: Record<Run["status"], string> = {
   queued: "Queued",
@@ -70,19 +76,18 @@ export function TypeRequester({
   // Without a place to hold work across views, the form holds its sends for itself.
   const [own] = useState(() => new HeldWork().slot<HeldRequest>("", "request"));
   const slot = held ?? own;
-  // The latest send, pending or with its outcome unknown, observed while the form is open.
+  // The latest attempt, observed while the form is open: preparing, pending or unknown.
   const attempt = useHeld(slot);
   const open = attemptOpen(attempt) ? attempt : undefined;
-  const pending = open?.state === "pending";
+  // True while the active version is looked up for it, or it has been sent and not answered.
+  const busy = open?.state === "preparing" || open?.state === "pending";
   const [values, setValues] = useState<FormValues>(() =>
-    attempt ? valuesFromBody(type.form, attempt.intent.body) : formDefaults(type.form),
+    attempt ? attempt.values : formDefaults(type.form),
   );
   // A prepared request that was refused, kept on screen until a new one is started.
   const [refusedIntent, setRefusedIntent] = useState<TypeIntent | null>(null);
   const intent = open?.intent ?? refusedIntent;
   const [run, setRun] = useState<Run | null>(null);
-  // True while the active version is looked up for a new request, before it is sent.
-  const [sending, setSending] = useState(false);
   const [localError, setError] = useState("");
   // How the last send was refused; while one is open its outcome is not known.
   const [refusedFailure, setFailed] = useState<RequestFailure | null>(null);
@@ -90,7 +95,6 @@ export function TypeRequester({
     open?.state === "unknown" ? requestFailure(undefined) : open ? null : refusedFailure;
   const error = open?.state === "unknown" ? open.message : open ? "" : localError;
   const [refresh, setRefresh] = useState(0);
-  const submitting = useRef(false);
   // The submit button disappears once a request is answered; focus moves to its status.
   const statusHeading = useRef<HTMLHeadingElement>(null);
   const focusStatus = useRef(false);
@@ -115,8 +119,12 @@ export function TypeRequester({
     refresh,
     setRun,
   );
-  // A prepared request is shown exactly as it was sent.
-  const shown = intent ? valuesFromBody(type.form, intent.body) : values;
+  // A request asked for is shown exactly as it was asked for.
+  const shown = open
+    ? open.values
+    : refusedIntent
+      ? valuesFromBody(type.form, refusedIntent.body)
+      : values;
 
   // An answer that arrives, here or while the form was closed, is shown once and then dropped.
   useEffect(() => {
@@ -130,50 +138,25 @@ export function TypeRequester({
       setError(attempt.message);
       setFailed(attempt.failure);
       setRefusedIntent(attempt.intent);
+    } else if (attempt?.state === "ended") {
+      // Nothing was sent; the form is free again, with the values that were asked for.
+      slot.drop();
+      setValues(attempt.values);
+      setError(attempt.message);
     }
   }, [attempt, slot]);
 
-  const submit = async () => {
-    if (submitting.current || pending || !canSubmit || run || (!intent && !activeReleaseId))
-      return;
-    // A refused request is never sent again under its key.
-    if (requestActions(!!intent, failed).startNew) return;
-    submitting.current = true;
-    setSending(true);
-    setError("");
-    setFailed(null);
-    // A retry sends the request as it was prepared, with its key. A new request is prepared
-    // for the version that is active now; with none, nothing is sent.
-    let current = intent;
+  /**
+   * Sends attempt `id`. The send happens only while the attempt is still held for the sign-in
+   * it began in, checked as it is sent; its answer is recorded only for that same attempt.
+   */
+  const send = async (id: number, request: TypeIntent) => {
     try {
-      if (!current) {
-        const active = await lookUpActive();
-        if (!active) {
-          setError(
-            "The active version could not be checked, so nothing was submitted. Try again.",
-          );
-          return;
-        }
-        setLookupError("");
-        if (!active.id) {
-          setError("No version is active, so nothing was submitted.");
-          return;
-        }
-        current = createTypeIntent(active.id, type.form, values);
-      }
-    } finally {
-      setSending(false);
-      // Nothing was prepared, so nothing is in flight.
-      if (!current) submitting.current = false;
-    }
-    if (!current) return;
-    // The send is held as pending; only its own answer may settle it.
-    const id = beginAttempt(slot, current);
-    setRefusedIntent(null);
-    try {
-      const answer = await submitTypeIntent(api, current);
+      const answer = await submitTypeIntent(sendFor(slot, id, api), request);
       settleAttempt(slot, id, { state: "accepted", run: answer });
     } catch (failure) {
+      // Not sent, because the person who asked is no longer signed in here.
+      if (failure instanceof SendStopped) return;
       const told = requestFailure(failure);
       settleAttempt(
         slot,
@@ -182,10 +165,46 @@ export function TypeRequester({
           ? { state: "unknown", message: told.message }
           : { state: "refused", message: told.message, failure: told },
       );
-    } finally {
-      submitting.current = false;
-      setSending(false);
     }
+  };
+
+  const submit = async () => {
+    if (!canSubmit || run) return;
+    // An unknown outcome: only the same request, with its key, is sent again.
+    if (open?.state === "unknown" && open.intent) {
+      const id = retryAttempt(slot);
+      if (id !== null) await send(id, open.intent);
+      return;
+    }
+    // A refused request is never sent again under its key; a new one is started instead.
+    if (open || refusedIntent || requestActions(!!intent, failed).startNew) return;
+    if (!activeReleaseId) return;
+    // The attempt is held from this moment, before anything is looked up or sent.
+    const asked = values;
+    const key = crypto.randomUUID();
+    const id = startAttempt(slot, asked, key);
+    if (id === null) return;
+    setError("");
+    setFailed(null);
+    // A new request goes to the version that is active now; with none, nothing is sent.
+    const active = await lookUpActive();
+    if (!holdsAttempt(slot, id)) return;
+    if (!active) {
+      endAttempt(
+        slot,
+        id,
+        "The active version could not be checked, so nothing was submitted. Try again.",
+      );
+      return;
+    }
+    setLookupError("");
+    if (!active.id) {
+      endAttempt(slot, id, "No version is active, so nothing was submitted.");
+      return;
+    }
+    const request = createTypeIntent(active.id, type.form, asked, key);
+    if (!prepareAttempt(slot, id, request)) return;
+    await send(id, request);
   };
 
   const startNew = () => {
@@ -237,7 +256,7 @@ export function TypeRequester({
                     <Choice
                       label={field.label}
                       value={value}
-                      disabled={!!intent || sending || pending}
+                      disabled={!!intent || !!open}
                       onChange={change}
                       items={field.choices}
                     />
@@ -251,7 +270,7 @@ export function TypeRequester({
                       id={id}
                       inputMode={field.kind === "decimal" ? "decimal" : undefined}
                       value={value}
-                      disabled={!!intent || sending || pending}
+                      disabled={!!intent || !!open}
                       onChange={(event) => change(event.target.value)}
                     />
                   </>
@@ -263,7 +282,7 @@ export function TypeRequester({
             {!actions.startNew && (
               <Button
                 type="submit"
-                disabled={sending || pending || (!intent && !activeReleaseId)}
+                disabled={busy || (!intent && !activeReleaseId)}
               >
                 {actions.retry ? "Retry same request" : `Submit ${noun} request`}
               </Button>
@@ -289,7 +308,7 @@ export function TypeRequester({
           {lookupError}
         </p>
       )}
-      {(sending || pending) && (
+      {busy && (
         <p role="status">Submitting the request for review…</p>
       )}
       {error && (

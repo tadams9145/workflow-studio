@@ -1155,6 +1155,118 @@ try {
     }
   });
 
+  /** A fresh requester page on the ticket desk, ready to submit. */
+  const requestPage = async () => {
+    const page = await signIn("requester");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = () =>
+      page.locator("section", { has: page.getByRole("heading", { name: "Ticket review request", exact: true }) });
+    await panel()
+      .getByRole("button", { name: "Submit ticket review request", disabled: false })
+      .waitFor({ timeout: 30000 });
+    return { page, panel };
+  };
+  const lookup = (item) => item.method === "GET" && item.path === "/api/releases";
+  const requestSent = (age) => (item) =>
+    item.method === "POST" && /\/requests$/.test(item.path) && item.sent?.form?.age_minutes === age;
+  /** Switches the page's identity to `role` through the fixture's real sign-in. */
+  const switchTo = async (page, role) => {
+    await button(page, "Switch fixture identity").click();
+    const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+    await dialog.getByLabel("Fixture access code").fill(`synthetic-${role}-switch`);
+    await button(dialog, "Use fixture identity").click();
+    await dialog.waitFor({ state: "hidden", timeout: 30000 });
+  };
+  const openDesk = (page) =>
+    page.evaluate(() => {
+      window.location.hash = "#/workflows/ticket-desk";
+    });
+  /** The form as a person sees it when nothing of theirs is held. */
+  const assertEmptyForm = async (panel) => {
+    await panel()
+      .getByRole("button", { name: "Submit ticket review request", disabled: false })
+      .waitFor({ timeout: 30000 });
+    assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).inputValue(), "10");
+    assert.equal(await button(panel(), "Retry same request").count(), 0);
+    assert.equal(await panel().getByText("Submitting the request for review…").count(), 0);
+    assert.equal(await panel().getByText(/acknowledgement is unavailable/).count(), 0);
+  };
+
+  await part("a request whose version is being looked up is held: a return offers no second submit", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.role === "requester" && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("51");
+    await button(panel(), "Submit ticket review request").click();
+    await held.seen;
+    await goTo(page, "Run history");
+    await panel().waitFor({ state: "detached" });
+    await goTo(page, "Builder");
+    await panel().getByText("Submitting the request for review…").waitFor({ timeout: 30000 });
+    assert.equal(
+      await panel().getByRole("button", { name: "Submit ticket review request", disabled: false }).count(),
+      0,
+    );
+    assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).inputValue(), "51");
+    held.release();
+    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+    await page.waitForTimeout(1000);
+    assert.equal(answers.slice(from).filter(requestSent("51")).length, 1, "one request in all");
+    await page.context().close();
+  });
+
+  await part("a request whose version is being looked up is never sent once its person has left", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.role === "requester" && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("52");
+    await button(panel(), "Submit ticket review request").click();
+    await held.seen;
+    // Another person, who may also make requests, signs in on the same page.
+    await switchTo(page, "developer");
+    held.release();
+    await page.waitForTimeout(1500);
+    assert.equal(answers.slice(from).filter(requestSent("52")).length, 0, "nothing was sent");
+    await openDesk(page);
+    await assertEmptyForm(panel);
+    // The first person signs back in: nothing of theirs is held, and still nothing was sent.
+    await switchTo(page, "requester");
+    await openDesk(page);
+    await assertEmptyForm(panel);
+    assert.equal(answers.slice(from).filter((item) => item.method === "POST" && /\/requests$/.test(item.path)).length, 0);
+    await page.context().close();
+  });
+
+  for (const [ending, age, rewrite] of [
+    ["accepted", "53", undefined],
+    // Rewritten here: the Studio recorded the request, and its answer is lost on the way.
+    ["lost", "54", () => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } })],
+  ])
+    await part(`a sent request answered (${ending}) after its person left shows nothing to the next`, async () => {
+      const { page, panel } = await requestPage();
+      const from = answers.length;
+      const held = holdNext(requestSent(age));
+      await panel().getByRole("textbox", { name: "Age in minutes" }).fill(age);
+      await button(panel(), "Submit ticket review request").click();
+      const sent = await held.seen;
+      await switchTo(page, "developer");
+      const switched = answers.length;
+      held.release(rewrite);
+      await page.waitForTimeout(1500);
+      await openDesk(page);
+      await assertEmptyForm(panel);
+      assert.equal(await page.getByRole("region", { name: "Ticket review request status" }).count(), 0);
+      // Nothing more was sent for the first person after they left. The held request itself is
+      // logged when its answer is released, so it is not counted here.
+      const later = answers.slice(switched).filter((item) => item !== sent);
+      assert.equal(later.filter((item) => item.method === "POST" && /\/requests$/.test(item.path)).length, 0);
+      const runId = sent.body?.id;
+      if (runId)
+        assert.equal(later.filter((item) => item.path === `/api/runs/${runId}`).length, 0, "the run is not read for them");
+      assert.equal(answers.slice(from).filter(requestSent(age)).length, 1);
+      await page.context().close();
+    });
+
   await part("a draft missing a required block shows the server's problems where they belong", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-broken`);

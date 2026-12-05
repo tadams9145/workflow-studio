@@ -98,36 +98,78 @@ test("a slot from an earlier sign-in holds nothing, even when the same person si
   assert.equal(back.get(), undefined);
 });
 
-test("a request attempt is held while pending, and only that attempt may settle it", () => {
+test("a request attempt exists from the moment Submit is pressed, and moves only forward", () => {
   const memory = new ui.HeldWork();
   const slot = memory.slot("lab:requester", "request:ticket-desk");
   const seen = [];
   const stop = slot.subscribe(() => seen.push(slot.get()?.state ?? "none"));
-  const intent = { releaseId: "rel_1", body: { form: { age: "12" }, idempotency_key: "key-1" } };
-  const first = ui.beginAttempt(slot, intent);
-  assert.deepEqual(slot.get(), { id: first, intent, state: "pending" });
-  // No answer for another attempt changes it.
+  const values = { age_minutes: "12" };
+  const first = ui.startAttempt(slot, values, "key-1");
+  assert.deepEqual(slot.get(), { id: first, values, key: "key-1", intent: null, state: "preparing" });
+  assert.equal(ui.holdsAttempt(slot, first), true);
+  // While one is open, no other may start.
+  assert.equal(ui.startAttempt(slot, values, "key-2"), null);
+  // An answer cannot settle a request that was never sent.
+  assert.equal(ui.settleAttempt(slot, first, { state: "accepted", run: { id: "run_x" } }), false);
+  assert.equal(ui.retryAttempt(slot), null);
+  const intent = { releaseId: "rel_1", body: { form: values, idempotency_key: "key-1" } };
+  assert.equal(ui.prepareAttempt(slot, first + 100, intent), false, "another attempt's preparation");
+  assert.equal(ui.prepareAttempt(slot, first, intent), true);
+  assert.equal(slot.get().state, "pending");
+  assert.equal(ui.prepareAttempt(slot, first, intent), false, "prepared only once");
+  assert.equal(ui.endAttempt(slot, first, "Nothing sent."), false, "a sent request cannot end unsent");
+  assert.equal(ui.retryAttempt(slot), null, "no retry while pending");
   assert.equal(ui.settleAttempt(slot, first + 100, { state: "unknown", message: "Lost." }), false);
-  assert.equal(slot.get().state, "pending");
   assert.equal(ui.settleAttempt(slot, first, { state: "unknown", message: "Lost." }), true);
-  assert.deepEqual(slot.get(), { id: first, intent, state: "unknown", message: "Lost." });
-  // A retry is a new attempt with the same request; the earlier attempt's late answer is ignored.
-  const retry = ui.beginAttempt(slot, intent);
+  assert.equal(ui.settleAttempt(slot, first, { state: "accepted", run: {} }), false, "settled once");
+  assert.equal(ui.startAttempt(slot, values, "key-3"), null, "still open while unknown");
+  // A retry is a new send of the same request, with the same key.
+  const retry = ui.retryAttempt(slot);
   assert.notEqual(retry, first);
+  assert.deepEqual([slot.get().state, slot.get().intent, slot.get().key], ["pending", intent, "key-1"]);
+  assert.equal(ui.holdsAttempt(slot, first), false);
   assert.equal(ui.settleAttempt(slot, first, { state: "accepted", run: { id: "run_old" } }), false);
-  assert.equal(slot.get().state, "pending");
   assert.equal(ui.settleAttempt(slot, retry, { state: "accepted", run: { id: "run_1" } }), true);
   assert.deepEqual(slot.get().run, { id: "run_1" });
-  assert.deepEqual(seen, ["pending", "unknown", "pending", "accepted"]);
+  assert.deepEqual(seen, ["preparing", "pending", "unknown", "pending", "accepted"]);
   stop();
   slot.drop();
-  assert.equal(seen.length, 4, "no longer notified once unsubscribed");
-  // Whether a held attempt still stands in the form's way.
-  assert.equal(ui.attemptOpen({ state: "pending" }), true);
-  assert.equal(ui.attemptOpen({ state: "unknown" }), true);
-  assert.equal(ui.attemptOpen({ state: "accepted" }), false);
-  assert.equal(ui.attemptOpen({ state: "refused" }), false);
-  assert.equal(ui.attemptOpen(undefined), false);
+  assert.equal(seen.length, 5, "no longer notified once unsubscribed");
+  // Accepted or refused is not open: a new attempt may start.
+  const next = ui.startAttempt(slot, values, "key-4");
+  assert.equal(slot.get().state, "preparing");
+  // A lookup that finds nothing ends the attempt with nothing sent; the form is free again.
+  assert.equal(ui.endAttempt(slot, next, "No version is active, so nothing was submitted."), true);
+  assert.equal(slot.get().state, "ended");
+  assert.equal(ui.attemptOpen(slot.get()), false);
+  // A prepared request that is sent again after a refusal starts straight as pending.
+  slot.drop();
+  const again = ui.startAttempt(slot, values, "key-1", intent);
+  assert.deepEqual([slot.get().state, slot.get().intent], ["pending", intent]);
+  assert.equal(ui.holdsAttempt(slot, again), true);
+  for (const state of ["preparing", "pending", "unknown"])
+    assert.equal(ui.attemptOpen({ state }), true, state);
+  for (const state of ["accepted", "refused", "ended", undefined])
+    assert.equal(ui.attemptOpen(state && { state }), false, String(state));
+});
+
+test("after a sign-out or another sign-in, an attempt's continuations change nothing", () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:requester", "request:ticket-desk");
+  const intent = { releaseId: "rel_1", body: { form: {}, idempotency_key: "key-1" } };
+  const id = ui.startAttempt(slot, {}, "key-1");
+  memory.slot("lab:reviewer", "request:ticket-desk");
+  assert.equal(ui.holdsAttempt(slot, id), false);
+  assert.equal(ui.prepareAttempt(slot, id, intent), false);
+  assert.equal(ui.endAttempt(slot, id, "x"), false);
+  assert.equal(ui.settleAttempt(slot, id, { state: "accepted", run: {} }), false);
+  // The same person signing back in finds nothing held from before.
+  memory.signOut();
+  const again = memory.slot("lab:requester", "request:ticket-desk");
+  assert.equal(again.get(), undefined);
+  assert.equal(ui.holdsAttempt(again, id), false);
+  assert.equal(slot.isCurrent(), false);
+  assert.equal(again.isCurrent(), true);
 });
 
 test("only the action that owns the current edit generation may clear held edits", () => {
