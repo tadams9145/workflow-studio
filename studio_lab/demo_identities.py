@@ -91,5 +91,8 @@ def seed_demo(service: "Studio", team: str) -> None:
     from . import type_packs
 
     seed_local_roles(service, team)
-    pricing = type_packs.get("pricing-review")
-    type_packs.install(service, team, pricing, author="analyst", approver="release-owner")
+    for pack in type_packs.packs():
+        # Registering operations needs the right to author. A type that also ships rules
+        # needs the right to write rules, which the developer holds and the analyst does not.
+        author = "developer" if pack.rules else "analyst"
+        type_packs.install(service, team, pack, author=author, approver="release-owner")
