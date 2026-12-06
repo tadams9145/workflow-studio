@@ -1,0 +1,92 @@
+# Run a synthetic supplier onboarding review
+
+A requester chooses a fictional supplier record and enters proposed annual
+spend in whole US dollars. Studio reads the supplier's region, risk tier, and
+document status from a small set of sample records. A versioned rule recommends
+standard review, enhanced review, or return for missing documents. A reviewer
+reads the evidence and decides what happens.
+
+Missing documents take priority. With complete documents, elevated risk, the
+south region, or spend of at least $25,000 calls for enhanced review. Other
+requests receive a standard review recommendation. An optional scripted brief
+shows up as a draft in the review packet. The saved result contains the
+reviewed request, registry fields, and recommended route. It contains no draft.
+
+## Start from the SDK
+
+Use the local SDK and Studio runtime from a checkout or build that includes the
+supplier pack. Run these commands in a working directory with the
+`eva-workflow` command available.
+
+```sh
+eva-workflow init supplier-onboarding --template supplier-onboarding
+cd supplier-onboarding
+eva-workflow validate workflow.bundle.json
+eva-workflow test
+```
+
+The bundle carries the type definition, the pinned rule, and the operation
+fixtures. Validation reads those documents offline. The test command also uses
+the local Studio runtime. It runs the requests and exercises the reviewer
+decisions in temporary workspaces without opening a listener.
+
+| Case | Recommended route | Reviewer decision |
+| --- | --- | --- |
+| Standard below threshold | Standard review | Approve |
+| At the spend threshold | Enhanced review | Approve |
+| Elevated risk | Enhanced review | Approve |
+| South region | Enhanced review | Approve |
+| Missing documents | Return for missing documents | Return |
+
+Check for `"passed": true` and `"forbidden_attempts": 0`. The five request
+scenarios reach `awaiting_review`. The five review exercises finish as four
+`completed` runs and one `rejected` run. The latter is the API status for a
+returned request.
+
+## Follow the roles in a local demo workspace
+
+The developer supplies the sample operations and the rule. The release owner
+approves them under a separate identity during demo setup. A new revision of the
+rule would need its own approval.
+
+The supplier journey below is available through the local HTTP API. The browser
+on this revision still uses pricing-specific screens for the certified workflow
+journey. Use each role's signed-in session for the corresponding requests.
+
+1. As the analyst, find Supplier onboarding review in
+   `GET /api/workflow-types`. Read its form and starter cases at
+   `GET /api/workflow-types/supplier-onboarding`. Create your workflow at
+   `POST /api/workflow-types/supplier-onboarding/workflows` with a new ID, a name,
+   and `"optional": ["draft"]` or `"optional": []`.
+2. Read the draft's example cases and summary at
+   `GET /api/workflows/{id}/cases?revision=1`. Send the cases and revision to
+   `POST /api/workflows/{id}/cases/test`. Check each observed route. You need at
+   least three passing cases, including an approval and a return.
+3. Read what the workflow reads, who decides, and what it saves. Confirm the
+   revision, results digest, and summary digest at
+   `POST /api/workflows/{id}/cases/confirm`. Submit the revision at
+   `POST /api/workflows/{id}/publish`.
+4. As the release owner, read `GET /api/releases/{id}/evidence` and activate that
+   release at `POST /api/releases/{id}/activate`. Activation requires the
+   analyst's recorded evidence.
+5. As the requester, send the form and an idempotency key to
+   `POST /api/releases/{id}/requests`. For a standard review, use
+   `"form": {"supplier_id": "SUP-DEMO-01", "annual_spend": "24999"}`. To try
+   the missing-documents route, use `SUP-DEMO-03` and a new key.
+6. As the reviewer, read the waiting packet at `GET /api/reviews/{id}` and
+   approve or return it at `POST /api/reviews/{id}/decisions`. Send the packet
+   digest, a reason, a decision key, and `"decision": "approve"` or
+   `"decision": "reject"`. The requester can read the outcome at
+   `GET /api/runs/{id}`.
+
+The developer can call
+[`receive_approved(client, inbox_path, run_id)`](../examples/supplier_onboarding/consumer.py)
+with an SDK client signed in to read that run. The example checks the release
+and writes one row per approved run to a local SQLite inbox. Reading the same
+run again leaves the row intact. Pending and returned runs produce no row.
+The example writes no supplier records or purchase orders.
+
+[`build_bundle.py`](../examples/supplier_onboarding/build_bundle.py) builds the
+starter from the same pack Studio offers. The registry, spend threshold, and AI
+reply are simulated. The example uses no external records, model calls, or
+purchase system.
