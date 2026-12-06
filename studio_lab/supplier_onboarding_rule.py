@@ -99,6 +99,14 @@ def routing_rule() -> FrozenLogic:
             case("elevated-risk", "elevated", "north", 1000, True, "enhanced_review"),
             case("south-region", "standard", "south", 1000, True, "enhanced_review"),
             case(
+                "missing-standard-risk",
+                "standard",
+                "north",
+                1000,
+                False,
+                "return_missing_documents",
+            ),
+            case(
                 "missing-takes-priority",
                 "elevated",
                 "south",

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from eva_workflow_sdk import Client, WorkflowBundle
+from eva_workflow_sdk import Client, StudioRequestError, WorkflowBundle
 from eva_workflow_sdk.certified_types import carried
 from eva_workflow_sdk.client import Transport
 from eva_workflow_sdk.validation import validate
@@ -17,6 +17,7 @@ from eva_workflow_sdk.validation import validate
 from studio_lab import custom_logic, type_packs
 from studio_lab.api import create_app
 from studio_lab.demo_identities import PERMISSIONS, seed_demo
+from studio_lab.logic_engine import evaluate_definition
 from studio_lab.model_adapter import ScriptedAdapter
 from studio_lab.row_auth import disposable_store_key
 from studio_lab.runtime import Studio
@@ -86,6 +87,8 @@ def test_supplier_pack_is_discovered_and_offered_with_its_request_and_cases(lab:
     assert 4 <= len(body["cases"]) <= 6
     assert all(set(case["expected"]) == {"route"} for case in body["cases"])
     assert {case["expected_outcome"] for case in body["cases"]} == {"approved", "returned"}
+    review = next(role for role in body["definition"]["roles"] if role["role"] == "review")
+    assert "can choose a different outcome" in review["detail"]
 
 
 def test_supplier_journey_qualifies_activates_reviews_and_delivers_once(
@@ -97,6 +100,9 @@ def test_supplier_journey_qualifies_activates_reviews_and_delivers_once(
     assert draft["spec"]["id"] == WORKFLOW
     summary = read_cases(lab)["summary"]
     assert summary["reads"] and summary["decides"] and summary["saves"]
+    assert any("Save the reviewed supplier" in line for line in summary["saves"])
+    assert any("can choose a different outcome" in line for line in summary["access"])
+    assert any("approves or returns it" in line for line in summary["decides"])
     assert "choose-supplier-route" in str(summary["rules"])
     assert [block["label"] for block in summary["blocks"] if "(draft)" in block["label"]] == [
         "Draft a supplier brief (draft)"
@@ -109,8 +115,15 @@ def test_supplier_journey_qualifies_activates_reviews_and_delivers_once(
     proof = evidence.json()
     assert proof["release_digest"] == release["digest"]
     assert proof["confirmation"]["confirmed_by"] == "analyst"
-    assert len(proof["run"]["results"]) == 5
     assert all(result["passed"] for result in proof["run"]["results"])
+    assert {result["name"]: result["observed"]["route"] for result in proof["run"]["results"]} == {
+        "standard-below-threshold": "standard_review",
+        "enhanced-by-spend": "enhanced_review",
+        "enhanced-by-risk": "enhanced_review",
+        "enhanced-by-region": "enhanced_review",
+        "return-missing-documents": "return_missing_documents",
+        "return-missing-documents-standard": "return_missing_documents",
+    }
     _refused(lab["analyst"].post(f"{path}/activate"), 403, "permission_denied")
     activated = lab.activate(release["id"])
     assert activated.status_code == 200, activated.text
@@ -122,7 +135,8 @@ def test_supplier_journey_qualifies_activates_reviews_and_delivers_once(
     for supplier, spend, route, decision, status in (
         ("SUP-DEMO-01", "24999", "standard_review", "approve", "completed"),
         ("SUP-DEMO-02", "1000", "enhanced_review", "approve", "completed"),
-        ("SUP-DEMO-03", "30000", "return_missing_documents", "reject", "rejected"),
+        ("SUP-DEMO-05", "1000", "return_missing_documents", "reject", "rejected"),
+        ("SUP-DEMO-03", "30000", "return_missing_documents", "approve", "completed"),
     ):
         submitted = lab["requester"].post(
             f"{path}/requests",
@@ -136,7 +150,7 @@ def test_supplier_journey_qualifies_activates_reviews_and_delivers_once(
         lab.work()
         pending = lab.run(run_id)
         assert pending["status"] == "awaiting_review" and pending["result"] is None
-        assert not receive_approved(reader, destination, run_id)
+        assert receive_approved(reader, destination, run_id) == "pending"
         response = lab["reviewer"].get(f"/api/reviews/{pending['approval']['review_id']}")
         assert response.status_code == 200, response.text
         review = response.json()
@@ -162,11 +176,16 @@ def test_supplier_journey_qualifies_activates_reviews_and_delivers_once(
             assert done["result"]["fields"] == reviewed
             assert packet["fields"]["ai_summary"] not in str(done["result"])
             assert "ai_draft" not in done["result"]["origins"].values()
-            assert receive_approved(reader, destination, run_id)
-            received[run_id] = (done["result"]["receipt_id"], reviewed)
+            if route == "return_missing_documents":
+                assert done["result"]["fields"]["documents_complete"] is False
+                assert receive_approved(reader, destination, run_id) == "missing_documents"
+            else:
+                assert receive_approved(reader, destination, run_id) == "recorded"
+                assert receive_approved(reader, destination, run_id) == "already_recorded"
+                received[run_id] = (done["result"]["receipt_id"], reviewed)
         else:
             assert done["result"] is None
-        assert not receive_approved(reader, destination, run_id)
+            assert receive_approved(reader, destination, run_id) == "returned"
 
     history = lab["requester"].get("/api/runs")
     assert history.status_code == 200, history.text
@@ -246,6 +265,11 @@ def test_supplier_structure_refuses_unaccepted_drafts(lab: Lab, edit: str, code:
     saved = lab.save(spec, revision=1)
     assert saved.status_code == 200, saved.text
     _refused(lab.publish(WORKFLOW, 2), 422, "invalid_workflow")
+    client = Client(cast(Transport, lab["analyst"]))
+    with pytest.raises(StudioRequestError) as caught:
+        client.publish(WORKFLOW, 2)
+    assert caught.value.code == "invalid_workflow"
+    assert caught.value.outcome == "rejected"
 
 
 def test_missing_rule_approval_blocks_submission_and_activation(lab: Lab) -> None:
@@ -289,4 +313,34 @@ def test_exported_supplier_bundle_validates_with_only_the_sdk(
     assert workflow.id == WORKFLOW and definitions[0].id == TYPE
     assert not validate(
         workflow, {op.id: op for op in bundle.content.operations}, types=definitions
+    )
+
+
+def test_standard_risk_missing_documents_case_reaches_return_route(lab: Lab) -> None:
+    detail = lab["analyst"].get(TYPE_PATH)
+    assert detail.status_code == 200, detail.text
+    cases = detail.json()["cases"]
+    matching = [case for case in cases if case["name"] == "return-missing-documents-standard"]
+    assert len(matching) == 1
+    missing = matching[0]
+    assert missing["form"] == {"supplier_id": "SUP-DEMO-05", "annual_spend": "1000"}
+    assert missing["expected"] == {"route": "return_missing_documents"}
+    assert missing["expected_outcome"] == "returned" and missing["action"] == "reject"
+
+
+def test_rule_covers_low_spend_standard_risk_with_missing_documents() -> None:
+    from studio_lab.supplier_onboarding_rule import routing_rule
+
+    definition = routing_rule().definition
+    inputs = {
+        "risk_tier": "standard",
+        "region": "north",
+        "annual_spend": 1000,
+        "documents_complete": False,
+    }
+    expected = {"route": "return_missing_documents"}
+    assert evaluate_definition(definition, inputs)["outputs"] == expected
+    assert any(
+        case["inputs"] == inputs and case["expect"] == {"kind": "output", "outputs": expected}
+        for case in definition["cases"]
     )

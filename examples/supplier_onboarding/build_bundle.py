@@ -15,7 +15,12 @@ def starter_documents() -> tuple[WorkflowBundle, ReviewSuite]:
     kind = PACK.descriptor
     workflow = kind.templates()[0].model_copy(update={"certified_type": kind.pin()})
     cases = [
-        ReviewCase(name=case.name, inputs=build(PACK, case, EXAMPLE_TIME), exercise=case.action)
+        ReviewCase(
+            name=case.name,
+            inputs=build(PACK, case, EXAMPLE_TIME),
+            exercise=case.action,
+            expected_fields=case.expected if case.action == "approve" else {},
+        )
         for case in PACK.cases
     ]
     bundle = WorkflowBundle.build(

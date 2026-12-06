@@ -1,8 +1,9 @@
 # Supplier onboarding review
 
 This starter checks a fictional supplier record and recommends a route. A
-reviewer decides whether to approve or return the request. The optional
-scripted draft is visible to the reviewer and stays out of the saved result.
+reviewer decides whether to approve or return the request and can choose a
+different outcome. The optional scripted draft is visible to the reviewer
+and stays out of the saved result.
 
 Run `eva-workflow validate workflow.bundle.json` to check the pinned bundle
 offline. With the local Studio runtime installed, run `eva-workflow test` from

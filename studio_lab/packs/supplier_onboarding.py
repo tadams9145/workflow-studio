@@ -23,13 +23,16 @@ from ..supplier_onboarding_rule import REGIONS, RISK_TIERS, RULE_ID, routing_rul
 from ..type_packs import Choice, ExampleCase, FormField, ObservedField, TypePack
 
 DESCRIPTION = (
-    "Check a fictional supplier's registry record, recommend a route, and send it to a reviewer."
+    "Check a fictional supplier's registry record and recommend a route. "
+    "A person decides whether to approve or return the request."
 )
+_SAVE_LABEL = "Save the reviewed supplier"
 _SUPPLIERS = {
     "SUP-DEMO-01": ("Demo Supplier One", "north", "standard", True),
     "SUP-DEMO-02": ("Demo Supplier Two", "north", "elevated", True),
     "SUP-DEMO-03": ("Demo Supplier Three", "south", "elevated", False),
     "SUP-DEMO-04": ("Demo Supplier Four", "south", "standard", True),
+    "SUP-DEMO-05": ("Demo Supplier Five", "north", "standard", False),
 }
 _SUPPLIER_IDS: list[Scalar] = list(_SUPPLIERS)
 _DEFAULT_SUPPLIER = next(iter(_SUPPLIERS))
@@ -139,7 +142,7 @@ def _workflow(*, include_draft: bool) -> Workflow:
             Node(
                 id="save",
                 kind="publish",
-                label="Save the approved supplier",
+                label=_SAVE_LABEL,
                 bindings=fields,
                 position=Position(x=review_x + 290, y=150),
             ),
@@ -210,7 +213,10 @@ DESCRIPTOR = CertifiedType(
             role="review",
             node="review",
             label="Review the supplier request",
-            detail="A reviewer checks the record and decides whether to approve or return it.",
+            detail=(
+                "The reviewer can choose a different outcome from the recommended route "
+                "after checking the record."
+            ),
             kind="review",
             connect="Connect approval to the saved result.",
             draft_use="be added to the fields under review",
@@ -218,8 +224,8 @@ DESCRIPTOR = CertifiedType(
         TypeRole(
             role="save",
             node="save",
-            label="Save the approved supplier",
-            detail="Save the reviewed request and registry fields after approval.",
+            label=_SAVE_LABEL,
+            detail="Save the reviewed request and registry fields if the reviewer approves.",
             kind="publish",
             connect="Connect this block only to the reviewer's approval.",
             draft_use="be saved in the result",
@@ -257,6 +263,13 @@ PACK = TypePack(
         _case(
             "return-missing-documents", "SUP-DEMO-03", "30000", "return_missing_documents", "reject"
         ),
+        _case(
+            "return-missing-documents-standard",
+            "SUP-DEMO-05",
+            "1000",
+            "return_missing_documents",
+            "reject",
+        ),
     ),
     form=(
         FormField(
@@ -287,6 +300,7 @@ PACK = TypePack(
     build_input=_build_input,
     access_notes=(
         "Requesters choose a fictional registry record. No supplier account is needed.",
+        "The rule recommends a route. The reviewer can choose a different outcome.",
         "A reviewer needs review permission and must be someone other than the requester.",
     ),
 )

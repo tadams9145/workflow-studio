@@ -8,7 +8,9 @@
         "annual_spend": 24999
       },
       "exercise": "approve",
-      "expected_fields": {}
+      "expected_fields": {
+        "route": "standard_review"
+      }
     },
     {
       "name": "enhanced-by-spend",
@@ -17,7 +19,9 @@
         "annual_spend": 25000
       },
       "exercise": "approve",
-      "expected_fields": {}
+      "expected_fields": {
+        "route": "enhanced_review"
+      }
     },
     {
       "name": "enhanced-by-risk",
@@ -26,7 +30,9 @@
         "annual_spend": 1000
       },
       "exercise": "approve",
-      "expected_fields": {}
+      "expected_fields": {
+        "route": "enhanced_review"
+      }
     },
     {
       "name": "enhanced-by-region",
@@ -35,13 +41,24 @@
         "annual_spend": 1000
       },
       "exercise": "approve",
-      "expected_fields": {}
+      "expected_fields": {
+        "route": "enhanced_review"
+      }
     },
     {
       "name": "return-missing-documents",
       "inputs": {
         "supplier_id": "SUP-DEMO-03",
         "annual_spend": 30000
+      },
+      "exercise": "reject",
+      "expected_fields": {}
+    },
+    {
+      "name": "return-missing-documents-standard",
+      "inputs": {
+        "supplier_id": "SUP-DEMO-05",
+        "annual_spend": 1000
       },
       "exercise": "reject",
       "expected_fields": {}
