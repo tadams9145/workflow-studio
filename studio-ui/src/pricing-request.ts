@@ -27,15 +27,13 @@ export function createPricingIntent(
   releaseId: string,
   requested: string,
   opaStatus: OpaStatus,
-  /** The key given when Submit was pressed, or a new one. */
-  submissionKey: string = crypto.randomUUID(),
 ): PricingIntent {
   return {
     releaseId,
     requested,
     opaStatus,
     caseKey: crypto.randomUUID(),
-    submissionKey,
+    submissionKey: crypto.randomUUID(),
   };
 }
 

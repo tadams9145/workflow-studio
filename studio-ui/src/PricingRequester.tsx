@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { findActiveRelease } from "./active-release";
 import {
   createPricingIntent,
   pricingWorkflowId,
@@ -9,30 +10,16 @@ import {
   type OpaStatus,
   type PricingApi,
 } from "./pricing-request";
-import { requesterStatus, sinceOpened } from "./review-status";
-import { useActiveVersion, useRequestProgress } from "./request-progress";
-import type { Run } from "./types";
 import {
-  attemptOpen,
-  endAttempt,
-  HeldWork,
-  holdsAttempt,
-  prepareAttempt,
-  retryAttempt,
-  sendFor,
-  SendStopped,
-  settleAttempt,
-  startAttempt,
-  useHeld,
-  type HeldAttempt,
-  type HeldSlot,
-} from "./held-work";
-
-type PricingIntent = ReturnType<typeof createPricingIntent>;
-/** The price and status a requester asked for when Submit was pressed. */
-type PricingValues = { requested: string; opaStatus: OpaStatus };
-/** One pricing request from the moment Submit is pressed, held until its outcome is shown. */
-export type HeldPricingRequest = HeldAttempt<PricingIntent, Run, unknown, PricingValues>;
+  afterOwnRead,
+  afterStatusRead,
+  nothingHeld,
+  requesterStatus,
+  sinceOpened,
+  statusNotReported,
+  type ReviewStatusEntry,
+} from "./review-status";
+import type { ReviewRecord, Run } from "./types";
 
 const statusLabels: Record<Run["status"], string> = {
   queued: "Queued",
@@ -49,168 +36,209 @@ export function PricingRequester({
   canSubmit,
   releaseChanges = 0,
   openRun,
-  held,
 }: {
   api: PricingApi;
   canSubmit: boolean;
   /** How many times a version was suspended, restored or activated elsewhere on this screen. */
   releaseChanges?: number;
   openRun: (id: string) => void;
-  /** Where a request whose outcome is unknown is kept while the person is on another view. */
-  held?: HeldSlot<HeldPricingRequest>;
 }) {
-  // Without a place to hold work across views, the form holds its sends for itself.
-  const [own] = useState(() => new HeldWork().slot<HeldPricingRequest>("", "request"));
-  const slot = held ?? own;
-  // The latest attempt, observed while the form is open: preparing, pending or unknown.
-  const attempt = useHeld(slot);
-  const open = attemptOpen(attempt) ? attempt : undefined;
-  const preparing = open?.state === "preparing";
-  const pending = open?.state === "pending";
-  const [price, setPrice] = useState(attempt?.values.requested ?? "120.00");
-  const [opaStatus, setOpaStatus] = useState<OpaStatus>(
-    attempt?.values.opaStatus ?? "none",
-  );
-  const [ownIntent, setIntent] = useState<PricingIntent | null>(null);
-  const intent = open?.intent ?? ownIntent;
+  const [price, setPrice] = useState("120.00");
+  const [opaStatus, setOpaStatus] = useState<OpaStatus>("none");
+  const [intent, setIntent] = useState<ReturnType<
+    typeof createPricingIntent
+  > | null>(null);
   const [run, setRun] = useState<Run | null>(null);
-  const [ownProgress, setProgress] = useState("");
-  // An attempt still in flight from an earlier visit is shown at the step it has reached.
-  const progress =
-    ownProgress ||
-    (preparing
-      ? "Checking the active version…"
-      : pending
-        ? "Submitting the case for review…"
-        : "");
-  const [ownError, setError] = useState("");
-  const error = open?.state === "unknown" ? open.message : ownError;
+  const [review, setReview] = useState<ReviewRecord | null>(null);
+  const [reviewStatus, setReviewStatus] = useState<ReviewStatusEntry | null>(
+    null,
+  );
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
   const [canRestart, setCanRestart] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const { activeReleaseId, lookupError, setLookupError, lookUpActive } =
-    useActiveVersion(
-      api,
-      pricingWorkflowId,
-      canSubmit,
-      releaseChanges,
-      refresh,
-      "Unable to check the active pricing review version.",
-    );
+  // The active version as last looked up. A new request is prepared only for the version
+  // that is active when it is submitted, which is looked up again then.
+  const [activeReleaseId, setActiveReleaseId] = useState<string>();
+  const [lookupError, setLookupError] = useState("");
+  const lookups = useRef(0);
+  const submitting = useRef(false);
+  // What the status reads made on this screen have established, and how many have started.
+  const statuses = useRef(nothingHeld);
+  const statusReads = useRef(0);
   const runId = run?.id;
-  const { review, reviewStatus, readError, clear } = useRequestProgress(
-    api,
-    runId,
-    refresh,
-    setRun,
-  );
-
-  // An answer that arrives, here or while the form was closed, is shown once and then dropped.
-  useEffect(() => {
-    if (attempt?.state === "accepted") {
-      slot.drop();
-      setRun(attempt.run);
-    } else if (attempt?.state === "refused") {
-      slot.drop();
-      setIntent(attempt.intent);
-      setCanRestart(true);
-      setError(attempt.message);
-    } else if (attempt?.state === "ended") {
-      // Nothing was sent; the form is free again.
-      slot.drop();
-      setError(attempt.message);
-    }
-  }, [attempt, slot]);
 
   /**
-   * Sends attempt `id`. Each request it makes goes out only while the attempt is still held for
-   * the sign-in it began in, checked as it is sent; its answer is recorded only for that attempt.
+   * Looks the active version up: its ID, none, or null when it could not be checked. What the
+   * form shows follows the latest lookup to start, so an older answer never replaces it.
    */
-  const send = async (id: number, request: PricingIntent) => {
-    const report = (message: string) => {
-      if (holdsAttempt(slot, id)) setProgress(message);
-    };
-    try {
-      const answer = await submitPricingIntent(sendFor(slot, id, api), request, report);
-      settleAttempt(slot, id, { state: "accepted", run: answer });
-    } catch (failure) {
-      // Not sent, because the person who asked is no longer signed in here.
-      if (failure instanceof SendStopped) return;
-      const refused =
-        failure instanceof StudioRequestError && failure.outcome === "rejected";
-      const message = refused
-        ? failure.message
-        : "The request acknowledgement is unavailable. Retry the same request to recover its status.";
-      settleAttempt(
-        slot,
-        id,
-        refused
-          ? { state: "refused", message, failure }
-          : { state: "unknown", message },
-      );
-    } finally {
-      if (slot.isCurrent()) setProgress("");
-    }
+  const lookUpActive = async () => {
+    const number = ++lookups.current;
+    const active = await findActiveRelease(api, pricingWorkflowId).then(
+      (found) => ({ id: found?.id }),
+      () => null,
+    );
+    if (active && number === lookups.current) setActiveReleaseId(active.id);
+    return active;
   };
+  // The active version is looked up when the form opens, after any version's status is changed
+  // on this screen, and when the requester refreshes or starts a new request.
+  useEffect(() => {
+    if (!canSubmit) return;
+    let current = true;
+    void lookUpActive().then((active) => {
+      if (current)
+        setLookupError(
+          active ? "" : "Unable to check the active pricing review version.",
+        );
+    });
+    return () => {
+      current = false;
+    };
+  }, [api, canSubmit, releaseChanges, refresh]);
+
+  useEffect(() => {
+    if (!runId) return;
+    let current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    // Review status is optional. A server without it is not asked again until the requester
+    // refreshes. Any other failed read keeps what was last shown and is tried again on the
+    // next poll.
+    let statusOffered = true;
+    const settled = (reading: Promise<unknown>) =>
+      reading.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+    const read = async () => {
+      try {
+        const next = await api<Run>(`/runs/${runId}`);
+        if (!current) return;
+        setRun(next);
+        if (next.approval) {
+          const packet = await api<ReviewRecord>(
+            `/reviews/${next.approval.review_id}`,
+          );
+          if (!current) return;
+          setReview(packet);
+        }
+        const waiting = next.status === "awaiting_review" && next.approval;
+        if (!waiting) setReviewStatus(null);
+        else if (statusOffered) {
+          const id = waiting.review_id;
+          const number = ++statusReads.current;
+          const own = await settled(api<unknown>(`/review-status/${id}`));
+          if (!current) return;
+          statuses.current = afterOwnRead(
+            statuses.current,
+            id,
+            own,
+            number,
+            sinceOpened,
+          );
+          // Before any status read has succeeded, a review that is not found may mean a server
+          // without review status. Only the list tells: it is missing there too.
+          if (
+            "error" in own &&
+            statusNotReported(own.error) &&
+            !statuses.current.answered
+          ) {
+            const number = ++statusReads.current;
+            const list = await settled(api<unknown>("/review-status"));
+            if (!current) return;
+            statuses.current = afterStatusRead(
+              statuses.current,
+              list,
+              number,
+              sinceOpened,
+            );
+            statusOffered = statuses.current.reported;
+          }
+          setReviewStatus(statuses.current.entries.get(id) ?? null);
+        }
+        setReadError("");
+        if (
+          ["queued", "running", "recovering", "awaiting_review"].includes(
+            next.status,
+          )
+        ) {
+          timer = setTimeout(read, 2000);
+        }
+      } catch {
+        if (current)
+          setReadError(
+            "Status could not be refreshed. Your submitted run remains available in Run history.",
+          );
+      }
+    };
+    void read();
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [api, runId, refresh]);
 
   const submit = async () => {
-    if (open?.state === "unknown" && open.intent && canSubmit && !run) {
-      // An unknown outcome: only the same request, with its keys, is sent again.
-      setError("");
-      const id = retryAttempt(slot);
-      if (id !== null) await send(id, open.intent);
+    if (
+      submitting.current ||
+      !canSubmit ||
+      run ||
+      (!intent && !activeReleaseId)
+    )
       return;
-    }
-    if (open || !canSubmit || run || (!intent && !activeReleaseId)) return;
-    if (intent) {
-      // A refused request offered again is sent exactly as it was prepared.
-      setError("");
-      setCanRestart(false);
-      const values = { requested: intent.requested, opaStatus: intent.opaStatus };
-      const id = startAttempt(slot, values, intent.submissionKey, intent);
-      if (id !== null) await send(id, intent);
-      return;
-    }
     const requested = price.trim();
     const normalized = requested.includes(".") ? requested : `${requested}.00`;
-    if (!/^(0|[1-9][0-9]{0,17})\.[0-9]{1,6}$/.test(normalized)) {
+    if (!intent && !/^(0|[1-9][0-9]{0,17})\.[0-9]{1,6}$/.test(normalized)) {
       setError("Enter a nonnegative price with up to six decimal places.");
       return;
     }
-    // The attempt is held from this moment, before anything is looked up or sent.
-    const asked = { requested: normalized, opaStatus };
-    const key = crypto.randomUUID();
-    const id = startAttempt(slot, asked, key);
-    if (id === null) return;
+    submitting.current = true;
     setError("");
     setCanRestart(false);
-    // A new request is prepared for the version that is active now; with none, nothing is
-    // prepared or registered.
-    setProgress("Checking the active version…");
-    const active = await lookUpActive();
-    if (!holdsAttempt(slot, id)) return;
-    setProgress("");
-    if (!active) {
-      endAttempt(
-        slot,
-        id,
-        "The active version could not be checked, so nothing was submitted. Try again.",
+    try {
+      // A retry sends the request as it was prepared, with its keys. A new request is prepared
+      // for the version that is active now; with none, nothing is prepared or registered.
+      let current = intent;
+      if (!current) {
+        setProgress("Checking the active version…");
+        const active = await lookUpActive();
+        if (!active) {
+          setError(
+            "The active version could not be checked, so nothing was submitted. Try again.",
+          );
+          return;
+        }
+        setLookupError("");
+        if (!active.id) {
+          setError("No version is active, so nothing was submitted.");
+          return;
+        }
+        current = createPricingIntent(active.id, normalized, opaStatus);
+        setIntent(current);
+      }
+      setRun(await submitPricingIntent(api, current, setProgress));
+    } catch (failure) {
+      const refused =
+        failure instanceof StudioRequestError && failure.outcome === "rejected";
+      setCanRestart(refused);
+      setError(
+        refused
+          ? failure.message
+          : "The request acknowledgement is unavailable. Retry the same request to recover its status.",
       );
-      return;
+    } finally {
+      submitting.current = false;
+      setProgress("");
     }
-    setLookupError("");
-    if (!active.id) {
-      endAttempt(slot, id, "No version is active, so nothing was submitted.");
-      return;
-    }
-    const request = createPricingIntent(active.id, normalized, opaStatus, key);
-    if (!prepareAttempt(slot, id, request)) return;
-    await send(id, request);
   };
 
   const startNew = () => {
     setIntent(null);
     setRun(null);
-    clear();
+    setReview(null);
+    setReviewStatus(null);
+    setReadError("");
     setError("");
     setCanRestart(false);
     // The active version is looked up again for the new request.

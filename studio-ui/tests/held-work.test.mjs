@@ -36,7 +36,7 @@ test("held work belongs to the identity that left it", () => {
   memory.slot("lab:requester", "request:ticket-desk").hold(attempt);
   assert.equal(memory.slot("lab:requester", "request:ticket-desk").get(), attempt);
   // Another form of the same person holds nothing.
-  assert.equal(memory.slot("lab:requester", "request:finance-acr-demo-v1").get(), undefined);
+  assert.equal(memory.slot("lab:requester", "request:other-workflow").get(), undefined);
   // A different identity signing in sees nothing, and what was held is gone for good.
   assert.equal(memory.slot("lab:analyst", "request:ticket-desk").get(), undefined);
   assert.equal(memory.slot("lab:requester", "request:ticket-desk").get(), undefined);
