@@ -11,6 +11,7 @@ from studio_lab.api import create_app
 from studio_lab.contracts import Denied
 from studio_lab.demo_identities import PERMISSIONS, seed_demo
 from studio_lab.runtime import Studio
+from studio_tests.certified_support import offer
 from studio_tests.sample_type import rule
 from studio_tests.test_pricing_hosted import DEVELOPER
 from studio_tests.test_pricing_hosted import studio as hosted_studio  # noqa: F401
@@ -21,7 +22,9 @@ APPROVAL = f"{PATH}/versions/1/approval"
 
 
 @pytest.fixture
-def lab(tmp_path):
+def lab(tmp_path, monkeypatch):
+    # These tests count every rule in the workspace, so the offered types are fixed here.
+    offer(monkeypatch)
     with ExitStack() as stack:
         studio = Studio(tmp_path / "rules.sqlite")
         stack.callback(studio.close)

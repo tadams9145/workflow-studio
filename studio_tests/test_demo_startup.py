@@ -90,8 +90,10 @@ def test_a_seed_that_fails_part_way_leaves_no_workspace_behind(tmp_path, monkeyp
 def test_the_demo_installs_every_offered_type_with_two_different_people(tmp_path, monkeypatch):
     from studio_lab import custom_logic
     from studio_tests import sample_type
+    from studio_tests.certified_support import offer
 
-    sample_type.offer(monkeypatch)
+    # The pricing review and this one type, whatever else the Studio offers.
+    offer(monkeypatch, sample_type.PACK)
     studio = Studio(tmp_path / "types.sqlite")
     try:
         demo_identities.seed_demo(studio, "lab")
@@ -130,3 +132,31 @@ def test_the_sdk_offers_every_starter_folder_that_holds_a_bundle():
     assert list(starter.TEMPLATES) == with_bundle
     assert {"human-review", "pricing-review"} <= set(starter.TEMPLATES)
     assert "integration" not in starter.TEMPLATES
+
+
+def test_a_type_the_seeded_roles_may_not_install_is_left_uninstalled_and_the_rest_installed(
+    tmp_path, monkeypatch
+):
+    from studio_lab import custom_logic
+    from studio_tests import sample_type
+    from studio_tests.certified_support import offer
+
+    offer(monkeypatch, sample_type.PACK)
+    studio = Studio(tmp_path / "reduced.sqlite")
+    try:
+        demo_identities.seed_demo(studio, "lab")
+        studio.revoke("lab", "developer", "author_rule", actor="grant_admin")
+        # A second workspace in the same store, whose developer may not write rules.
+        demo_identities.seed_local_roles(studio, "other")
+        studio.revoke("other", "developer", "author_rule", actor="grant_admin")
+        demo_identities.seed_demo(studio, "other")
+        assert studio.get("operation", sample_type.MODEL.id, "other", required=False) is None
+        assert custom_logic.approved_rules(studio, "other") == {}
+        for part in pricing_packs()[0].operations:
+            assert studio.get("operation", part.id, "other")["status"] == "approved"
+        # Seeding again after the right was withdrawn changes nothing in the first workspace.
+        before = studio.db.total_changes
+        demo_identities.seed_demo(studio, "lab")
+        assert studio.db.total_changes == before
+    finally:
+        studio.close()

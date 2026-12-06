@@ -95,4 +95,11 @@ def seed_demo(service: "Studio", team: str) -> None:
         # Registering operations needs the right to author. A type that also ships rules
         # needs the right to write rules, which the developer holds and the analyst does not.
         author = "developer" if pack.rules else "analyst"
-        type_packs.install(service, team, pack, author=author, approver="release-owner")
+        try:
+            type_packs.install(service, team, pack, author=author, approver="release-owner")
+        except Denied as error:
+            if error.code != "permission_denied":
+                raise
+            # A workspace whose roles were changed by hand may no longer let these two people
+            # install a type. Its parts then stay uninstalled, so nothing of that type can be
+            # submitted or run, and every other type is still installed.
