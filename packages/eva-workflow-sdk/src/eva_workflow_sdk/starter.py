@@ -7,7 +7,21 @@ from .bundles import WorkflowBundle
 
 STARTER_BUNDLE = "workflow.bundle.json"
 STARTER_REVIEW_CASES = "review-cases.json"
-TEMPLATES = ("human-review", "pricing-review")
+
+
+def _templates() -> tuple[str, ...]:
+    """Every starter the SDK ships: each folder of templates that holds a starter bundle."""
+    root = files("eva_workflow_sdk").joinpath("templates")
+    return tuple(
+        sorted(
+            folder.name
+            for folder in root.iterdir()
+            if folder.is_dir() and folder.joinpath(STARTER_BUNDLE).is_file()
+        )
+    )
+
+
+TEMPLATES = _templates()
 
 
 def init_project(destination: Path, template: str) -> WorkflowBundle:

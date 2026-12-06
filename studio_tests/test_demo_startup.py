@@ -85,3 +85,48 @@ def test_a_seed_that_fails_part_way_leaves_no_workspace_behind(tmp_path, monkeyp
     with pytest.raises(SystemExit, match="refused the seed"):
         seed.main()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_demo_installs_every_offered_type_with_two_different_people(tmp_path, monkeypatch):
+    from studio_lab import custom_logic
+    from studio_tests import sample_type
+
+    sample_type.offer(monkeypatch)
+    studio = Studio(tmp_path / "types.sqlite")
+    try:
+        demo_identities.seed_demo(studio, "lab")
+        for pack in (sample_type.PACK, *pricing_packs()):
+            for part in pack.operations:
+                ownership = studio.get("operation_governance", part.id, "lab")
+                assert studio.get("operation", part.id, "lab")["status"] == "approved"
+                assert ownership["approved_by"] == "release-owner"
+                assert ownership["registered_by"] != ownership["approved_by"]
+        rule = sample_type.rule(1)
+        assert custom_logic.approved_rules(studio, "lab") == {(rule.id, 1): rule.digest}
+        before = studio.db.total_changes
+        demo_identities.seed_demo(studio, "lab")
+        assert studio.db.total_changes == before
+    finally:
+        studio.close()
+
+
+def pricing_packs():
+    from studio_lab import type_packs
+
+    return [pack for pack in type_packs.packs() if pack.descriptor.id == "pricing-review"]
+
+
+def test_the_sdk_offers_every_starter_folder_that_holds_a_bundle():
+    from importlib.resources import files
+
+    from eva_workflow_sdk import starter
+
+    root = files("eva_workflow_sdk").joinpath("templates")
+    with_bundle = sorted(
+        folder.name
+        for folder in root.iterdir()
+        if folder.is_dir() and folder.joinpath(starter.STARTER_BUNDLE).is_file()
+    )
+    assert list(starter.TEMPLATES) == with_bundle
+    assert {"human-review", "pricing-review"} <= set(starter.TEMPLATES)
+    assert "integration" not in starter.TEMPLATES
