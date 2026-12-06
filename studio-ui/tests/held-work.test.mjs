@@ -9,7 +9,10 @@ const {
   outputFiles: [bundle],
 } = await build({
   stdin: {
-    contents: `export * from "./src/held-work.ts";`,
+    contents: `
+      export * from "./src/held-work.ts";
+      export { findActiveRelease } from "./src/active-release.ts";
+    `,
     resolveDir: root,
     loader: "ts",
   },
@@ -65,15 +68,23 @@ test("a slot taken for one identity stops working once another identity signs in
   assert.equal(memory.slot("lab:reviewer", "request:ticket-desk").get(), undefined);
 });
 
-test("unrun case edits are kept for their revision only", () => {
+test("unrun case edits are given back only to their own revision, and never dropped by another", () => {
   const memory = new ui.HeldWork();
   const slot = memory.slot("lab:analyst", "cases:ticket-desk");
   const cases = [{ name: "a" }];
   ui.holdCaseEdits(slot, 2, cases);
   assert.equal(ui.heldCaseEdits(slot, 2), cases);
-  // A new revision of the draft drops edits made to the earlier one.
+  // A late read for another revision neither sees nor drops them.
+  assert.equal(ui.heldCaseEdits(slot, 1), undefined);
   assert.equal(ui.heldCaseEdits(slot, 3), undefined);
+  assert.equal(ui.heldCaseEdits(slot, 2), cases);
+  // A release from another revision's rehearsal does not drop them either.
+  assert.equal(ui.releaseCaseEdits(slot, ui.caseEditGeneration(slot), 1), false);
+  assert.equal(ui.heldCaseEdits(slot, 2), cases);
+  // Edits made to a newer revision take the place of the older ones.
+  ui.holdCaseEdits(slot, 3, [{ name: "b" }]);
   assert.equal(ui.heldCaseEdits(slot, 2), undefined);
+  assert.deepEqual(ui.heldCaseEdits(slot, 3), [{ name: "b" }]);
 });
 
 test("a slot from an earlier sign-in holds nothing, even when the same person signs in again", () => {
@@ -210,4 +221,107 @@ test("an edit generation never repeats, so a rehearsal from before a release can
   const again = memory.slot("lab:analyst", "cases:ticket-desk");
   ui.holdCaseEdits(again, 2, []);
   assert.notEqual(ui.caseEditGeneration(again), old);
+});
+
+/** A request function that records every request it is asked to send. */
+const recorder = (answers = {}) => {
+  const sent = [];
+  const send = async (path, method = "GET") => {
+    sent.push(`${method} ${path}`);
+    if (path in answers) return typeof answers[path] === "function" ? answers[path]() : answers[path];
+    return {};
+  };
+  return { sent, send };
+};
+
+test("a chain of reads started in one sign-in sends nothing once another has begun", async () => {
+  const memory = new ui.HeldWork();
+  memory.slot("lab:requester", "request:ticket-desk");
+  const { sent, send } = recorder();
+  const chain = memory.ticket(send);
+  assert.equal(chain.holds(), true);
+  await chain.api("/releases");
+  // Another person signs in: the chain's next request is not sent.
+  memory.signOut();
+  memory.slot("lab:developer", "request:ticket-desk");
+  assert.equal(chain.holds(), false);
+  await assert.rejects(chain.api("/releases/rel_1/governance"), ui.SendStopped);
+  // Nor once the first person signs back in: the chain belongs to the earlier sign-in.
+  memory.signOut();
+  memory.slot("lab:requester", "request:ticket-desk");
+  await assert.rejects(chain.api("/releases/rel_1/governance"), ui.SendStopped);
+  assert.deepEqual(sent, ["GET /releases"]);
+});
+
+test("the active version lookup stops between its reads when the sign-in changes", async () => {
+  const memory = new ui.HeldWork();
+  memory.slot("lab:requester", "request:ticket-desk");
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { sent, send } = recorder({
+    // Listed without a status, so each version's governance is read next.
+    "/releases": () => held.then(() => [{ id: "rel_1", workflow_id: "ticket-desk", version: 1 }]),
+    "/releases/rel_1/governance": { status: "active" },
+  });
+  const chain = memory.ticket(send);
+  const lookup = ui.findActiveRelease(chain.api, "ticket-desk");
+  memory.signOut();
+  memory.slot("lab:developer", "request:ticket-desk");
+  release();
+  // The governance read was refused before it was sent, so the version is passed over.
+  assert.equal(await lookup, null);
+  assert.deepEqual(sent, ["GET /releases"]);
+});
+
+test("while an identity is being exchanged nothing is sent; a failed exchange recovers", async () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:requester", "request:ticket-desk");
+  const { sent, send } = recorder();
+  const chain = memory.ticket(send);
+  const preparing = ui.startAttempt(slot, { age: "1" }, "key-1");
+  memory.block();
+  assert.equal(chain.holds(), false);
+  assert.equal(slot.isCurrent(), false);
+  await assert.rejects(chain.api("/releases"), ui.SendStopped);
+  assert.equal(ui.prepareAttempt(slot, preparing, { releaseId: "rel_1" }), false);
+  assert.equal(ui.startAttempt(slot, {}, "key-x"), null);
+  // The exchange fails and the same person is still signed in: the chain may send again.
+  memory.unblock();
+  assert.equal(chain.holds(), true);
+  await chain.api("/releases");
+  assert.deepEqual(sent, ["GET /releases"]);
+  // What it held is recovered: an attempt that sent nothing ends, so the form is free again.
+  assert.equal(slot.get().state, "preparing");
+  memory.recover({ lost: "Lost.", unsent: "Nothing was submitted. Try again." });
+  assert.deepEqual([slot.get().state, slot.get().message], ["ended", "Nothing was submitted. Try again."]);
+});
+
+test("an attempt that sent its request before an exchange failed becomes unknown, never stuck", async () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:requester", "request:ticket-desk");
+  const { send } = recorder();
+  const intent = { releaseId: "rel_1", body: { idempotency_key: "key-1" } };
+  // One was sent; another was prepared but its send was refused while blocked.
+  const sentId = ui.startAttempt(slot, {}, "key-1", intent);
+  await ui.sendFor(slot, sentId, send)("/releases/rel_1/requests", "POST");
+  assert.equal(slot.get().sent, true);
+  memory.block();
+  memory.unblock();
+  memory.recover({ lost: "Lost.", unsent: "Nothing was submitted. Try again." });
+  assert.deepEqual([slot.get().state, slot.get().message], ["unknown", "Lost."]);
+  // Only the same request may then be sent again.
+  assert.notEqual(ui.retryAttempt(slot), null);
+  slot.drop();
+  const unsentId = ui.startAttempt(slot, {}, "key-2", intent);
+  memory.block();
+  await assert.rejects(ui.sendFor(slot, unsentId, send)("/releases/rel_1/requests", "POST"), ui.SendStopped);
+  memory.unblock();
+  memory.recover({ lost: "Lost.", unsent: "Nothing was submitted. Try again." });
+  assert.equal(slot.get().state, "ended");
+  // A completed exchange to another person ends everything held, and lifts the block.
+  memory.block();
+  memory.signOut();
+  const next = memory.slot("lab:developer", "request:ticket-desk");
+  assert.equal(next.isCurrent(), true);
+  assert.equal(next.get(), undefined);
 });

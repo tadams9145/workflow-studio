@@ -10,13 +10,19 @@ import {
 } from "./review-status";
 import type { ReviewRecord, Run } from "./types";
 import { readRefused } from "./type-refusals";
+import { SendStopped, type SignIn } from "./held-work";
+
+type Read = <T>(path: string) => Promise<T>;
+/** Begins a chain of reads bound to the sign-in it began in. */
+export type BindReads = () => SignIn<Read>;
 
 /**
- * Follows a submitted request: reads its run, its review and the review's status until the
- * run stops waiting, and again whenever `refresh` changes. The request forms share it.
+ * Follows a submitted typed request: reads its run, its review and the review's status until
+ * the run stops waiting, and again whenever `refresh` changes. Each round of reads is bound to
+ * the sign-in it began in: once that sign-in ends, it reads nothing more and changes nothing.
  */
 export function useRequestProgress(
-  api: <T>(path: string) => Promise<T>,
+  bind: BindReads,
   runId: string | undefined,
   refresh: number,
   setRun: (run: Run) => void,
@@ -45,16 +51,20 @@ export function useRequestProgress(
         (value) => ({ value }),
         (error: unknown) => ({ error }),
       );
+    const chain = bind();
+    const api = chain.api;
+    // Nothing is changed once the form has closed or the sign-in has ended.
+    const live = () => current && chain.holds();
     const read = async () => {
       try {
         const next = await api<Run>(`/runs/${runId}`);
-        if (!current) return;
+        if (!live()) return;
         setRun(next);
         if (next.approval) {
           const packet = await api<ReviewRecord>(
             `/reviews/${next.approval.review_id}`,
           );
-          if (!current) return;
+          if (!live()) return;
           setReview(packet);
         }
         const waiting = next.status === "awaiting_review" && next.approval;
@@ -63,7 +73,7 @@ export function useRequestProgress(
           const id = waiting.review_id;
           const number = ++statusReads.current;
           const own = await settled(api<unknown>(`/review-status/${id}`));
-          if (!current) return;
+          if (!live()) return;
           statuses.current = afterOwnRead(
             statuses.current,
             id,
@@ -80,7 +90,7 @@ export function useRequestProgress(
           ) {
             const number = ++statusReads.current;
             const list = await settled(api<unknown>("/review-status"));
-            if (!current) return;
+            if (!live()) return;
             statuses.current = afterStatusRead(
               statuses.current,
               list,
@@ -102,9 +112,10 @@ export function useRequestProgress(
           timer = setTimeout(read, 2000);
         }
       } catch (failure) {
-        if (current && readRefused(failure)) setRefused(true);
-        if (current)
-          setReadError(
+        // A read stopped because the sign-in ended is no failure of this person's to show.
+        if (failure instanceof SendStopped || !live()) return;
+        if (readRefused(failure)) setRefused(true);
+        setReadError(
             "Status could not be refreshed. Your submitted run remains available in Run history.",
           );
       }
@@ -114,7 +125,7 @@ export function useRequestProgress(
       current = false;
       clearTimeout(timer);
     };
-  }, [api, runId, refresh]);
+  }, [bind, runId, refresh]);
 
   /** Forgets what was read, for a new request. */
   const clear = useCallback(() => {
@@ -134,7 +145,7 @@ export function useRequestProgress(
  * changed on this screen, and when the requester refreshes or starts a new request.
  */
 export function useActiveVersion(
-  api: <T>(path: string) => Promise<T>,
+  bind: BindReads,
   workflowId: string,
   canSubmit: boolean,
   releaseChanges: number,
@@ -147,30 +158,34 @@ export function useActiveVersion(
   const lookups = useRef(0);
 
   /**
-   * Looks the active version up: its ID, none, or null when it could not be checked. What the
-   * form shows follows the latest lookup to start, so an older answer never replaces it.
+   * Looks the active version up with `chain`, so every read it makes, the governance reads
+   * after the list included, belongs to the sign-in that began it. Answers its ID, none, or
+   * null when it could not be checked, and whether it is still the latest lookup: what the form
+   * shows follows the latest lookup only, so an older answer never replaces it.
    */
-  const lookUpActive = async () => {
+  const lookUpActive = async (chain: SignIn<Read> = bind()) => {
     const number = ++lookups.current;
-    const active = await findActiveRelease(api, workflowId).then(
+    const active = await findActiveRelease(chain.api, workflowId).then(
       (found) => ({ id: found?.id }),
       () => null,
     );
-    if (active && number === lookups.current) setActiveReleaseId(active.id);
-    return active;
+    const latest = number === lookups.current && chain.holds();
+    if (active && latest) setActiveReleaseId(active.id);
+    return { active, latest };
   };
   useEffect(() => {
     if (!canSubmit) return;
     let current = true;
-    void lookUpActive().then((active) => {
-      if (current) setLookupError(active ? "" : unchecked);
+    void lookUpActive().then(({ active, latest }) => {
+      // An older lookup's answer, or its failure, is never shown over a newer one's.
+      if (current && latest) setLookupError(active ? "" : unchecked);
     });
     return () => {
       current = false;
     };
     // The lookup reads only the values listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, workflowId, canSubmit, releaseChanges, refresh]);
+  }, [bind, workflowId, canSubmit, releaseChanges, refresh]);
 
   return { activeReleaseId, lookupError, setLookupError, lookUpActive };
 }

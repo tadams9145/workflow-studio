@@ -28,6 +28,7 @@ import {
   type TypeCaseState,
 } from "./type-cases";
 import { cannotOpen, readRefused, refusal } from "./type-refusals";
+import { SendStopped, type SignIn } from "./held-work";
 import {
   caseEditGeneration,
   heldCaseEdits,
@@ -292,15 +293,21 @@ export function TypeCases({
   canPublish,
   onSubmit,
   held,
+  signIn,
 }: {
   api: TypesApi;
+  /** Begins a chain of requests bound to the sign-in it began in. */
+  signIn?: () => SignIn<TypesApi>;
   workflowId: string;
   revision: number;
   type: WorkflowType;
   canAuthor: boolean;
   canPublish: boolean;
-  /** Submits this revision for activation and answers with the version it became. */
-  onSubmit: () => Promise<{ version: number }>;
+  /**
+   * Submits this revision for activation with the given request function, which belongs to the
+   * sign-in the action began in, and answers with the version it became.
+   */
+  onSubmit: (api: TypesApi) => Promise<{ version: number }>;
   /** Where unrun case edits are kept while the person is on another view. */
   held?: HeldSlot<HeldCaseEdits<TypeCase>>;
 }) {
@@ -317,6 +324,11 @@ export function TypeCases({
   // Announced when results or a confirmation arrive.
   const [announced, setAnnounced] = useState("");
   const sequence = useRef(0);
+  // Each chain of requests is bound to the sign-in it began in.
+  const bind = useCallback(
+    () => (signIn ? signIn() : { api, holds: () => true }),
+    [signIn, api],
+  );
 
   const accept = useCallback(
     (next: TypeCaseState) => {
@@ -329,11 +341,15 @@ export function TypeCases({
 
   useEffect(() => {
     const current = ++sequence.current;
+    const chain = bind();
+    // The read belongs to this panel and this revision only: closing the panel ends it, so a
+    // late answer never touches what another panel or another revision holds.
+    const live = () => current === sequence.current && chain.holds();
     setState(null);
     setError("");
-    readCases(api, workflowId, revision)
+    readCases(chain.api, workflowId, revision)
       .then((next) => {
-        if (current !== sequence.current) return;
+        if (!live()) return;
         // Edits made before the person left this view come back, still to be run.
         const kept = held && heldCaseEdits(held, revision);
         if (kept) {
@@ -343,71 +359,95 @@ export function TypeCases({
         } else accept(next);
       })
       .catch((failure: unknown) => {
-        if (current !== sequence.current) return;
+        if (!live() || failure instanceof SendStopped) return;
         if (readRefused(failure)) setUnreadable(true);
         else setError(refusal(failure).message);
       });
+    return () => {
+      // Closing the panel ends its read.
+      sequence.current += 1;
+    };
     // Read once for each revision; the slot is looked at when the answer arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, workflowId, revision]);
+  }, [bind, workflowId, revision]);
 
-  const act = async (kind: "run" | "confirm" | "submit", work: () => Promise<void>) => {
+  /**
+   * Runs one action with a chain of requests bound to the sign-in it began in. Once that sign-in
+   * ends, the action sends nothing more and changes nothing on this panel.
+   */
+  const act = async (
+    kind: "run" | "confirm" | "submit",
+    work: (chain: SignIn<TypesApi>, live: () => boolean) => Promise<void>,
+  ) => {
+    const chain = bind();
+    const live = () => chain.holds();
     setBusy(kind);
     setError("");
     setSubmitted("");
     try {
-      await work();
+      await work(chain, live);
     } catch (failure) {
-      setError(refusal(failure).message);
+      if (live() && !(failure instanceof SendStopped)) setError(refusal(failure).message);
     } finally {
-      setBusy("");
+      if (live()) setBusy("");
     }
   };
 
   const run = () =>
-    act("run", async () => {
+    act("run", async (chain, live) => {
       const problems = caseProblems(cases);
       if (problems.length) throw new Error(problems.join(" "));
       // The edits this rehearsal runs; later edits, made meanwhile, are kept.
       const generation = held ? caseEditGeneration(held) : undefined;
       let next: TypeCaseState;
       try {
-        next = await runCases(api, workflowId, revision, cases);
+        next = await runCases(chain.api, workflowId, revision, cases);
       } catch (failure) {
         const told = refusal(failure);
-        setPlaced(expectationRefusals(told.code, told.message, cases, type.observed));
+        if (live())
+          setPlaced(expectationRefusals(told.code, told.message, cases, type.observed));
         throw failure;
       }
+      if (!live()) return;
       setPlaced(new Map());
-      if (held) releaseCaseEdits(held, generation);
+      // Only this revision's edits, and only the generation this rehearsal ran.
+      if (held) releaseCaseEdits(held, generation, revision);
       accept(next);
       if (next.run) setAnnounced(runAnnouncement(next.run));
     });
   const confirm = () =>
-    act("confirm", async () => {
+    act("confirm", async (chain, live) => {
       if (!state?.run) return;
       try {
-        accept(await confirmCases(api, workflowId, state));
+        const next = await confirmCases(chain.api, workflowId, state);
+        if (!live()) return;
+        accept(next);
         setAnnounced(CONFIRMED_ANNOUNCEMENT);
       } catch (failure) {
         // The results or summary changed elsewhere: show what is now held, to confirm afresh.
-        if (reloadsCases(refusal(failure).code))
-          accept(await readCases(api, workflowId, revision));
+        if (live() && reloadsCases(refusal(failure).code)) {
+          const reread = await readCases(chain.api, workflowId, revision);
+          if (live()) accept(reread);
+        }
         throw failure;
       }
     });
   const submit = () =>
-    act("submit", async () => {
+    act("submit", async (chain, live) => {
       try {
-        const release = await onSubmit();
-        setSubmitted(`Version ${release.version} submitted for activation.`);
+        const release = await onSubmit(chain.api);
+        if (live()) setSubmitted(`Version ${release.version} submitted for activation.`);
       } catch (failure) {
         // Something changed elsewhere: read the server's state again, then say why.
-        if (reloadsCases(refusal(failure).code))
-          accept(await readCases(api, workflowId, revision));
+        if (live() && reloadsCases(refusal(failure).code)) {
+          const reread = await readCases(chain.api, workflowId, revision);
+          if (live()) accept(reread);
+        }
         throw failure;
       }
-      accept(await readCases(api, workflowId, revision));
+      if (!live()) return;
+      const reread = await readCases(chain.api, workflowId, revision);
+      if (live()) accept(reread);
     });
 
   /** Changes the cases on screen; until they are run they are kept for this revision. */

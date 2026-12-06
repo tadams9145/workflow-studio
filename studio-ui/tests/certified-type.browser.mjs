@@ -151,6 +151,8 @@ async function signIn(signedIn, drop = () => false) {
       sent: body ? JSON.parse(body) : undefined,
       status: answer.status,
       body: answer.body,
+      // Which session's token the page sent with it.
+      csrf: request.headers()["x-studio-csrf"],
     };
     const hold = holds.find((item) => !item.used && item.test(record));
     if (hold) {
@@ -164,8 +166,10 @@ async function signIn(signedIn, drop = () => false) {
       record.status = answer.status;
     }
     answers.push(record);
-    if (url.pathname === "/api/session/identity" && answer.status === 200)
-      role = answer.body.subject;
+    // The Studio's own answer decides who is signed in now, whatever the page was given.
+    const signedIn = record.original ?? answer.body;
+    if (url.pathname === "/api/session/identity" && answer.status === 200 && signedIn?.subject)
+      role = signedIn.subject;
     if (drop(method, url.pathname, answer.status))
       return route.abort("connectionreset");
     return route.fulfill({ status: answer.status, json: answer.body }).catch(() => undefined);
@@ -1266,6 +1270,277 @@ try {
       assert.equal(answers.slice(from).filter(requestSent(age)).length, 1);
       await page.context().close();
     });
+
+  const requestsPosted = (from) =>
+    answers.slice(from).filter((item) => item.method === "POST" && /\/requests$/.test(item.path));
+  /** Starts an identity switch without waiting for its outcome. */
+  const startSwitch = async (page, code) => {
+    await button(page, "Switch fixture identity").click();
+    const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+    await dialog.getByLabel("Fixture access code").fill(code);
+    await button(dialog, "Use fixture identity").click();
+    return dialog;
+  };
+  const governanceRead = (item) => item.method === "GET" && /^\/api\/releases\/[^/]+\/governance$/.test(item.path);
+  // Rewritten here: the versions are listed without their status, so each one's governance is
+  // read next, as a list from an older Studio would make it.
+  const withoutStatus = (answer) => ({
+    body: answer.body.map(({ status: _status, ...item }) => item),
+  });
+
+  await part("2e: from the moment Submit is pressed the form shows and sends what was asked for", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.role === "requester" && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("57");
+    await button(panel(), "Submit ticket review request").click();
+    const lookupRecord = await held.seen;
+    const age = panel().getByRole("textbox", { name: "Age in minutes" });
+    assert.equal(await age.inputValue(), "57");
+    assert.equal(await age.isDisabled(), true);
+    assert.equal(await panel().getByRole("combobox", { name: "Severity" }).isDisabled(), true);
+    assert.equal(await panel().getByRole("textbox", { name: "Contract tier" }).isDisabled(), true);
+    held.release();
+    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+    const posted = requestsPosted(from);
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].sent.form.age_minutes, "57");
+    assert.equal(posted[0].csrf, lookupRecord.csrf, "sent with the same session as its lookup");
+    await page.context().close();
+  });
+
+  await part("2d: an older lookup's failure is not shown beside an accepted request", async () => {
+    const { page, panel } = await requestPage();
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("55");
+    await button(panel(), "Submit ticket review request").click();
+    const status = page.getByRole("region", { name: "Ticket review request status" });
+    await status.waitFor({ timeout: 30000 });
+    // Starting a new request looks the active version up; that lookup is held.
+    const older = holdNext((item) => item.role === "requester" && lookup(item));
+    await button(status, "Start a new request").click();
+    const olderRecord = await older.seen;
+    const from = answers.length;
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("56");
+    await button(panel(), "Submit ticket review request").click();
+    await status.waitFor({ timeout: 30000 });
+    // The older lookup now fails. Rewritten here: the Studio answered it.
+    const released = answers.length;
+    older.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await answered((item) => item === olderRecord, released);
+    await page.waitForTimeout(1000);
+    assert.equal(await page.getByText("Unable to check the active ticket review version.").count(), 0);
+    await status.waitFor();
+    const posted = requestsPosted(from);
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].sent.form.age_minutes, "56");
+    await page.context().close();
+  });
+
+  await part("2a: a lookup started by one person sends nothing more once another signs in", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.role === "requester" && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("58");
+    await button(panel(), "Submit ticket review request").click();
+    const heldRecord = await held.seen;
+    const theirs = heldRecord.csrf;
+    await switchTo(page, "developer");
+    const switched = answers.length;
+    held.release(withoutStatus);
+    await answered((item) => item === heldRecord, switched);
+    await page.waitForTimeout(1500);
+    const later = answers.slice(switched).filter((item) => item !== heldRecord);
+    assert.deepEqual(later.filter(governanceRead).map((item) => item.path), [], "no governance read");
+    assert.equal(requestsPosted(from).length, 0, "nothing was sent");
+    assert.deepEqual(
+      later.filter((item) => item.csrf === theirs).map((item) => `${item.method} ${item.path}`),
+      [],
+      "no request carried the first person's token after they left",
+    );
+    await page.context().close();
+  });
+
+  await part("2b: after a switch whose answer cannot be read, the session is read again first", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.role === "requester" && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("59");
+    await button(panel(), "Submit ticket review request").click();
+    const heldRecord = await held.seen;
+    const theirs = heldRecord.csrf;
+    // Rewritten here: the Studio switched to the developer, but its answer cannot be read.
+    const identity = holdNext((item) => item.path === "/api/session/identity");
+    await startSwitch(page, "synthetic-developer-switch");
+    const identityRecord = await identity.seen;
+    const exchanged = answers.length;
+    identity.release(() => ({ status: 200, body: "unreadable" }));
+    const reread = await answered((item) => item.method === "GET" && item.path === "/api/session", exchanged);
+    assert.equal(reread.body.subject, "developer");
+    held.release();
+    await page.getByText("developer", { exact: true }).first().waitFor({ timeout: 30000 });
+    await page.waitForTimeout(1500);
+    assert.equal(requestsPosted(from).length, 0, "nothing was sent");
+    // Every request after the session was read again carries the developer's token from that
+    // read, and none the requester's. The held lookup and switch were sent before.
+    const after = answers
+      .slice(answers.indexOf(reread) + 1)
+      .filter((item) => item !== heldRecord && item !== identityRecord && item.method !== "GET");
+    assert.deepEqual(
+      after.filter((item) => item.csrf !== reread.body.csrf).map((item) => `${item.method} ${item.path}`),
+      [],
+      "every later change was sent with the developer's own token",
+    );
+    assert.deepEqual(
+      answers
+        .slice(answers.indexOf(reread) + 1)
+        .filter((item) => item.csrf === theirs && item !== heldRecord && item !== identityRecord)
+        .map((item) => `${item.method} ${item.path}`),
+      [],
+      "no request carried the requester's token once the session was the developer's",
+    );
+    await page.context().close();
+  });
+
+  await part("2b: when who is signed in cannot be read, nothing is sent and sign-in is asked for", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.role === "requester" && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("60");
+    await button(panel(), "Submit ticket review request").click();
+    await held.seen;
+    // Rewritten here: neither the switch's answer nor the session read can be read.
+    const identity = holdNext((item) => item.path === "/api/session/identity");
+    const session = holdNext((item) => item.method === "GET" && item.path === "/api/session");
+    await startSwitch(page, "synthetic-developer-switch");
+    await identity.seen;
+    identity.release(() => ({ status: 200, body: "unreadable" }));
+    await session.seen;
+    session.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    held.release();
+    await page.getByRole("heading", { name: "Sign in to Workflow Studio" }).waitFor({ timeout: 30000 });
+    await page.getByText("Choose Switch fixture identity and enter the access code for your role.").waitFor();
+    await page.waitForTimeout(1500);
+    assert.equal(requestsPosted(from).length, 0, "nothing was sent");
+    await page.context().close();
+  });
+
+  await part("2b: a refused switch leaves a sent request unknown, retried with its key", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext(requestSent("61"));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("61");
+    await button(panel(), "Submit ticket review request").click();
+    const first = await held.seen;
+    // A code no role has: the Studio refuses the switch and the requester stays signed in.
+    const beforeSwitch = answers.length;
+    const dialog = await startSwitch(page, "synthetic-nobody-at-all");
+    await dialog.getByRole("alert").first().waitFor({ timeout: 30000 });
+    await dialog.press("Escape");
+    await panel()
+      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+      .waitFor({ timeout: 30000 });
+    held.release();
+    await answered((item) => item === first, 0);
+    assert.equal(await button(panel(), "Retry same request").isDisabled(), false);
+    await button(panel(), "Retry same request").click();
+    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+    const posted = requestsPosted(from);
+    assert.equal(posted.length, 2);
+    assert.deepEqual(posted[1].sent, posted[0].sent);
+    assert.equal(posted[1].body.id, posted[0].body.id);
+    // The retry was sent with the token of the requester's session as read again after the
+    // refused switch. This fixture gives each read its own token, so the two sends differ.
+    const reread = answers
+      .slice(beforeSwitch)
+      .find((item) => item.method === "GET" && item.path === "/api/session");
+    assert.equal(reread.body.subject, "requester");
+    assert.equal(posted[1].csrf, reread.body.csrf, "retried with the requester's own session");
+    assert.equal(posted[0].csrf, first.csrf);
+    await page.context().close();
+  });
+
+  await part("2b: a refused switch ends a request still being prepared, with nothing sent", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.role === "requester" && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("62");
+    await button(panel(), "Submit ticket review request").click();
+    await held.seen;
+    const dialog = await startSwitch(page, "synthetic-nobody-at-all");
+    await dialog.getByRole("alert").first().waitFor({ timeout: 30000 });
+    await dialog.press("Escape");
+    held.release();
+    await panel().getByText("Nothing was submitted. Try again.").waitFor({ timeout: 30000 });
+    await panel()
+      .getByRole("button", { name: "Submit ticket review request", disabled: false })
+      .waitFor({ timeout: 30000 });
+    assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).inputValue(), "62");
+    await page.waitForTimeout(1000);
+    assert.equal(requestsPosted(from).length, 0, "nothing was sent");
+    await page.context().close();
+  });
+
+  await part("2c: a stale cases read for an earlier revision does not erase a newer revision's edit", async () => {
+    const page = await signIn("analyst");
+    const casesRead = holdNext(
+      (item) => item.role === "analyst" && item.method === "GET" && item.path === "/api/workflows/ticket-desk/cases",
+    );
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const oldRead = await casesRead.seen;
+    await typeHeading(page).waitFor({ timeout: 30000 });
+    // A new revision is saved while the earlier revision's cases are still being read.
+    await page.getByRole("textbox", { name: "Description (optional)" }).fill("Saved again.");
+    await button(page, "Save draft").click();
+    await page.getByText("Draft saved in Studio.").waitFor({ timeout: 30000 });
+    const panel = page.locator("section", { has: page.getByRole("heading", { name: "Example cases", exact: true }) });
+    const age = () => panel.getByRole("group", { name: "Case 1", exact: true }).getByRole("textbox", { name: "Age in minutes" });
+    await age().waitFor({ timeout: 30000 });
+    await age().fill("85");
+    const from = answers.length;
+    casesRead.release();
+    await answered((item) => item === oldRead, from);
+    await page.waitForTimeout(500);
+    assert.equal(await age().inputValue(), "85");
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await age().waitFor({ timeout: 30000 });
+    assert.equal(await age().inputValue(), "85");
+    await age().fill("0");
+    await page.context().close();
+  });
+
+  await part("2a: a late refusal of one person's confirmation reads nothing for the next", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = page.locator("section", { has: page.getByRole("heading", { name: "Example cases", exact: true }) });
+    await button(panel, "Run cases").waitFor({ timeout: 30000 });
+    // Run the cases of this revision, so a summary is there to confirm.
+    await button(panel, "Run cases").click();
+    await panel.getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
+    const confirm = holdNext(
+      (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/confirm",
+    );
+    await button(panel, "I have read the summary and it does what I meant").click();
+    const confirmRecord = await confirm.seen;
+    await switchTo(page, "developer");
+    const switched = answers.length;
+    // Rewritten here: another window of the analyst's had run the cases again meanwhile.
+    confirm.release(() => ({
+      status: 409,
+      body: { code: "type_results_changed", message: "The case results changed. Review them again." },
+    }));
+    await answered((item) => item === confirmRecord, switched);
+    await page.waitForTimeout(1500);
+    assert.deepEqual(
+      answers
+        .slice(switched)
+        .filter((item) => item !== confirmRecord && item.path === "/api/workflows/ticket-desk/cases")
+        .map((item) => `${item.role} ${item.method} ${item.path}`),
+      [],
+      "the cases are not read again for the developer",
+    );
+    await page.context().close();
+  });
 
   await part("a draft missing a required block shows the server's problems where they belong", async () => {
     const page = await signIn("analyst");

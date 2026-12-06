@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Choice } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -32,6 +32,7 @@ import {
   useHeld,
   type HeldAttempt,
   type HeldSlot,
+  type SignIn,
 } from "./held-work";
 import type { TypesApi, WorkflowType } from "./workflow-types";
 
@@ -61,10 +62,16 @@ export function TypeRequester({
   releaseChanges = 0,
   openRun,
   held,
+  signIn,
 }: {
   api: TypesApi;
   /** Where a request whose outcome is unknown is kept while the person is on another view. */
   held?: HeldSlot<HeldRequest>;
+  /**
+   * Begins a chain of requests bound to the sign-in it began in. Without it, the form's
+   * requests are bound to nothing beyond the form itself.
+   */
+  signIn?: () => SignIn<TypesApi>;
   workflowId: string;
   type: WorkflowType;
   canSubmit: boolean;
@@ -73,6 +80,11 @@ export function TypeRequester({
   openRun: (id: string) => void;
 }) {
   const { label, noun } = type.definition;
+  // Each chain of requests is bound to the sign-in it began in.
+  const bind = useCallback(
+    () => (signIn ? signIn() : { api, holds: () => true }),
+    [signIn, api],
+  );
   // Without a place to hold work across views, the form holds its sends for itself.
   const [own] = useState(() => new HeldWork().slot<HeldRequest>("", "request"));
   const slot = held ?? own;
@@ -106,7 +118,7 @@ export function TypeRequester({
   }, [run]);
   const { activeReleaseId, lookupError, setLookupError, lookUpActive } =
     useActiveVersion(
-      api,
+      bind,
       workflowId,
       canSubmit,
       releaseChanges,
@@ -114,7 +126,7 @@ export function TypeRequester({
       `Unable to check the active ${noun} version.`,
     );
   const { review, reviewStatus, readError, refused, clear } = useRequestProgress(
-    api,
+    bind,
     run?.id,
     refresh,
     setRun,
@@ -150,9 +162,10 @@ export function TypeRequester({
    * Sends attempt `id`. The send happens only while the attempt is still held for the sign-in
    * it began in, checked as it is sent; its answer is recorded only for that same attempt.
    */
-  const send = async (id: number, request: TypeIntent) => {
+  const send = async (id: number, request: TypeIntent, chain: SignIn<TypesApi>) => {
     try {
-      const answer = await submitTypeIntent(sendFor(slot, id, api), request);
+      // Sent only while both the attempt and the sign-in it began in still hold.
+      const answer = await submitTypeIntent(sendFor(slot, id, chain.api), request);
       settleAttempt(slot, id, { state: "accepted", run: answer });
     } catch (failure) {
       // Not sent, because the person who asked is no longer signed in here.
@@ -173,13 +186,15 @@ export function TypeRequester({
     // An unknown outcome: only the same request, with its key, is sent again.
     if (open?.state === "unknown" && open.intent) {
       const id = retryAttempt(slot);
-      if (id !== null) await send(id, open.intent);
+      if (id !== null) await send(id, open.intent, bind());
       return;
     }
     // A refused request is never sent again under its key; a new one is started instead.
     if (open || refusedIntent || requestActions(!!intent, failed).startNew) return;
     if (!activeReleaseId) return;
-    // The attempt is held from this moment, before anything is looked up or sent.
+    // The attempt is held from this moment, before anything is looked up or sent, and every
+    // request it makes belongs to the sign-in it began in.
+    const chain = bind();
     const asked = values;
     const key = crypto.randomUUID();
     const id = startAttempt(slot, asked, key);
@@ -187,8 +202,8 @@ export function TypeRequester({
     setError("");
     setFailed(null);
     // A new request goes to the version that is active now; with none, nothing is sent.
-    const active = await lookUpActive();
-    if (!holdsAttempt(slot, id)) return;
+    const { active } = await lookUpActive(chain);
+    if (!holdsAttempt(slot, id) || !chain.holds()) return;
     if (!active) {
       endAttempt(
         slot,
@@ -204,7 +219,7 @@ export function TypeRequester({
     }
     const request = createTypeIntent(active.id, type.form, asked, key);
     if (!prepareAttempt(slot, id, request)) return;
-    await send(id, request);
+    await send(id, request, chain);
   };
 
   const startNew = () => {

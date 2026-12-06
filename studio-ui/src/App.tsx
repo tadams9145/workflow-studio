@@ -42,7 +42,8 @@ import {
 } from "./type-cases";
 import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
-import { HeldWork, SendStopped } from "./held-work";
+import { HeldWork } from "./held-work";
+import { LOST_ACKNOWLEDGEMENT, NOTHING_SENT } from "./type-request";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -431,8 +432,8 @@ function StudioApp() {
   // Work a person must not lose by visiting another view: requests whose outcome is unknown
   // and unrun case edits. Memory only, for the signed-in identity only.
   const heldWork = useRef(new HeldWork()).current;
-  // True while one identity is being exchanged for another.
-  const sessionChanging = useRef(false);
+  // True when an identity exchange failed and who is signed in could not be read again.
+  const [sessionLost, setSessionLost] = useState(false);
   // The server's refusal of the last draft started from a certified type.
   const [typedRefusal, setTypedRefusal] = useState<Refusal | null>(null);
   const [workflowInputsOpen, setWorkflowInputsOpen] = useState(false);
@@ -699,14 +700,10 @@ function StudioApp() {
     },
     [],
   );
-  // The request helper for the request forms: it sends nothing while the identity is being
-  // exchanged, checked at the moment of sending, since the session may then belong to someone
-  // else. The forms check, as they send, that their attempt still belongs to the sign-in.
-  const requestApi = useCallback(
-    (...args: Parameters<typeof api>) =>
-      sessionChanging.current ? Promise.reject(new SendStopped()) : api(...args),
-    [api],
-  ) as typeof api;
+  // Begins a chain of requests for a typed screen, bound to the sign-in it began in: it sends
+  // nothing once that sign-in has ended or while an identity is being exchanged, checked at
+  // the moment each request is sent.
+  const signIn = useCallback(() => heldWork.ticket(api), [api, heldWork]);
   const inBuilder = view === "build";
   const canRead = identity.permissions.includes("read");
   // The identity the offered types were last read for, and how many reads have started.
@@ -1210,7 +1207,7 @@ function StudioApp() {
    * returned to the panel that asked; the release is shown only if the same person still has
    * the same workflow open. The server checks the draft and its cases.
    */
-  const submitTyped = async (): Promise<Release> => {
+  const submitTyped = async (send: typeof api = api): Promise<Release> => {
     if (!draft) throw new Error("Open a workflow first.");
     if (busyRef.current)
       throw new Error("Another action is still in progress. Try again when it has finished.");
@@ -1218,7 +1215,7 @@ function StudioApp() {
     setBusy("Submitting");
     const started = openContext.current;
     try {
-      const published = await api<Release>(
+      const published = await send<Release>(
         `/workflows/${draft.spec.id}/publish`,
         "POST",
         { revision: draft.revision },
@@ -1910,22 +1907,45 @@ function StudioApp() {
                 return;
               }
               void work("Switching identity", async () => {
-                // From here until the previous person's held work has ended, no request form
-                // sends anything: the session may already be the next person's.
-                sessionChanging.current = true;
-                let session: { csrf: string };
+                // From here until it is settled who is signed in, no typed screen sends
+                // anything: the session may already belong to the next person.
+                heldWork.block();
+                const before = { team: identity.team, subject: identity.subject };
                 try {
-                  session = await api<{ csrf: string }>(
+                  const session = await api<{ csrf?: unknown }>(
                     "/session/identity",
                     "POST",
                     { access_code: accessCode },
                   );
+                  // An answer without a session in it cannot say who is signed in now.
+                  if (typeof session?.csrf !== "string")
+                    throw new Error(
+                      "Studio returned an unreadable response. Check run history before retrying.",
+                    );
                   csrf.current = session.csrf;
-                  // What the previous person left held is not shown to the next.
-                  heldWork.signOut();
-                } finally {
-                  sessionChanging.current = false;
+                } catch (failure) {
+                  // The exchange failed or its answer could not be read: read again who is
+                  // signed in before anything else is sent.
+                  const now = await api<{ csrf?: unknown; team?: unknown; subject?: unknown }>(
+                    "/session",
+                  ).catch(() => null);
+                  if (!now || typeof now.csrf !== "string") {
+                    // Nobody can be told apart: typed screens stay stopped until a sign-in.
+                    setSessionLost(true);
+                    throw failure;
+                  }
+                  csrf.current = now.csrf;
+                  if (now.team === before.team && now.subject === before.subject) {
+                    // Still the same person: what they began resumes, and nothing is left stuck.
+                    heldWork.unblock();
+                    heldWork.recover({ lost: LOST_ACKNOWLEDGEMENT, unsent: NOTHING_SENT });
+                    throw failure;
+                  }
+                  // Someone else is signed in now: carry on as after an exchange.
                 }
+                // What the previous person left held is not shown to the next.
+                heldWork.signOut();
+                setSessionLost(false);
                 setAccessCode("");
                 setShowAccessCode(false);
                 setIdentityOpen(false);
@@ -2017,7 +2037,8 @@ function StudioApp() {
           <h1>Opening your workspace</h1>
           <p>Loading the workflow catalog.</p>
         </main>
-      ) : identity.fixture_sign_in && identity.subject === "anonymous" ? (
+      ) : sessionLost ||
+        (identity.fixture_sign_in && identity.subject === "anonymous") ? (
         <main className="loading-page">
           <h1>Sign in to Workflow Studio</h1>
           <p>Choose Switch fixture identity and enter the access code for your role.</p>
@@ -2221,13 +2242,15 @@ function StudioApp() {
                   canAuthor={canAuthor}
                   canPublish={identity.permissions.includes("publish")}
                   onSubmit={submitTyped}
+                  signIn={signIn}
                   held={heldWork.slot(reviewIdentity, `cases:${spec.id}`)}
                 />
               )}
               {typedShown.request && (
                 <TypeRequester
                   key={identity.subject + spec.id}
-                  api={requestApi}
+                  api={api}
+                  signIn={signIn}
                   workflowId={spec.id}
                   type={typedType}
                   canSubmit={canSubmit}

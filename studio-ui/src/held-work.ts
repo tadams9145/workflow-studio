@@ -32,6 +32,9 @@ export class HeldWork {
   private generation = 0;
   private entries = new Map<string, unknown>();
   private listeners = new Set<() => void>();
+  // True while one identity is being exchanged for another: nothing may be sent or held, since
+  // the session may already belong to someone else. What is held is kept until it is settled.
+  private blocked = false;
 
   private changed() {
     for (const listener of [...this.listeners]) listener();
@@ -52,7 +55,8 @@ export class HeldWork {
   slot<T>(identity: string, name: string): HeldSlot<T> {
     this.enter(identity);
     const generation = this.generation;
-    const current = () => this.identity === identity && this.generation === generation;
+    const current = () =>
+      !this.blocked && this.identity === identity && this.generation === generation;
     return {
       get: () => (current() ? (this.entries.get(name) as T | undefined) : undefined),
       hold: (value: T) => {
@@ -77,9 +81,59 @@ export class HeldWork {
   signOut() {
     this.identity = "";
     this.generation += 1;
+    this.blocked = false;
     this.entries.clear();
     this.changed();
   }
+
+  /** Stops every send and hold while an identity is being exchanged. */
+  block() {
+    this.blocked = true;
+    this.changed();
+  }
+
+  /** The exchange failed and the same person is still signed in: sends may resume. */
+  unblock() {
+    this.blocked = false;
+    this.changed();
+  }
+
+  /**
+   * After an exchange that failed, with the same person still signed in, no held request is
+   * left stuck: one being prepared, or prepared but never sent, ends with nothing sent; one that
+   * was sent becomes unknown, so only the same request may be sent again.
+   */
+  recover(words: { lost: string; unsent: string }) {
+    for (const [name, value] of this.entries) {
+      const attempt = value as { state?: string; sent?: boolean };
+      if (attempt?.state === "preparing" || (attempt?.state === "pending" && !attempt.sent))
+        this.entries.set(name, { ...attempt, state: "ended", message: words.unsent });
+      else if (attempt?.state === "pending")
+        this.entries.set(name, { ...attempt, state: "unknown", message: words.lost });
+    }
+    this.changed();
+  }
+
+  /**
+   * A chain of requests begun now, in the current sign-in. Its `api` sends only while that same
+   * sign-in is current and no exchange is under way, checked as each request is sent.
+   */
+  ticket<Send extends (...args: never[]) => Promise<unknown>>(send: Send): SignIn<Send> {
+    const identity = this.identity;
+    const generation = this.generation;
+    const holds = () =>
+      !this.blocked && this.identity === identity && this.generation === generation;
+    const api = ((...args: Parameters<Send>) =>
+      holds() ? send(...args) : Promise.reject(new SendStopped())) as unknown as Send;
+    return { api, holds };
+  }
+}
+
+/** A chain of requests bound to the sign-in it began in. */
+export interface SignIn<Send> {
+  api: Send;
+  /** True while the sign-in the chain began in is still current and nothing blocks it. */
+  holds(): boolean;
 }
 
 /** What a mounted form shows of a slot, kept current as the slot changes. */
@@ -102,6 +156,8 @@ export type HeldAttempt<I, R, F = unknown, V = unknown> = {
   values: V;
   key: string;
   intent: I | null;
+  /** True once its request has actually been sent. */
+  sent?: boolean;
 } & (
   | { state: "preparing" }
   | { state: "pending" }
@@ -223,10 +279,13 @@ export function sendFor<Send extends (...args: never[]) => Promise<unknown>>(
   id: number,
   send: Send,
 ): Send {
-  return ((...args: Parameters<Send>) =>
-    holdsAttempt(slot, id)
-      ? send(...args)
-      : Promise.reject(new SendStopped())) as unknown as Send;
+  return ((...args: Parameters<Send>) => {
+    if (!holdsAttempt(slot, id)) return Promise.reject(new SendStopped());
+    // Recorded before it goes, so a failed identity exchange knows it may have been received.
+    const held = slot.get() as { sent?: boolean } | undefined;
+    if (held && !held.sent) slot.hold({ ...held, sent: true } as never);
+    return send(...args);
+  }) as unknown as Send;
 }
 
 /**
@@ -258,23 +317,30 @@ export function caseEditGeneration<C>(
   return slot.get()?.generation;
 }
 
-/** Clears held edits only if they are still the generation the action started from. */
+/**
+ * Clears held edits only if they are still the generation the action started from, and, when
+ * given, of the revision the action belongs to.
+ */
 export function releaseCaseEdits<C>(
   slot: HeldSlot<HeldCaseEdits<C>>,
   generation: number | undefined,
+  revision?: number,
 ): boolean {
   const held = slot.get();
   if (!held || held.generation !== generation) return false;
+  if (revision !== undefined && held.revision !== revision) return false;
   slot.drop();
   return true;
 }
 
-/** The edits held for this revision; edits to any other revision are dropped. */
+/**
+ * The edits held for this revision. Edits held for any other revision are neither given nor
+ * dropped: a read for one revision never decides what happens to another's.
+ */
 export function heldCaseEdits<C>(
   slot: HeldSlot<HeldCaseEdits<C>>,
   revision: number,
 ): C[] | undefined {
   const held = slot.get();
-  if (held && held.revision !== revision) slot.drop();
   return held?.revision === revision ? held.cases : undefined;
 }
