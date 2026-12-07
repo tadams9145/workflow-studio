@@ -82,15 +82,22 @@ export const LOST_ACKNOWLEDGEMENT =
  * What a failed send means for the requester. Only what the client classes as a rejection is
  * a definite refusal, and on this route a type that cannot be used as well; anything else,
  * an unreadable answer included, may have been recorded and is retried exactly.
+ *
+ * A refused retry settles nothing. The Studio checks the session, the permission, the version,
+ * the type and the form before it looks for the request already stored under the key, so a
+ * retry can be refused although the first send was accepted and started a run. The request
+ * stays unknown, keeps its key and offers only the same request again, with the refusal's words.
  */
-export function requestFailure(failure: unknown): RequestFailure {
+export function requestFailure(failure: unknown, retry = false): RequestFailure {
   const outcome =
     failure && typeof failure === "object"
       ? (failure as { outcome?: unknown }).outcome
       : undefined;
   const told = refusal(failure);
   if (outcome === "rejected" || told.code === "certified_type_unavailable")
-    return { lost: false, startNew: true, message: told.message };
+    return retry
+      ? { lost: true, startNew: false, message: told.message }
+      : { lost: false, startNew: true, message: told.message };
   return { lost: true, startNew: false, message: LOST_ACKNOWLEDGEMENT };
 }
 

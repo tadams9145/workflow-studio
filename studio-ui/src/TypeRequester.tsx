@@ -166,7 +166,12 @@ export function TypeRequester({
    * Sends attempt `id`. The send happens only while the attempt is still held for the sign-in
    * it began in, checked as it is sent; its answer is recorded only for that same attempt.
    */
-  const send = async (id: number, request: TypeIntent, chain: SignIn<TypesApi>) => {
+  const send = async (
+    id: number,
+    request: TypeIntent,
+    chain: SignIn<TypesApi>,
+    retry = false,
+  ) => {
     try {
       // Sent only while both the attempt and the sign-in it began in still hold.
       const answer = await submitTypeIntent(sendFor(slot, id, chain.api), request);
@@ -183,7 +188,8 @@ export function TypeRequester({
     } catch (failure) {
       // Not sent, because the person who asked is no longer signed in here.
       if (failure instanceof SendStopped) return;
-      const told = requestFailure(failure);
+      // A refused retry leaves the request unknown: the first send may have been accepted.
+      const told = requestFailure(failure, retry);
       settleAttempt(
         slot,
         id,
@@ -199,7 +205,7 @@ export function TypeRequester({
     // An unknown outcome: only the same request, with its key, is sent again.
     if (open?.state === "unknown" && open.intent) {
       const id = retryAttempt(slot);
-      if (id !== null) await send(id, open.intent, bind());
+      if (id !== null) await send(id, open.intent, bind(), true);
       return;
     }
     // A refused request is never sent again under its key; a new one is started instead.

@@ -203,6 +203,28 @@ test("a run's status must be one the page knows, and its id a plain non-blank st
     assert.equal(ui.acceptedRun(answer), null, JSON.stringify(answer));
 });
 
+test("a refused retry leaves the request unknown, with the refusal's own words", () => {
+  for (const [status, code, message] of [
+    [403, "permission_denied", "This identity may not submit."],
+    [409, "release_inactive", "Server words."],
+    [409, "rule_unapproved", "A rule this workflow uses is not approved."],
+    [422, "invalid_inputs", "Server words."],
+    [422, "certified_type_unavailable", "Server words."],
+  ]) {
+    const failure = answered(status, code, message);
+    // A first send refused is settled: a new request may be started.
+    assert.deepEqual([ui.requestFailure(failure).startNew, ui.requestFailure(failure).lost], [true, false], code);
+    // A retry refused is not: the first send may have been accepted before the refusal.
+    const retried = ui.requestFailure(failure, true);
+    assert.equal(retried.lost, true, code);
+    assert.equal(retried.startNew, false, code);
+    assert.equal(retried.message, ui.requestFailure(failure).message, code);
+    assert.deepEqual(ui.requestActions(true, retried), { submit: false, retry: true, startNew: false }, code);
+  }
+  // An answer that never arrived reads the same for a retry as for a first send.
+  assert.deepEqual(ui.requestFailure(new Error("Studio is unavailable."), true), ui.requestFailure(new Error("x")));
+});
+
 test("the values held for a request are the ones it sends", () => {
   assert.deepEqual(ui.askedValues(fields, { age_minutes: " 63 ", severity: "critical", amount: "" }), {
     age_minutes: "63",
