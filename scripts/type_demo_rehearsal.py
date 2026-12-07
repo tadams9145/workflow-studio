@@ -427,7 +427,10 @@ def drive(
     )
     if screens is None:
         return steps
-    summary = read_summary(screens[1])
+    try:
+        summary = read_summary(screens[1])
+    except RehearsalError as error:
+        raise RehearsalError(str(error), steps) from None
     steps += [
         {
             "number": step.get("number"),
