@@ -135,6 +135,7 @@ export function TypeRequester({
   // dialog that is closing, or one a screen opens for itself, still hides the page from
   // assistive technology, so the status must also be outside anything hidden or inert. When
   // that had to be waited for, focus moves after the closing dialog has given focus back.
+  // Focus is never taken from a field the person is typing in outside this form.
   useEffect(() => {
     if (!accepted || accepted.seen || covered) return;
     const id = accepted.id;
@@ -144,8 +145,16 @@ export function TypeRequester({
       const heading = statusHeading.current;
       return !!heading && !heading.closest('[aria-hidden="true"], [inert]');
     };
+    const typingElsewhere = () => {
+      const active = document.activeElement;
+      return (
+        active instanceof HTMLElement &&
+        (active.isContentEditable || active.matches("input, textarea, select")) &&
+        !statusHeading.current?.closest("section.review-workspace")?.contains(active)
+      );
+    };
     const see = () => {
-      if (shown() && markSeen(slot, id)) statusHeading.current?.focus();
+      if (shown() && markSeen(slot, id) && !typingElsewhere()) statusHeading.current?.focus();
     };
     const look = () => {
       if (shown()) timer = window.setTimeout(see, 0);

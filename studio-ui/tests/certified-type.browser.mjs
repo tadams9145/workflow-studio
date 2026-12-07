@@ -2164,6 +2164,89 @@ try {
     await page.context().close();
   });
 
+  await part("2: a failed read after a failed rehearsal keeps the unrun edits, which come back when the panel is reopened", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const name = () =>
+      casePanel(page).getByRole("group", { name: "Case 1", exact: true }).getByRole("textbox", { name: "Name" });
+    await name().waitFor({ timeout: 30000 });
+    const original = await name().inputValue();
+    await name().fill("kept-rename");
+    const rehearsal = holdBefore(rehearsalSent(page));
+    await button(casePanel(page), "Run cases").click();
+    await within(rehearsal.seen, 60000, "the rehearsal");
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await casePanel(page).getByRole("button", { name: "Running cases…", exact: true }).waitFor({ timeout: 30000 });
+    const reread = holdBefore(
+      (item) => item.page === page.id && item.method === "GET" && item.path === "/api/workflows/ticket-desk/cases",
+    );
+    // The rehearsal never reaches the Studio, and the read the reopened panel then makes fails.
+    rehearsal.release("network");
+    await within(reread.seen, 60000, "the read after the rehearsal failed");
+    reread.release("network");
+    await casePanel(page).getByRole("alert").first().waitFor({ timeout: 30000 });
+    await page.waitForTimeout(800);
+    assert.equal(await name().count(), 0, "no case is shown");
+    // The edits were never run and are still held: reopened, the panel shows them as unrun.
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await name().waitFor({ timeout: 30000 });
+    assert.equal(await name().inputValue(), "kept-rename");
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ timeout: 30000 });
+    // Discarded, the panel shows what the Studio holds: the name as it was.
+    await button(casePanel(page), "Discard case changes").click();
+    assert.equal(await name().inputValue(), original);
+    await page.context().close();
+  });
+
+  await part("2: after a rehearsal whose answer is lost, discarding shows what the Studio now holds", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const name = () =>
+      casePanel(page).getByRole("group", { name: "Case 1", exact: true }).getByRole("textbox", { name: "Name" });
+    await name().waitFor({ timeout: 30000 });
+    const original = await name().inputValue();
+    await name().fill("tenth-rename");
+    // The Studio runs and saves the cases; its answer is lost on the way back.
+    const rehearsal = holdNext(rehearsalSent(page));
+    await button(casePanel(page), "Run cases").click();
+    await within(rehearsal.seen, 60000, "the rehearsal");
+    rehearsal.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await casePanel(page).getByRole("alert").first().waitFor({ timeout: 30000 });
+    await button(casePanel(page), "Discard case changes").waitFor({ timeout: 30000 });
+    await button(casePanel(page), "Discard case changes").click();
+    // Not the name from before the rehearsal: the Studio saved the rename, and that is shown.
+    assert.equal(await name().inputValue(), "tenth-rename");
+    // Put the case back as it was.
+    await name().fill(original);
+    await button(casePanel(page), "Run cases").click();
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    await page.context().close();
+  });
+
+  await part("2: an acceptance does not take focus from a field the person is typing in", async () => {
+    const page = await signIn("developer");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const name = () =>
+      casePanel(page).getByRole("group", { name: "Case 1", exact: true }).getByRole("textbox", { name: "Name" });
+    await name().waitFor({ timeout: 30000 });
+    await deskPanel(page).getByRole("button", { name: "Submit ticket review request", disabled: false }).waitFor({ timeout: 30000 });
+    const held = holdNext((item) => item.page === page.id && requestSent("94")(item));
+    await deskPanel(page).getByRole("textbox", { name: "Age in minutes" }).fill("94");
+    await button(deskPanel(page), "Submit ticket review request").click();
+    const first = await held.seen;
+    // While the request has no answer, the person starts renaming a case.
+    await name().fill("typing-");
+    held.release();
+    await statusRegion(page).getByText(`Run ${first.body.id}`).waitFor({ timeout: 30000 });
+    await page.waitForTimeout(500);
+    await page.keyboard.type("more");
+    assert.equal(await name().inputValue(), "typing-more", "every keystroke reached the field");
+    await button(casePanel(page), "Discard case changes").click();
+    await page.context().close();
+  });
+
   await part("3: a short code does not clear what the dialog says about the previous switch", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-desk`);
@@ -2215,11 +2298,11 @@ try {
     await firstCaseAge(page).waitFor({ timeout: 30000 });
     const was = await firstCaseAge(page).inputValue();
     await firstCaseAge(page).fill("88");
-    // Rewritten here: the rehearsal fails.
-    const rehearsal = holdNext(rehearsalSent(page));
+    // The rehearsal fails before it reaches the Studio, which still holds the cases as they were.
+    const rehearsal = holdBefore(rehearsalSent(page));
     await button(casePanel(page), "Run cases").click();
-    await rehearsal.seen;
-    rehearsal.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await within(rehearsal.seen, 60000, "the rehearsal");
+    rehearsal.release("network");
     const shown = casePanel(page).locator(".pricing-error");
     await shown.waitFor({ timeout: 30000 });
     await button(casePanel(page), "Discard case changes").click();

@@ -342,6 +342,25 @@ export function TypeCases({
     },
     [],
   );
+  /**
+   * What this panel showed may no longer be what the Studio holds, and it could not be read
+   * again. None of it is offered, so nothing older can be restored, edited or run; edits still
+   * held come back with the next read that answers.
+   */
+  const forget = useCallback(() => {
+    setState(null);
+    setCases([]);
+    setDirty(false);
+    setPlaced(new Map());
+  }, []);
+  // True while this panel is on screen: an action that outlives it reads nothing more.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   // Without a place to hold edits across views, there is nothing to watch.
   const [none] = useState(() => new HeldWork().slot<HeldCaseEdits<TypeCase>>("", "cases"));
   // Rehearsals of this workflow in flight, from this panel or from one closed since. One runs
@@ -373,20 +392,14 @@ export function TypeCases({
       })
       .catch((failure: unknown) => {
         if (!live() || failure instanceof SendStopped) return;
-        // What this panel showed before may no longer be what the Studio holds, for a rehearsal
-        // begun on a panel since closed may have saved over it. None of it is offered, so
-        // nothing older can be restored, edited or run; edits still held come back with the
-        // next read that answers.
-        setState(null);
-        setCases([]);
-        setDirty(false);
-        setPlaced(new Map());
+        // A rehearsal begun on a panel since closed may have saved over what this one showed.
+        forget();
         if (readRefused(failure)) setUnreadable(true);
         else setError(refusal(failure).message);
       });
     // The slot is looked at when the answer arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bind, workflowId, revision, accept, changes]);
+  }, [bind, workflowId, revision, accept, changes, forget]);
 
   useEffect(() => {
     setState(null);
@@ -445,6 +458,17 @@ export function TypeCases({
         const told = refusal(failure);
         if (live())
           setPlaced(expectationRefusals(told.code, told.message, cases, type.observed));
+        // The Studio may have run and saved these cases though its answer did not arrive. What
+        // it holds now is read before anything is offered again, so that discarding the edits
+        // shows that, never the cases from before this rehearsal. The edits stay as they are.
+        if (live() && mounted.current && !(failure instanceof SendStopped)) {
+          try {
+            const now = await readCases(chain.api, workflowId, revision);
+            if (live()) setState(now);
+          } catch {
+            if (live()) forget();
+          }
+        }
         throw failure;
       }
       if (!live()) return;
