@@ -12,13 +12,18 @@ closed. The access codes stay in memory, and no step is given the store key.
 Supported shape. The type must fit all of this, or the rehearsal refuses to start:
   1. This Studio offers the type, and the type reserves no workflow ID.
   2. The SDK ships a starter with the same name as the type's ID.
-  3. The type has exactly one review block and one save block, at most one rule block and
+  3. Every workflow ID the rehearsal derives from the type's ID is a valid workflow ID.
+  4. The type has exactly one review block and one save block, at most one rule block and
      at most one AI draft block, and one of its accepted graphs holds every optional block.
-  4. Its example cases include an approval and a return that keep form values, and the
-     request each of them builds does not depend on the time it is built.
-  5. Each of those cases states at least one expected value, and every value it states is a
-     top-level field of the review packet that the review block shows and the save block saves.
-  6. A rule block pins the newest version of its rule that the type ships.
+  5. Its example cases include an approval and a return that keep form values. The request
+     each of them builds was the same at every moment sampled. That is a sample of five
+     moments over six years, not a proof that the request never depends on the time.
+  6. Each of those cases states at least one expected value, and every value it states is a
+     top-level field of the review packet that the review block shows and the save block
+     saves. The cases need not state what the rule recommends: that is read from each
+     run's own rule receipt.
+  7. In every accepted graph that holds the rule block, the block pins the newest version
+     of its rule that the type ships.
 A type with no rule block or no AI draft block still fits. The steps that need one are then
 reported as not applicable and are never counted as passed.
 The rehearsal has been run for one type only, the default.
@@ -38,6 +43,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field
@@ -53,6 +59,17 @@ DEFAULT_TYPE = "supplier-onboarding"
 SUPPORTED_SHAPE = (__doc__ or "").split("\n\n")[-1]
 # The roles the screens sign in as. The start-up helper waits for exactly these.
 ROLES = ("developer", "analyst", "release-owner", "requester", "reviewer")
+# The roles the exported worker's part signs in as. A part is sent no other role's code.
+WORKER_ROLES = ("developer", "reviewer")
+# The moments at which each chosen example case's request is built, to sample whether it
+# depends on the time. The first is the one the rehearsal's expected requests are built at.
+MOMENTS = (
+    "2026-01-01T00:00:00+00:00",
+    "2026-06-01T12:00:00+00:00",
+    "2027-02-28T23:59:59+00:00",
+    "2028-02-29T12:00:00+00:00",
+    "2031-12-31T23:59:59+00:00",
+)
 SCREENS = "studio-ui/tests/type-rehearsal.browser.mjs"
 # Every step of the journey, in order: its key, its name and what the type must have for it.
 # The whole list must be reported, by number and name, for the rehearsal to pass.
@@ -157,8 +174,24 @@ def _form_cases(pack: Any, action: str) -> list[Any]:
     return [case for case in pack.cases if case.action == action and case.form is not None]
 
 
+def derived_ids(type_id: str) -> dict[str, str]:
+    """Every workflow ID the rehearsal makes from the type's ID."""
+    main = f"rehearsal-{type_id}"
+    return {
+        "main": main,
+        "draft_saved": f"{main}-draft-saved",
+        "no_review": f"{main}-no-review",
+        "new_rule": f"{main}-new-rule",
+        "plain": f"{main}-plain",
+        "plain_analyst": f"{main}-plain-analyst",
+    }
+
+
 def shape_problems(pack: Any, starters: Any) -> list[str]:
     """Why this type cannot be rehearsed, one line for each part of the shape it does not fit."""
+    from eva_workflow_sdk.contracts import Name
+    from pydantic import TypeAdapter, ValidationError
+
     from studio_lab import type_packs
 
     kind = pack.descriptor
@@ -170,6 +203,15 @@ def shape_problems(pack: Any, starters: Any) -> list[str]:
         )
     if kind.id not in starters:
         problems.append("The SDK ships no starter with the same name as the type's ID.")
+    for workflow_id in derived_ids(kind.id).values():
+        try:
+            TypeAdapter(Name).validate_python(workflow_id)
+        except ValidationError:
+            problems.append(
+                f"The type's ID is too long: the rehearsal would need the workflow ID "
+                f"{workflow_id}, which is not a valid workflow ID."
+            )
+            break
     reviews, saves = _roles(pack, "review"), _roles(pack, "publish")
     rules = _roles(pack, "logic")
     drafts = [role for role in kind.roles if role.ai_draft]
@@ -194,12 +236,11 @@ def shape_problems(pack: Any, starters: Any) -> list[str]:
     chosen = {case.name: case for case in (approvals[0], returns[0], approvals[-1])}
     for case in chosen.values():
         try:
-            early = type_packs.build(pack, case, "2026-01-01T00:00:00+00:00")
-            late = type_packs.build(pack, case, "2026-06-01T12:00:00+00:00")
+            built = [type_packs.build(pack, case, moment) for moment in MOMENTS]
         except (ValueError, KeyError, TypeError):
             problems.append(f"The example case {case.name} builds no request.")
             continue
-        if early != late:
+        if any(request != built[0] for request in built):
             problems.append(
                 f"The request the example case {case.name} builds depends on the time it is built."
             )
@@ -218,8 +259,11 @@ def shape_problems(pack: Any, starters: Any) -> list[str]:
             for rule in pack.rules
         }
         for accepted in kind.templates():
-            pin = next(node.logic for node in accepted.nodes if node.id == rules[0].node)
-            if pin is None or newest.get(pin.id) != pin.version:
+            # An optional rule block is absent from some accepted graphs. Those pin nothing.
+            blocks = [node for node in accepted.nodes if node.id == rules[0].node]
+            if blocks and (
+                blocks[0].logic is None or newest.get(blocks[0].logic.id) != blocks[0].logic.version
+            ):
                 problems.append(
                     "A rule block does not pin the newest version of its rule that the type ships."
                 )
@@ -235,22 +279,18 @@ def applicable(pack: Any) -> dict[str, bool]:
     }
 
 
-def plan(pack: Any, now: str) -> dict[str, Any]:
+def plan(pack: Any) -> dict[str, Any]:
     """What the browser part needs to know beyond what the Studio tells it."""
     from studio_lab import type_packs
 
     approvals, returns = _form_cases(pack, "approve"), _form_cases(pack, "reject")
-    graph = _full_graph(pack)
-    assert graph is not None
-    rules = _roles(pack, "logic")
-    shown = next(node for node in graph.nodes if node.id == _roles(pack, "review")[0].node)
     observed = {item.name: item.path[0] for item in pack.observed}
 
     def request(case: Any) -> dict[str, Any]:
         return {
             "name": case.name,
             "form": type_packs.form_values(pack, case.form),
-            "inputs": type_packs.build(pack, case, now),
+            "inputs": type_packs.build(pack, case, MOMENTS[0]),
             "expected": {observed[name]: value for name, value in case.expected.items()},
         }
 
@@ -258,21 +298,36 @@ def plan(pack: Any, now: str) -> dict[str, Any]:
         "type": pack.descriptor.id,
         "pin": pack.descriptor.pin().model_dump(mode="json"),
         "applicable": applicable(pack),
+        "workflow_ids": derived_ids(pack.descriptor.id),
         "approval": request(approvals[0]),
         "returned": request(returns[0]),
         "waiting": request(approvals[-1]),
-        # The packet fields the rule itself produces: its receipt must show each of them.
-        "rule_fields": sorted(
-            name
-            for name, binding in shown.bindings.items()
-            if rules and binding.source == rules[0].node
-        ),
         "steps": [
             {"number": number, "key": key, "name": name}
             for number, (key, name, _) in enumerate(JOURNEY, start=1)
             if key not in ("starter", "worker")
         ],
     }
+
+
+def fitting_pack(type_id: str) -> Any:
+    """The pack of a type the rehearsal can run for. Raises RehearsalError for any other."""
+    from eva_workflow_sdk import starter
+
+    from studio_lab import type_packs
+
+    offered = {pack.descriptor.id: pack for pack in type_packs.packs()}
+    if type_id not in offered:
+        raise RehearsalError(
+            f"This Studio offers no such type. Choose one of: {', '.join(sorted(offered))}."
+        )
+    unfit = shape_problems(offered[type_id], starter.TEMPLATES)
+    if unfit:
+        raise RehearsalError(
+            "This type does not have the shape the rehearsal supports, so nothing was run.\n- "
+            + "\n- ".join(unfit)
+        )
+    return offered[type_id]
 
 
 # Steps ------------------------------------------------------------------------------------
@@ -287,14 +342,36 @@ def evidence_problem(evidence: Path, scratch: Path = SCRATCH) -> str | None:
     return None
 
 
-def _report_passed(path: Path) -> bool:
+def _loaded(path: Path) -> Any:
     try:
-        report = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return None
+
+
+def _own_result(path: Path, number: int, key: str, status: Any) -> bool:
+    """True for a result file that says it is this step's, and that the step ended this way."""
+    report = _loaded(path)
+    if not isinstance(report, dict) or (report.get("step"), report.get("key")) != (number, key):
         return False
-    return (
-        isinstance(report, dict) and report.get("passed") is True and report.get("problems") == []
-    )
+    if key in ("starter", "worker"):
+        ended = "passed" if report.get("passed") is True and report.get("problems") == [] else None
+        return status == ended
+    return report.get("status") == status
+
+
+def _right_kind(path: Path) -> bool:
+    """True for a non-empty file that is what its name says: a picture, a document or an archive."""
+    if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+        return False
+    if path.suffix == ".png":
+        with path.open("rb") as stream:
+            return stream.read(8) == b"\x89PNG\r\n\x1a\n"
+    if path.suffix == ".json":
+        return _loaded(path) is not None
+    if path.suffix == ".zip":
+        return zipfile.is_zipfile(path)
+    return False
 
 
 def journey_problems(
@@ -302,8 +379,10 @@ def journey_problems(
 ) -> list[str]:
     """One line for each way the reported steps fall short of the whole journey.
 
-    Every step must be there, under its own number and name, with the files it kept on
-    disk. A step the type has no part for must say so, and no other step may.
+    Every step must be there, under its own number and name. The first file it kept must be
+    its own result file, which carries its number and key and says how it ended. Every file
+    it kept must be named for the step and be a non-empty file of the kind its name says. A
+    step the type has no part for must say so, and no other step may.
     """
     problems = []
     for number, (key, name, needs) in enumerate(JOURNEY, start=1):
@@ -322,22 +401,20 @@ def journey_problems(
         elif status != wanted:
             problems.append(f"Step {number} was reported as {status}, not {wanted}: {name}")
         files = step.get("files")
-        kept = (
+        named = (
             isinstance(files, list)
             and bool(files)
             and all(
                 isinstance(item, str)
                 and Path(item).name == item
-                and (evidence / item).is_file()
-                and (evidence / item).stat().st_size > 0
+                and item.startswith(f"step{number:02d}-")
                 for item in files
             )
         )
-        if not kept:
-            problems.append(f"Step {number} kept no evidence that is on disk: {name}")
-        elif status == "passed" and key in ("starter", "worker"):
-            if not _report_passed(evidence / files[0]):
-                problems.append(f"Step {number} has no passing result on disk: {name}")
+        if not named or not all(_right_kind(evidence / item) for item in files):
+            problems.append(f"Step {number} kept no evidence of its own that is on disk: {name}")
+        elif not _own_result(evidence / files[0], number, key, status):
+            problems.append(f"Step {number} has no result file of its own: {name}")
     if len(steps) > len(JOURNEY):
         problems.append("More steps were reported than the journey has.")
     return problems
@@ -390,45 +467,64 @@ def read_summary(output: str) -> dict[str, Any]:
     return summary
 
 
-# One part: (name, command, send the access codes, time limit) -> (exit code, output) or None.
-RunStep = Callable[[str, list[str], bool, float], tuple[int, str] | None]
+# One part: (name, command, the roles whose codes it is sent, time limit) -> (exit code,
+# output), or None when the rehearsal was stopped.
+RunStep = Callable[[str, list[str], tuple[str, ...], float], tuple[int, str] | None]
+
+
+def _identity(key: str) -> tuple[int, str]:
+    return next(
+        (number, name) for number, (other, name, _) in enumerate(JOURNEY, start=1) if other == key
+    )
 
 
 def _step(key: str, status: str, files: list[str]) -> dict[str, Any]:
-    number, name = next(
-        (number, name) for number, (other, name, _) in enumerate(JOURNEY, start=1) if other == key
-    )
+    number, name = _identity(key)
     return {"number": number, "key": key, "name": name, "status": status, "files": files}
 
 
 def drive(
-    run_step: RunStep, evidence: Path, part: list[str], origin: str, plan_file: Path
+    run_step: RunStep,
+    evidence: Path,
+    part: list[str],
+    origin: str,
+    plan_file: Path,
+    *,
+    screens: list[str] | None = None,
+    starter: bool = True,
 ) -> list[dict[str, Any]]:
     """Run the three parts in order and return every step that was attempted.
 
     The journey stops at the first part that fails. Whether what was attempted is the whole
-    journey is judged afterwards, by `journey_problems`.
+    journey is judged afterwards, by `journey_problems`. `screens` is the command that starts
+    the browser part. A caller that needs only the browser part's steps leaves the starter out;
+    what it gets back is then never the whole journey.
     """
-    report = evidence / "step01-starter.json"
-    first = run_step(
-        "step01-starter", [*part, "--part", "starter", "--report", str(report)], False, 240
-    )
-    if first is None:
-        return []
-    kept = [report.name] if report.is_file() else ["step01-starter.log"]
-    steps = [_step("starter", "passed" if first[0] == 0 else "failed", kept)]
-    if first[0]:
-        return steps
-    screens = run_step(
-        "screens",
-        ["node", SCREENS, origin, "--plan", str(plan_file), "--evidence", str(evidence)],
-        True,
-        900,
-    )
-    if screens is None:
+    steps: list[dict[str, Any]] = []
+    if starter:
+        report = evidence / "step01-starter.json"
+        first = run_step(
+            "step01-starter", [*part, "--part", "starter", "--report", str(report)], (), 240
+        )
+        if first is None:
+            return []
+        kept = [report.name] if report.is_file() else ["step01-starter.log"]
+        steps = [_step("starter", "passed" if first[0] == 0 else "failed", kept)]
+        if first[0]:
+            return steps
+    browser = [
+        *(screens or ["node", SCREENS]),
+        origin,
+        "--plan",
+        str(plan_file),
+        "--evidence",
+        str(evidence),
+    ]
+    shown = run_step("screens", browser, ROLES, 900)
+    if shown is None:
         return steps
     try:
-        summary = read_summary(screens[1])
+        summary = read_summary(shown[1])
     except RehearsalError as error:
         raise RehearsalError(str(error), steps) from None
     steps += [
@@ -441,7 +537,7 @@ def drive(
         }
         for step in summary["steps"]
     ]
-    if screens[0] or summary.get("failedAt"):
+    if shown[0] or summary.get("failedAt"):
         raise RehearsalError(
             f"The browser part stopped at: {summary.get('failedAt')} ({summary.get('failure')})",
             steps,
@@ -465,7 +561,7 @@ def drive(
             "--report",
             str(report),
         ],
-        True,
+        WORKER_ROLES,
         240,
     )
     if last is None:
@@ -531,8 +627,69 @@ def owned(
 
 
 def child_secrets() -> list[str]:
-    """Values that must never reach a kept log, beyond the access codes."""
+    """Values that must never reach a kept file, beyond the access codes."""
     return [value for value in (os.environ.get("EVA_STORE_MAC_KEY"),) if value]
+
+
+def scrubbed(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, "[redacted]")
+    return text
+
+
+def run_part(
+    name: str,
+    command: list[str],
+    roles: tuple[str, ...],
+    timeout: float,
+    *,
+    codes: dict[str, str],
+    stopped: threading.Event,
+    evidence: Path,
+) -> tuple[int, str] | None:
+    """Run one part, keep its output without any secret, and say how it ended.
+
+    The part is sent the access codes of the roles it signs in as and no others. Its output
+    is scrubbed of every code and of the store key before it is kept or handed back.
+    """
+    payload = json.dumps({role: codes[role] for role in roles}) if roles else ""
+    try:
+        result = run_command(command, payload, stopped, timeout=timeout)
+    except RuntimeError as error:
+        result = (1, str(error))
+    except (OSError, subprocess.SubprocessError):
+        result = (1, f"{name} could not run or stop its subprocess")
+    if result is None or stopped.is_set():
+        return None
+    output = scrubbed(result[1], [*codes.values(), *child_secrets()])
+    (evidence / f"{name}.log").write_text(output, encoding="utf-8")
+    return result[0], output
+
+
+# What an installed project legitimately holds much of, and never a secret of this process.
+_NOT_SCANNED = {".venv", "env", "uv-cache", "vendor", "__pycache__"}
+
+
+def holding_a_secret(folders: list[Path], secrets: list[str]) -> list[str]:
+    """Every file under the folders that holds an access code or the store key.
+
+    The parent makes this scan, because only the parent holds every code: each part is sent
+    only the codes it signs in with.
+    """
+    wanted = [secret.encode() for secret in secrets if secret]
+    found = []
+    for folder in folders:
+        for directory, names, files in os.walk(folder):
+            names[:] = [name for name in names if name not in _NOT_SCANNED]
+            for file in files:
+                path = Path(directory) / file
+                try:
+                    held = path.read_bytes()
+                except OSError:
+                    continue
+                if any(secret in held for secret in wanted):
+                    found.append(str(path.relative_to(folder)))
+    return found
 
 
 # The starter ------------------------------------------------------------------------------
@@ -695,7 +852,10 @@ def run_starter(
     if validated.get("digest") != bundle.digest:
         problems.append("The bundle that was validated is not the one that was scaffolded.")
     problems += starter_problems(tested, suite)
+    number, _ = _identity("starter")
     report = {
+        "step": number,
+        "key": "starter",
         "type": type_id,
         "commands": commands,
         "quickstart_page": str(page.relative_to(ROOT)) if page.is_file() else None,
@@ -900,7 +1060,10 @@ def run_worker(
         for path in project.iterdir()
         if path.is_file() and any(code.encode() in path.read_bytes() for code in codes.values())
     ]
+    number, _ = _identity("worker")
     report: dict[str, Any] = {
+        "step": number,
+        "key": "worker",
         "workflow_id": workflow_id,
         "release_id": release_id,
         "version": lock["release_version"],
@@ -954,48 +1117,39 @@ def run_worker(
 # The rehearsal ----------------------------------------------------------------------------
 
 
-def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    import studio_lab
+@dataclass
+class Run:
+    """One rehearsal on one new workspace, as the foreground caller judges it."""
 
-    if ROOT not in Path(studio_lab.__file__).resolve().parents:
-        raise SystemExit(
-            "studio_lab was imported from another checkout. Set PYTHONPATH to this checkout's "
-            "packages/eva-workflow-sdk/src, packages/eva-workflow-dev/src and root."
-        )
-    from eva_workflow_sdk import starter
+    steps: list[dict[str, Any]]
+    problems: list[str]
 
-    from studio_lab import type_packs
+
+def run_once(
+    pack: Any,
+    port: int,
+    evidence: Path,
+    artifacts: Path,
+    wheelhouse: Path,
+    *,
+    screens: list[str] | None = None,
+    starter: bool = True,
+) -> Run:
+    """Start one Studio on a new workspace, run the journey against it and shut it down.
+
+    `evidence` must not exist yet. `screens` and `starter` are for a caller that wraps the
+    rehearsal; the rehearsal's own command line sets neither.
+    """
     from studio_lab.server import run_server
 
-    offered = {pack.descriptor.id: pack for pack in type_packs.packs()}
-    if args.type not in offered:
-        parser.error(
-            f"This Studio offers no such type. Choose one of: {', '.join(sorted(offered))}."
-        )
-    pack = offered[args.type]
-    unfit = shape_problems(pack, starter.TEMPLATES)
-    if unfit:
-        parser.error(
-            "This type does not have the shape the rehearsal supports, so nothing was run.\n- "
-            + "\n- ".join(unfit)
-        )
-    if args.evidence is None or args.artifacts is None or args.wheelhouse is None:
-        parser.error("Give --evidence, --artifacts and --wheelhouse.")
-    evidence: Path = args.evidence.resolve()
-    problem = evidence_problem(evidence)
-    if problem:
-        parser.error(problem)
-    if not (ROOT / "studio-ui/dist/index.html").is_file():
-        parser.error("Build the screens first: (cd studio-ui && npm run build).")
+    type_id = pack.descriptor.id
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind(("127.0.0.1", args.port))
+        probe.bind(("127.0.0.1", port))
     evidence.mkdir(exist_ok=False, parents=True)
     applies = applicable(pack)
     plan_file = evidence / "plan.json"
-    plan_file.write_text(
-        json.dumps(plan(pack, "2026-01-01T00:00:00+00:00"), indent=2) + "\n", encoding="utf-8"
-    )
+    plan_file.write_text(json.dumps(plan(pack), indent=2) + "\n", encoding="utf-8")
 
     startup = FixtureStartup()
     stopped = threading.Event()
@@ -1003,13 +1157,7 @@ def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     cancelled: int | None = None
     outcome = Outcome()
     left_behind: list[str] = []
-    origin = f"http://127.0.0.1:{args.port}"
-    wheels = [
-        "--artifacts",
-        str(args.artifacts.resolve()),
-        "--wheelhouse",
-        str(args.wheelhouse.resolve()),
-    ]
+    origin = f"http://127.0.0.1:{port}"
 
     def interrupt(signum: int, _frame: object) -> None:
         nonlocal cancelled
@@ -1020,37 +1168,30 @@ def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         stopped.set()
         raise KeyboardInterrupt
 
-    with owned(SCRATCH, args.port, left_behind) as work:
-        part = [sys.executable, str(Path(__file__).resolve()), "--type", args.type, *wheels]
+    with owned(SCRATCH, port, left_behind) as work:
+        part = [sys.executable, str(Path(__file__).resolve()), "--type", type_id]
+        part += ["--artifacts", str(artifacts), "--wheelhouse", str(wheelhouse)]
         part += ["--work", str(work)]
 
         def run_step(
-            name: str, command: list[str], with_codes: bool, timeout: float
+            name: str, command: list[str], roles: tuple[str, ...], timeout: float
         ) -> tuple[int, str] | None:
-            """Run one part, keep its output without any secret, and say how it ended."""
-            try:
-                result = run_command(
-                    command,
-                    json.dumps(startup.codes) if with_codes else "",
-                    stopped,
-                    timeout=timeout,
-                )
-            except RuntimeError as error:
-                result = (1, str(error))
-            except (OSError, subprocess.SubprocessError):
-                result = (1, f"{name} could not run or stop its subprocess")
-            if result is None or stopped.is_set():
-                return None
-            returncode, output = result
-            for secret in (*startup.codes.values(), *child_secrets()):
-                output = output.replace(secret, "[redacted]")
-            (evidence / f"{name}.log").write_text(output, encoding="utf-8")
-            return returncode, output
+            return run_part(
+                name,
+                command,
+                roles,
+                timeout,
+                codes=startup.codes,
+                stopped=stopped,
+                evidence=evidence,
+            )
 
         def journey() -> list[dict[str, Any]]:
             if not startup.ready.wait(timeout=30):
                 raise RehearsalError("Studio did not finish fixture startup")
-            return drive(run_step, evidence, part, origin, plan_file)
+            return drive(
+                run_step, evidence, part, origin, plan_file, screens=screens, starter=starter
+            )
 
         def exercise() -> None:
             try:
@@ -1066,7 +1207,7 @@ def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             driver.start()
             # The access codes stay in memory: the Studio's start-up lines are not printed.
             with redirect_stdout(startup):
-                run_server(args.port, ROOT / "studio-ui/dist", None, demo=True, new_database=True)
+                run_server(port, ROOT / "studio-ui/dist", None, demo=True, new_database=True)
         except KeyboardInterrupt:
             pass
         except Exception as error:
@@ -1078,17 +1219,50 @@ def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 driver.join()
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
-    write_steps(evidence, outcome.steps)
-    print("\n".join(step_lines(outcome.steps)))
+        # Only this process holds every access code, so it looks for them in what was kept.
+        write_steps(evidence, outcome.steps)
+        leaked = holding_a_secret([evidence, work], [*startup.codes.values(), *child_secrets()])
     problems = [*verdict(outcome, evidence, applies), *left_behind]
+    problems += [f"A kept file holds an access code or the store key: {name}" for name in leaked]
     if cancelled is not None:
         problems.append(f"Interrupted by signal {cancelled} before the rehearsal finished")
-    if problems:
-        raise SystemExit(", ".join(problems))
-    print(closing_line(outcome.steps, args.type, args.port, evidence))
+    return Run(outcome.steps, problems)
 
 
-def main() -> None:
+def checked_arguments(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Any:
+    """Refuse what cannot be run before anything is started, and return the type's pack."""
+    import studio_lab
+
+    if ROOT not in Path(studio_lab.__file__).resolve().parents:
+        raise SystemExit(
+            "studio_lab was imported from another checkout. Set PYTHONPATH to this checkout's "
+            "packages/eva-workflow-sdk/src, packages/eva-workflow-dev/src and root."
+        )
+    try:
+        pack = fitting_pack(args.type)
+    except RehearsalError as error:
+        parser.error(str(error))
+    if args.evidence is None or args.artifacts is None or args.wheelhouse is None:
+        parser.error("Give --evidence, --artifacts and --wheelhouse.")
+    problem = evidence_problem(args.evidence.resolve())
+    if problem:
+        parser.error(problem)
+    if not (ROOT / "studio-ui/dist/index.html").is_file():
+        parser.error("Build the screens first: (cd studio-ui && npm run build).")
+    return pack
+
+
+def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    pack = checked_arguments(args, parser)
+    evidence: Path = args.evidence.resolve()
+    run = run_once(pack, args.port, evidence, args.artifacts.resolve(), args.wheelhouse.resolve())
+    print("\n".join(step_lines(run.steps)))
+    if run.problems:
+        raise SystemExit(", ".join(run.problems))
+    print(closing_line(run.steps, args.type, args.port, evidence))
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(__doc__ or "").splitlines()[0],
         epilog=SUPPORTED_SHAPE,
@@ -1104,6 +1278,11 @@ def main() -> None:
         parser.add_argument(name, help=argparse.SUPPRESS)
     for name in ("--archive", "--report", "--work"):
         parser.add_argument(name, type=Path, help=argparse.SUPPRESS)
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
     if args.part and args.work is None:
         parser.error("The parts are run by the rehearsal itself.")
