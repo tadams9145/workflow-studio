@@ -105,14 +105,20 @@ def require_active(s: "Studio", team: str, release_id: str) -> None:
         raise Denied("release_inactive", "This release is not active.", 409)
 
 
+def _not_independent() -> Denied:
+    return Denied(
+        "independent_activator_required", "Another person must activate this release.", 403
+    )
+
+
 def transition(s: "Studio", team: str, release_id: str, actor: str, action: str) -> dict[str, Any]:
     with finance.transaction(s):
         reviews.authorize(s, team, actor, "activate" if action == "activate" else "manage_releases")
         record = state(s, team, release_id)
-        if action == "activate" and actor in record["authors"]:
-            raise Denied(
-                "independent_activator_required", "Another person must activate this release.", 403
-            )
+        if action == "activate" and actor in (*record["authors"], record["publisher"]):
+            # Whoever edited the draft or first submitted this version; a later identical
+            # submission returns the same release and is not recorded as its publisher.
+            raise _not_independent()
         expected, target = {
             "activate": ({"published", "active"}, "active"),
             "quarantine": ({"published", "active"}, "quarantined"),
@@ -127,7 +133,10 @@ def transition(s: "Studio", team: str, release_id: str, actor: str, action: str)
             rel = s.release(team, release_id)
             s.certified_release_check(team, rel)
             if not s._case_rehearsal and s.release_type(rel) is not None:
-                type_cases.release_evidence(s, team, actor, release_id)
+                # The confirmation frozen with this release, never a later one for the draft.
+                evidence = type_cases.release_evidence(s, team, actor, release_id)
+                if evidence.confirmation.confirmed_by == actor:
+                    raise _not_independent()
             child_calls.verify_releases(s, team, Workflow.model_validate(rel["material"]["spec"]))
             for op in rel["material"]["operations"].values():
                 s._assert_approved(team, Operation.model_validate(op))

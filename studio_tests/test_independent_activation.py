@@ -1,0 +1,250 @@
+"""Who may activate a version: never a person who edited, submitted or confirmed it (D7)."""
+
+from typing import Any
+
+from examples.supplier_approval.build_bundle import make_bundle
+from studio_lab.contracts import Denied
+from studio_lab.runtime import Studio
+from studio_tests import sample_type
+from studio_tests.test_certified_journey import TEAM, Lab, _refused
+from studio_tests.test_certified_journey import lab as lab
+from studio_tests.test_certified_journey import open_lab as open_lab
+
+WORKFLOW = "independent-ticket"
+BARRED = "independent_activator_required"
+
+
+def _document() -> dict[str, Any]:
+    return sample_type.pinned_document(workflow_id=WORKFLOW)
+
+
+def _save(lab: Lab, role: str, revision: int = 0, **changes: Any) -> int:
+    saved = lab.save({**_document(), **changes}, revision, role=role)
+    assert saved.status_code == 200, saved.text
+    number: int = saved.json()["revision"]
+    return number
+
+
+def _confirm(lab: Lab, role: str, revision: int) -> None:
+    path = f"/api/workflows/{WORKFLOW}/cases"
+    current = lab[role].get(path, params={"revision": revision})
+    assert current.status_code == 200, current.text
+    tested = lab[role].post(
+        f"{path}/test", json={"revision": revision, "cases": current.json()["cases"]}
+    )
+    assert tested.status_code == 200, tested.text
+    state = tested.json()
+    confirmed = lab[role].post(
+        f"{path}/confirm",
+        json={
+            "revision": revision,
+            "results_digest": state["run"]["results_digest"],
+            "summary_digest": state["summary"]["digest"],
+        },
+    )
+    assert confirmed.status_code == 200 and confirmed.json()["ready"], confirmed.text
+
+
+def _publish(lab: Lab, role: str, revision: int) -> dict[str, Any]:
+    published = lab.publish(WORKFLOW, revision, role=role)
+    assert published.status_code == 200, published.text
+    release: dict[str, Any] = published.json()
+    return release
+
+
+def _may_activate(lab: Lab, *roles: str) -> None:
+    for role in roles:
+        lab.studio.grant(TEAM, role, "activate", actor="grant_admin")
+        lab.studio.grant(TEAM, role, "manage_releases", actor="grant_admin")
+
+
+def _activate(lab: Lab, role: str, release_id: str) -> Any:
+    return lab[role].post(f"/api/releases/{release_id}/activate", json={})
+
+
+def _barred(lab: Lab, role: str, release_id: str) -> None:
+    before = lab.studio.get("release_governance", release_id, TEAM)
+    response = _activate(lab, role, release_id)
+    assert response.status_code == 403, f"{role} was not refused: {response.text}"
+    body = _refused(response, 403, BARRED)
+    assert body["message"] == "Another person must activate this release."
+    assert lab.studio.get("release_governance", release_id, TEAM) == before
+
+
+def _active(lab: Lab, role: str, release_id: str) -> None:
+    activated = _activate(lab, role, release_id)
+    assert activated.status_code == 200, activated.text
+    assert activated.json()["status"] == "active"
+
+
+def test_the_person_who_submitted_a_certified_version_may_not_activate_it(lab):
+    revision = _save(lab, "developer")
+    _confirm(lab, "developer", revision)
+    release = _publish(lab, "analyst", revision)
+    _may_activate(lab, "analyst")
+    governance = lab.studio.get("release_governance", release["id"], TEAM)
+    assert governance["publisher"] == "analyst" and "analyst" not in governance["authors"]
+
+    _barred(lab, "analyst", release["id"])
+    _active(lab, "release-owner", release["id"])
+
+
+def test_the_person_who_confirmed_the_cases_and_summary_may_not_activate_it(lab):
+    revision = _save(lab, "developer")
+    _confirm(lab, "analyst", revision)
+    release = _publish(lab, "developer", revision)
+    _may_activate(lab, "analyst")
+    governance = lab.studio.get("release_governance", release["id"], TEAM)
+    assert "analyst" not in governance["authors"] and governance["publisher"] == "developer"
+    evidence = lab.studio.get("type_release_evidence", release["id"], TEAM)
+    assert evidence["confirmation"]["confirmed_by"] == "analyst"
+
+    _barred(lab, "analyst", release["id"])
+    _active(lab, "release-owner", release["id"])
+
+
+def test_an_editor_is_still_barred(lab):
+    revision = _save(lab, "analyst")
+    _confirm(lab, "developer", revision)
+    release = _publish(lab, "developer", revision)
+    _may_activate(lab, "analyst")
+
+    _barred(lab, "analyst", release["id"])
+    _active(lab, "release-owner", release["id"])
+
+
+def test_the_bar_holds_again_after_a_suspension_and_restore(lab):
+    revision = _save(lab, "developer")
+    _confirm(lab, "analyst", revision)
+    release = _publish(lab, "developer", revision)
+    _may_activate(lab, "analyst")
+    _active(lab, "release-owner", release["id"])
+    for step in ("quarantine", "restore"):
+        moved = lab["release-owner"].post(f"/api/releases/{release['id']}/{step}", json={})
+        assert moved.status_code == 200, moved.text
+    assert lab.studio.get("release_governance", release["id"], TEAM)["status"] == "published"
+
+    _barred(lab, "analyst", release["id"])
+    _active(lab, "release-owner", release["id"])
+    # Activating an already active version is refused to a barred person too.
+    _barred(lab, "analyst", release["id"])
+
+
+def test_a_restore_does_not_unbar_the_submitter(lab):
+    revision = _save(lab, "developer")
+    _confirm(lab, "developer", revision)
+    release = _publish(lab, "analyst", revision)
+    _may_activate(lab, "analyst")
+    _active(lab, "release-owner", release["id"])
+    for step in ("quarantine", "restore"):
+        moved = lab["release-owner"].post(f"/api/releases/{release['id']}/{step}", json={})
+        assert moved.status_code == 200, moved.text
+
+    _barred(lab, "analyst", release["id"])
+
+
+def test_a_second_person_who_only_repeats_a_submission_is_not_barred(lab):
+    revision = _save(lab, "developer")
+    _confirm(lab, "developer", revision)
+    release = _publish(lab, "developer", revision)
+    again = _publish(lab, "analyst", revision)
+    assert again["id"] == release["id"]
+    governance = lab.studio.get("release_governance", release["id"], TEAM)
+    assert governance["publisher"] == "developer"
+    _may_activate(lab, "analyst")
+
+    _active(lab, "analyst", release["id"])
+
+
+def test_only_the_confirmation_frozen_with_the_release_bars(lab):
+    revision = _save(lab, "developer")
+    _confirm(lab, "analyst", revision)
+    first = _publish(lab, "developer", revision)
+    # A later revision is confirmed by someone else; it does not move the bar on version 1.
+    lab.studio.grant(TEAM, "release-owner", "author", actor="grant_admin")
+    later = _save(lab, "developer", revision, name="Revised ticket intake")
+    _confirm(lab, "release-owner", later)
+    _may_activate(lab, "analyst")
+
+    _barred(lab, "analyst", first["id"])
+    _active(lab, "release-owner", first["id"])
+
+
+def test_an_uncertified_version_bars_its_editor_and_submitter_and_no_one_else(tmp_path):
+    studio = Studio(tmp_path / "uncertified.sqlite")
+    try:
+        bundle = make_bundle()
+        draft = studio.import_workflow(TEAM, bundle.dumps(), actor="author")
+        for operation in bundle.content.operations:
+            studio.approve(TEAM, operation.id, actor="approver")
+        release = studio.publish(
+            TEAM, bundle.content.workflow.id, draft["revision"], actor="publisher"
+        )
+        assert studio.release_type(release) is None
+
+        for barred in ("author", "publisher"):
+            studio.grant(TEAM, barred, "activate", actor="grant_admin")
+            try:
+                studio.activate(TEAM, release["id"], actor=barred)
+            except Denied as error:
+                assert (error.code, error.status) == (BARRED, 403)
+            else:
+                raise AssertionError(f"{barred} activated a version they may not")
+        studio.grant(TEAM, "approver", "activate", actor="grant_admin")
+        assert studio.activate(TEAM, release["id"], actor="approver")["status"] == "active"
+    finally:
+        studio.close()
+
+
+def test_the_pricing_confirmer_is_barred_by_the_pricing_evidence(tmp_path):
+    from studio_lab import pricing_demo
+    from studio_lab.demo_identities import seed_demo
+    from studio_lab.row_auth import disposable_store_key
+    from studio_tests.pricing_fixtures import qualify_pricing_draft
+
+    studio = Studio(tmp_path / "pricing.sqlite", key_provider=disposable_store_key())
+    try:
+        seed_demo(studio, TEAM)
+        spec = pricing_demo.workflow()
+        draft = studio.save(TEAM, spec, 0, actor="developer")
+        qualify_pricing_draft(studio, draft["revision"])  # confirmed by the analyst
+        release = studio.publish(TEAM, spec.id, draft["revision"], actor="developer")
+        evidence = studio.get("pricing_release_evidence", release["id"], TEAM)
+        assert evidence["confirmation"]["confirmed_by"] == "analyst"
+        studio.grant(TEAM, "analyst", "activate", actor="grant_admin")
+
+        try:
+            studio.activate(TEAM, release["id"], actor="analyst")
+        except Denied as error:
+            assert (error.code, error.status) == (BARRED, 403)
+        else:
+            raise AssertionError("The confirmer activated the pricing version.")
+        assert studio.activate(TEAM, release["id"], actor="release-owner")["status"] == "active"
+    finally:
+        studio.close()
+
+
+def test_a_governance_record_without_its_publisher_is_refused_not_guessed(tmp_path):
+    from studio_lab import finance
+
+    studio = Studio(tmp_path / "legacy-record.sqlite")
+    try:
+        bundle = make_bundle()
+        draft = studio.import_workflow(TEAM, bundle.dumps(), actor="author")
+        for operation in bundle.content.operations:
+            studio.approve(TEAM, operation.id, actor="approver")
+        release = studio.publish(TEAM, bundle.content.workflow.id, draft["revision"])
+        record = studio.get("release_governance", release["id"], TEAM)
+        del record["publisher"]
+        with finance.transaction(studio):
+            finance.write(studio, TEAM, "release_governance", release["id"], record)
+        studio.grant(TEAM, "approver", "activate", actor="grant_admin")
+
+        try:
+            studio.activate(TEAM, release["id"], actor="approver")
+        except Denied as error:
+            assert (error.code, error.status) == ("release_inactive", 409)
+        else:
+            raise AssertionError("A record without its publisher was activated.")
+    finally:
+        studio.close()
