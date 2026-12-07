@@ -150,10 +150,22 @@ test("every request the page makes passes the gate; only the switch is exempt", 
     const name = file.slice(root.length);
     for (const pattern of [/\bXMLHttpRequest\b/g, /\bEventSource\b/g, /\bsendBeacon\b/g, /\bWebSocket\b/g, /\bimport\(/g])
       for (const match of text.matchAll(pattern)) found.push(`${name}: ${match[0]}`);
+    // The body of the page's one request helper, reached only through the places checked below.
+    const helperBody = (() => {
+      if (name !== "src/App.tsx") return null;
+      const start = text.indexOf("const ungatedRequest = useCallback(");
+      if (start < 0) return null;
+      const open = text.indexOf("=> {", start) + 3;
+      let depth = 0;
+      for (let at = open; at < text.length; at += 1) {
+        if (text[at] === "{") depth += 1;
+        else if (text[at] === "}" && --depth === 0) return [open, at];
+      }
+      return null;
+    })();
     for (const match of text.matchAll(/\bfetch\(/g)) {
       const before = text.slice(Math.max(0, match.index - 40), match.index);
-      // The page's one request helper, reached only through the two calls checked below.
-      const helper = name === "src/App.tsx" && /const response = await $/.test(before);
+      const helper = !!helperBody && match.index > helperBody[0] && match.index < helperBody[1];
       if (!helper && !/pageGate\.pass\(\(\) => $/.test(before)) found.push(`${name}: ungated fetch`);
     }
     // The ungated helper may be named in these places only: where it is made, the gated
