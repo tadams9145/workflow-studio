@@ -74,9 +74,6 @@ export interface RequestFailure {
   message: string;
 }
 
-/** Said when a request was stopped before anything was sent, and the form is free again. */
-export const NOTHING_SENT = "Nothing was submitted. Try again.";
-
 export const LOST_ACKNOWLEDGEMENT =
   "The request acknowledgement is unavailable. Retry the same request to recover its status.";
 

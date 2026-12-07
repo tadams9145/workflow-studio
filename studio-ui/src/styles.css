@@ -222,6 +222,7 @@ textarea.run-json {
   gap: 8px;
 }
 .identity-label,
+.identity-label-pending,
 .workspace-mode {
   min-width: 0;
   color: var(--muted);
@@ -2141,7 +2142,8 @@ textarea.run-json {
 }
 
 @media (max-width: 1140px) {
-  .product-bar:has(.heading-actions) .identity-label {
+  .product-bar:has(.heading-actions) .identity-label,
+  .product-bar:has(.heading-actions) .identity-label-pending {
     display: none;
   }
 }
@@ -2220,7 +2222,8 @@ textarea.run-json {
     order: 3;
     gap: 4px 6px;
   }
-  .product-bar:has(.heading-actions) .identity-label {
+  .product-bar:has(.heading-actions) .identity-label,
+  .product-bar:has(.heading-actions) .identity-label-pending {
     display: none;
   }
   .workspace-layout {
@@ -2390,7 +2393,8 @@ textarea.run-json {
   }
 }
 @media (max-width: 390px) {
-  .product-right .identity-label {
+  .product-right .identity-label,
+  .product-right .identity-label-pending {
     flex: 1 1 100%;
     order: 1;
     text-align: right;
@@ -3043,4 +3047,9 @@ ol.logic-value-list,
 [data-category="extension"] {
   --category-color: var(--category-data);
   --category-background: var(--category-data-surface);
+}
+
+/* Holds the identity label's place, unseen, until the page has read its session. */
+.identity-label-pending {
+  visibility: hidden;
 }

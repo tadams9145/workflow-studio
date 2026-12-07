@@ -43,7 +43,7 @@ import {
 import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
 import { HeldWork } from "./held-work";
-import { LOST_ACKNOWLEDGEMENT, NOTHING_SENT } from "./type-request";
+import { addressAfterSwitch, pageGate, readSwitchOutcome } from "./request-gate";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -432,8 +432,16 @@ function StudioApp() {
   // Work a person must not lose by visiting another view: requests whose outcome is unknown
   // and unrun case edits. Memory only, for the signed-in identity only.
   const heldWork = useRef(new HeldWork()).current;
-  // True when an identity exchange failed and who is signed in could not be read again.
-  const [sessionLost, setSessionLost] = useState(false);
+  // Whether the page was reloaded after a refused identity switch; read once, and removed from
+  // the address before anything else reads it.
+  const refusedSwitch = useRef<boolean | null>(null);
+  if (refusedSwitch.current === null) {
+    const outcome = readSwitchOutcome(window.location.href);
+    refusedSwitch.current = outcome.refused;
+    if (outcome.refused) window.history.replaceState(null, "", outcome.address);
+  }
+  // True once this page has read its session; the identity label is shown only then.
+  const [sessionKnown, setSessionKnown] = useState(false);
   // The server's refusal of the last draft started from a certified type.
   const [typedRefusal, setTypedRefusal] = useState<Refusal | null>(null);
   const [workflowInputsOpen, setWorkflowInputsOpen] = useState(false);
@@ -631,7 +639,9 @@ function StudioApp() {
     setInspectorOpen(true);
   };
 
-  const api = useCallback(
+  // Sends one request. Everything the page sends goes through `api` below, which passes the
+  // page's request gate; only the identity switch calls this directly.
+  const request = useCallback(
     async <T,>(
       path: string,
       method = "GET",
@@ -699,6 +709,17 @@ function StudioApp() {
       }
     },
     [],
+  );
+  // The one request helper of the page. Once an identity switch has begun it sends nothing,
+  // and its callers never hear back, so nothing they started writes anything.
+  const api = useCallback(
+    <T,>(
+      path: string,
+      method = "GET",
+      body?: unknown,
+      decode?: (text: string) => Promise<T>,
+    ): Promise<T> => pageGate.pass(() => request<T>(path, method, body, decode)),
+    [request],
   );
   // Begins a chain of requests for a typed screen, bound to the sign-in it began in: it sends
   // nothing once that sign-in has ended or while an identity is being exchanged, checked at
@@ -906,6 +927,13 @@ function StudioApp() {
       }>("/session");
       csrf.current = session.csrf;
       setIdentity({ ...session, sign_in_mode: session.sign_in_mode ?? "local", roles: session.roles ?? [] });
+      setSessionKnown(true);
+      if (refusedSwitch.current) {
+        // The switch before the reload was refused: say so where it was asked for, once.
+        refusedSwitch.current = false;
+        setError("Enter a current fixture access code.");
+        setIdentityOpen(true);
+      }
       if (!session.permissions.includes("read")) {
         setWorkflows([]);
         setCatalog([]);
@@ -1771,7 +1799,14 @@ function StudioApp() {
             <ShieldCheck size={14} aria-hidden="true" />
             {identity.sign_in_mode === undefined ? "Synthetic workspace" : hostedIdentity ? "Entra · synthetic" : "Local · synthetic"}
           </span>
-          <span className="identity-label">{identityLabel}</span>
+          {sessionKnown ? (
+            <span className="identity-label">{identityLabel}</span>
+          ) : (
+            // Keeps the label's place until the session is read, so the header does not move.
+            <span className="identity-label-pending" aria-hidden="true">
+              {identityLabel}
+            </span>
+          )}
           {identity.fixture_sign_in && (
             <Button
               variant="outline"
@@ -1907,54 +1942,27 @@ function StudioApp() {
                 return;
               }
               void work("Switching identity", async () => {
-                // From here until it is settled who is signed in, no typed screen sends
-                // anything: the session may already belong to the next person.
-                heldWork.block();
-                const before = { team: identity.team, subject: identity.subject };
+                // From this moment the page sends nothing but the switch itself, and when the
+                // switch has ended, however it ended, the page reloads: what the person then
+                // sees is whoever the server's session says is signed in. Nothing the previous
+                // person started is still running, and nothing held in memory survives.
+                pageGate.close();
+                let refused = false;
                 try {
-                  const session = await api<{ csrf?: unknown }>(
-                    "/session/identity",
-                    "POST",
-                    { access_code: accessCode },
+                  await pageGate.exempt(() =>
+                    request("/session/identity", "POST", { access_code: accessCode }),
                   );
-                  // An answer without a session in it cannot say who is signed in now.
-                  if (typeof session?.csrf !== "string")
-                    throw new Error(
-                      "Studio returned an unreadable response. Check run history before retrying.",
-                    );
-                  csrf.current = session.csrf;
                 } catch (failure) {
-                  // The exchange failed or its answer could not be read: read again who is
-                  // signed in before anything else is sent.
-                  const now = await api<{ csrf?: unknown; team?: unknown; subject?: unknown }>(
-                    "/session",
-                  ).catch(() => null);
-                  if (!now || typeof now.csrf !== "string") {
-                    // Nobody can be told apart: typed screens stay stopped until a sign-in.
-                    setSessionLost(true);
-                    throw failure;
-                  }
-                  csrf.current = now.csrf;
-                  if (now.team === before.team && now.subject === before.subject) {
-                    // Still the same person: what they began resumes, and nothing is left stuck.
-                    heldWork.unblock();
-                    heldWork.recover({ lost: LOST_ACKNOWLEDGEMENT, unsent: NOTHING_SENT });
-                    throw failure;
-                  }
-                  // Someone else is signed in now: carry on as after an exchange.
+                  // Answered with a refusal: the person is told so after the reload.
+                  const status = (failure as { statusCode?: unknown }).statusCode;
+                  refused = typeof status === "number" && status >= 400 && status < 500;
                 }
-                // What the previous person left held is not shown to the next.
-                heldWork.signOut();
-                setSessionLost(false);
-                setAccessCode("");
-                setShowAccessCode(false);
-                setIdentityOpen(false);
-                setRun(null);
-                setReceipt(null);
-                setRelease(null);
-                setVisitedReviewIdentity("");
-                navigate({ view: "reviews" });
-                await load();
+                window.history.replaceState(
+                  null,
+                  "",
+                  addressAfterSwitch(window.location.href, refused),
+                );
+                window.location.reload();
               });
             }}
           >
@@ -2037,8 +2045,7 @@ function StudioApp() {
           <h1>Opening your workspace</h1>
           <p>Loading the workflow catalog.</p>
         </main>
-      ) : sessionLost ||
-        (identity.fixture_sign_in && identity.subject === "anonymous") ? (
+      ) : identity.fixture_sign_in && identity.subject === "anonymous" ? (
         <main className="loading-page">
           <h1>Sign in to Workflow Studio</h1>
           <p>Choose Switch fixture identity and enter the access code for your role.</p>

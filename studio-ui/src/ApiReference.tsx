@@ -8,6 +8,7 @@ import {
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { pageGate } from "./request-gate";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -84,10 +85,11 @@ export function ApiReference({ active }: { active: boolean }) {
     }, 15000);
     async function load() {
       try {
-        const response = await fetch(`${docsDirectory}/openapi.json`, {
+        // Passes the page's request gate like every other request.
+        const response = await pageGate.pass(() => fetch(`${docsDirectory}/openapi.json`, {
           credentials: "same-origin",
           signal: controller.signal,
-        });
+        }));
         if (!response.ok) throw new Error("API reference unavailable.");
         const next = readApiReference(await response.json());
         if (!controller.signal.aborted) setOperations(next);

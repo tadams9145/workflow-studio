@@ -32,9 +32,6 @@ export class HeldWork {
   private generation = 0;
   private entries = new Map<string, unknown>();
   private listeners = new Set<() => void>();
-  // True while one identity is being exchanged for another: nothing may be sent or held, since
-  // the session may already belong to someone else. What is held is kept until it is settled.
-  private blocked = false;
 
   private changed() {
     for (const listener of [...this.listeners]) listener();
@@ -55,8 +52,7 @@ export class HeldWork {
   slot<T>(identity: string, name: string): HeldSlot<T> {
     this.enter(identity);
     const generation = this.generation;
-    const current = () =>
-      !this.blocked && this.identity === identity && this.generation === generation;
+    const current = () => this.identity === identity && this.generation === generation;
     return {
       get: () => (current() ? (this.entries.get(name) as T | undefined) : undefined),
       hold: (value: T) => {
@@ -81,48 +77,19 @@ export class HeldWork {
   signOut() {
     this.identity = "";
     this.generation += 1;
-    this.blocked = false;
     this.entries.clear();
-    this.changed();
-  }
-
-  /** Stops every send and hold while an identity is being exchanged. */
-  block() {
-    this.blocked = true;
-    this.changed();
-  }
-
-  /** The exchange failed and the same person is still signed in: sends may resume. */
-  unblock() {
-    this.blocked = false;
-    this.changed();
-  }
-
-  /**
-   * After an exchange that failed, with the same person still signed in, no held request is
-   * left stuck: one being prepared, or prepared but never sent, ends with nothing sent; one that
-   * was sent becomes unknown, so only the same request may be sent again.
-   */
-  recover(words: { lost: string; unsent: string }) {
-    for (const [name, value] of this.entries) {
-      const attempt = value as { state?: string; sent?: boolean };
-      if (attempt?.state === "preparing" || (attempt?.state === "pending" && !attempt.sent))
-        this.entries.set(name, { ...attempt, state: "ended", message: words.unsent });
-      else if (attempt?.state === "pending")
-        this.entries.set(name, { ...attempt, state: "unknown", message: words.lost });
-    }
     this.changed();
   }
 
   /**
    * A chain of requests begun now, in the current sign-in. Its `api` sends only while that same
-   * sign-in is current and no exchange is under way, checked as each request is sent.
+   * sign-in is current, checked as each request is sent. An identity switch reloads the page,
+   * so this is a second line: it stops a chain whose sign-in has ended within this page.
    */
   ticket<Send extends (...args: never[]) => Promise<unknown>>(send: Send): SignIn<Send> {
     const identity = this.identity;
     const generation = this.generation;
-    const holds = () =>
-      !this.blocked && this.identity === identity && this.generation === generation;
+    const holds = () => this.identity === identity && this.generation === generation;
     const api = ((...args: Parameters<Send>) =>
       holds() ? send(...args) : Promise.reject(new SendStopped())) as unknown as Send;
     return { api, holds };
@@ -156,8 +123,6 @@ export type HeldAttempt<I, R, F = unknown, V = unknown> = {
   values: V;
   key: string;
   intent: I | null;
-  /** True once its request has actually been sent. */
-  sent?: boolean;
 } & (
   | { state: "preparing" }
   | { state: "pending" }
@@ -281,9 +246,6 @@ export function sendFor<Send extends (...args: never[]) => Promise<unknown>>(
 ): Send {
   return ((...args: Parameters<Send>) => {
     if (!holdsAttempt(slot, id)) return Promise.reject(new SendStopped());
-    // Recorded before it goes, so a failed identity exchange knows it may have been received.
-    const held = slot.get() as { sent?: boolean } | undefined;
-    if (held && !held.sent) slot.hold({ ...held, sent: true } as never);
     return send(...args);
   }) as unknown as Send;
 }

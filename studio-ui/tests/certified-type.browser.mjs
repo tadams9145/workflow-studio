@@ -25,6 +25,8 @@ const python =
 const origin = "http://127.0.0.1:45931";
 // Created inside the cleanup boundary below, so it is removed whatever fails.
 let store = "";
+// Header screenshots taken by the label part, kept in the scratch folder for the report.
+const shots = process.env.STUDIO_SHOTS ?? tmpdir();
 const environment = {
   ...process.env,
   STUDIO_WORKTREE: worktree,
@@ -90,6 +92,16 @@ function holdNext(test) {
   holds.push(hold);
   return { seen: hold.seen, release: (rewrite) => release(rewrite) };
 }
+/** Waits for `promise`, failing after `ms` with `what` rather than waiting for ever. */
+function within(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}.`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 /** Waits for an answer, given after `from` answers had already been given, that `test` matches. */
 async function answered(test, from = 0, timeout = 60000) {
   const until = Date.now() + timeout;
@@ -100,23 +112,55 @@ async function answered(test, from = 0, timeout = 60000) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
+// The sessions this check keeps for the Studio, as a browser would see them: each has a cookie
+// token, one person and its own CSRF token. A page's cookie decides whose session a request
+// is answered in, and every request's cookie and CSRF header are logged as it is sent.
+const sessions = new Map();
+const requestLog = [];
+let sessionCount = 0;
+let pageCount = 0;
+function newSession(role) {
+  const token = `s${++sessionCount}-${randomBytes(6).toString("hex")}`;
+  sessions.set(token, { role, csrf: randomBytes(12).toString("hex") });
+  return token;
+}
+// Answers held before they reach the Studio: released to go on, or to fail at the network.
+const preHolds = [];
+function holdBefore(test) {
+  let release;
+  let seen;
+  const hold = {
+    test,
+    used: false,
+    gate: new Promise((resolve) => (release = resolve)),
+    seen: new Promise((resolve) => (seen = resolve)),
+  };
+  hold.notify = seen;
+  preHolds.push(hold);
+  return { seen: hold.seen, release: (action) => release(action ?? "continue") };
+}
+
 /**
- * One page signed in as one demo role. `drop` decides which answers are lost on the way. When
- * the page switches identity, its later requests are answered for the role it switched to.
+ * One page signed in as one demo role, or "anonymous" for a page that signs in itself.
+ * `drop` decides which answers are lost on the way; `sessionDelay` delays every session read.
  */
-async function signIn(signedIn, drop = () => false) {
-  let role = signedIn;
+async function signIn(signedIn, drop = () => false, { sessionDelay = 0 } = {}) {
+  const id = ++pageCount;
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },
     serviceWorkers: "block",
   });
   const page = await context.newPage();
-  page.on("pageerror", (error) => errors.push(`${role}: ${error.message}`));
+  page.id = id;
+  page.on("pageerror", (error) => errors.push(`${signedIn}: ${error.message}`));
   await context.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) {
+      // Each time the page asks for a whole new document, as on a reload. A change of the
+      // address's hash alone asks for nothing.
+      if (request.isNavigationRequest()) requestLog.push({ page: id, navigation: true, url: url.href });
       const asset = url.pathname === "/" ? "/index.html" : url.pathname;
       return route.fulfill({
         path: fromHere(`../dist${asset}`),
@@ -124,9 +168,41 @@ async function signIn(signedIn, drop = () => false) {
     }
     const method = request.method();
     const path = url.pathname + url.search;
+    const headers = await request.allHeaders();
+    const cookie = /(?:^|;\s*)studio_session=([^;]+)/.exec(headers.cookie ?? "")?.[1];
+    let token = cookie && sessions.has(cookie) ? cookie : null;
+    let setCookie = null;
+    if (!token) {
+      token = newSession(signedIn);
+      setCookie = token;
+    }
+    const session = sessions.get(token);
+    const role = session.role;
+    const csrf = headers["x-studio-csrf"];
+    const logged = {
+      page: id,
+      method,
+      path: url.pathname,
+      cookie: token,
+      role,
+      csrf,
+      // Whether the CSRF header is the one issued for the session whose cookie came with it.
+      belongs: csrf === session.csrf,
+    };
+    requestLog.push(logged);
     if (method !== "GET") sent.push(`${role} ${method} ${url.pathname}`);
     const body = request.postData();
     const sentBody = body ? JSON.parse(body) : undefined;
+    const before = preHolds.find(
+      (item) => !item.used && item.test({ page: id, role, method, path: url.pathname, sent: sentBody }),
+    );
+    if (before) {
+      before.used = true;
+      before.notify(logged);
+      if ((await before.gate) === "network") return route.abort("failed").catch(() => undefined);
+    }
+    if (method === "GET" && url.pathname === "/api/session" && sessionDelay)
+      await new Promise((resolve) => setTimeout(resolve, sessionDelay));
     const written = instead.find(
       (item) => !item.used && item.test({ role, method, path: url.pathname, sent: sentBody }),
     );
@@ -143,16 +219,26 @@ async function signIn(signedIn, drop = () => false) {
       if (!closing) errors.push(`${role}: ${error.message}`);
       return route.abort().catch(() => undefined);
     }
+    // The session read answers with this session's own CSRF token.
+    if (method === "GET" && url.pathname === "/api/session" && answer.status === 200)
+      answer.body = { ...answer.body, csrf: session.csrf };
+    // An accepted switch begins a new session for the person signed in now.
+    if (url.pathname === "/api/session/identity" && answer.status === 200 && answer.body?.subject) {
+      setCookie = newSession(answer.body.subject);
+      answer.body = { ...answer.body, csrf: sessions.get(setCookie).csrf };
+    }
     const record = {
+      page: id,
       role,
       method,
       path: url.pathname,
       search: url.search,
-      sent: body ? JSON.parse(body) : undefined,
+      sent: sentBody,
       status: answer.status,
       body: answer.body,
       // Which session's token the page sent with it.
-      csrf: request.headers()["x-studio-csrf"],
+      csrf,
+      cookie: token,
     };
     const hold = holds.find((item) => !item.used && item.test(record));
     if (hold) {
@@ -166,13 +252,15 @@ async function signIn(signedIn, drop = () => false) {
       record.status = answer.status;
     }
     answers.push(record);
-    // The Studio's own answer decides who is signed in now, whatever the page was given.
-    const signedIn = record.original ?? answer.body;
-    if (url.pathname === "/api/session/identity" && answer.status === 200 && signedIn?.subject)
-      role = signedIn.subject;
     if (drop(method, url.pathname, answer.status))
       return route.abort("connectionreset");
-    return route.fulfill({ status: answer.status, json: answer.body }).catch(() => undefined);
+    return route
+      .fulfill({
+        status: answer.status,
+        json: answer.body,
+        headers: setCookie ? { "set-cookie": `studio_session=${setCookie}; Path=/; SameSite=Strict` } : {},
+      })
+      .catch(() => undefined);
   });
   return page;
 }
@@ -185,12 +273,15 @@ const goTo = (page, name) =>
     .click();
 const failures = [];
 async function part(name, run) {
+  // STUDIO_PARTS, when set, runs only the parts whose names match it.
+  if (process.env.STUDIO_PARTS && !new RegExp(process.env.STUDIO_PARTS).test(name)) return;
   try {
     await run();
     console.log(`ok ${name}`);
   } catch (error) {
     failures.push(`${name}: ${error.message.split("\n").slice(0, 6).join(" ")}`);
     console.log(`FAIL ${name}`);
+    console.log(`  ${error.message.split("\n").slice(0, 3).join(" ").slice(0, 400)}`);
   }
 }
 
@@ -1360,126 +1451,6 @@ try {
     await page.context().close();
   });
 
-  await part("2b: after a switch whose answer cannot be read, the session is read again first", async () => {
-    const { page, panel } = await requestPage();
-    const from = answers.length;
-    const held = holdNext((item) => item.role === "requester" && lookup(item));
-    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("59");
-    await button(panel(), "Submit ticket review request").click();
-    const heldRecord = await held.seen;
-    const theirs = heldRecord.csrf;
-    // Rewritten here: the Studio switched to the developer, but its answer cannot be read.
-    const identity = holdNext((item) => item.path === "/api/session/identity");
-    await startSwitch(page, "synthetic-developer-switch");
-    const identityRecord = await identity.seen;
-    const exchanged = answers.length;
-    identity.release(() => ({ status: 200, body: "unreadable" }));
-    const reread = await answered((item) => item.method === "GET" && item.path === "/api/session", exchanged);
-    assert.equal(reread.body.subject, "developer");
-    held.release();
-    await page.getByText("developer", { exact: true }).first().waitFor({ timeout: 30000 });
-    await page.waitForTimeout(1500);
-    assert.equal(requestsPosted(from).length, 0, "nothing was sent");
-    // Every request after the session was read again carries the developer's token from that
-    // read, and none the requester's. The held lookup and switch were sent before.
-    const after = answers
-      .slice(answers.indexOf(reread) + 1)
-      .filter((item) => item !== heldRecord && item !== identityRecord && item.method !== "GET");
-    assert.deepEqual(
-      after.filter((item) => item.csrf !== reread.body.csrf).map((item) => `${item.method} ${item.path}`),
-      [],
-      "every later change was sent with the developer's own token",
-    );
-    assert.deepEqual(
-      answers
-        .slice(answers.indexOf(reread) + 1)
-        .filter((item) => item.csrf === theirs && item !== heldRecord && item !== identityRecord)
-        .map((item) => `${item.method} ${item.path}`),
-      [],
-      "no request carried the requester's token once the session was the developer's",
-    );
-    await page.context().close();
-  });
-
-  await part("2b: when who is signed in cannot be read, nothing is sent and sign-in is asked for", async () => {
-    const { page, panel } = await requestPage();
-    const from = answers.length;
-    const held = holdNext((item) => item.role === "requester" && lookup(item));
-    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("60");
-    await button(panel(), "Submit ticket review request").click();
-    await held.seen;
-    // Rewritten here: neither the switch's answer nor the session read can be read.
-    const identity = holdNext((item) => item.path === "/api/session/identity");
-    const session = holdNext((item) => item.method === "GET" && item.path === "/api/session");
-    await startSwitch(page, "synthetic-developer-switch");
-    await identity.seen;
-    identity.release(() => ({ status: 200, body: "unreadable" }));
-    await session.seen;
-    session.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
-    held.release();
-    await page.getByRole("heading", { name: "Sign in to Workflow Studio" }).waitFor({ timeout: 30000 });
-    await page.getByText("Choose Switch fixture identity and enter the access code for your role.").waitFor();
-    await page.waitForTimeout(1500);
-    assert.equal(requestsPosted(from).length, 0, "nothing was sent");
-    await page.context().close();
-  });
-
-  await part("2b: a refused switch leaves a sent request unknown, retried with its key", async () => {
-    const { page, panel } = await requestPage();
-    const from = answers.length;
-    const held = holdNext(requestSent("61"));
-    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("61");
-    await button(panel(), "Submit ticket review request").click();
-    const first = await held.seen;
-    // A code no role has: the Studio refuses the switch and the requester stays signed in.
-    const beforeSwitch = answers.length;
-    const dialog = await startSwitch(page, "synthetic-nobody-at-all");
-    await dialog.getByRole("alert").first().waitFor({ timeout: 30000 });
-    await dialog.press("Escape");
-    await panel()
-      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
-      .waitFor({ timeout: 30000 });
-    held.release();
-    await answered((item) => item === first, 0);
-    assert.equal(await button(panel(), "Retry same request").isDisabled(), false);
-    await button(panel(), "Retry same request").click();
-    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
-    const posted = requestsPosted(from);
-    assert.equal(posted.length, 2);
-    assert.deepEqual(posted[1].sent, posted[0].sent);
-    assert.equal(posted[1].body.id, posted[0].body.id);
-    // The retry was sent with the token of the requester's session as read again after the
-    // refused switch. This fixture gives each read its own token, so the two sends differ.
-    const reread = answers
-      .slice(beforeSwitch)
-      .find((item) => item.method === "GET" && item.path === "/api/session");
-    assert.equal(reread.body.subject, "requester");
-    assert.equal(posted[1].csrf, reread.body.csrf, "retried with the requester's own session");
-    assert.equal(posted[0].csrf, first.csrf);
-    await page.context().close();
-  });
-
-  await part("2b: a refused switch ends a request still being prepared, with nothing sent", async () => {
-    const { page, panel } = await requestPage();
-    const from = answers.length;
-    const held = holdNext((item) => item.role === "requester" && lookup(item));
-    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("62");
-    await button(panel(), "Submit ticket review request").click();
-    await held.seen;
-    const dialog = await startSwitch(page, "synthetic-nobody-at-all");
-    await dialog.getByRole("alert").first().waitFor({ timeout: 30000 });
-    await dialog.press("Escape");
-    held.release();
-    await panel().getByText("Nothing was submitted. Try again.").waitFor({ timeout: 30000 });
-    await panel()
-      .getByRole("button", { name: "Submit ticket review request", disabled: false })
-      .waitFor({ timeout: 30000 });
-    assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).inputValue(), "62");
-    await page.waitForTimeout(1000);
-    assert.equal(requestsPosted(from).length, 0, "nothing was sent");
-    await page.context().close();
-  });
-
   await part("2c: a stale cases read for an earlier revision does not erase a newer revision's edit", async () => {
     const page = await signIn("analyst");
     const casesRead = holdNext(
@@ -1540,6 +1511,322 @@ try {
       "the cases are not read again for the developer",
     );
     await page.context().close();
+  });
+
+  // ---- An identity switch stops the page and ends in a reload ----
+
+  const isSwitch = (item) => item.method === "POST" && item.path === "/api/session/identity";
+  const isSessionRead = (entry) => entry.method === "GET" && entry.path === "/api/session";
+  /**
+   * Holds one request of a fresh page, begins an identity switch, and releases the held answer
+   * before or after the switch has ended. Then checks, from the requests logged as they were
+   * sent, that nothing but the switch left the page once it began, and that after the reload
+   * every request carried the cookie and CSRF token of one session: the one the Studio now
+   * reports.
+   */
+  const switchDuring = ({ name, role, held, trigger, outcome, releaseFirst }) =>
+    part(
+      `1: ${name} held while a switch is ${outcome}, released ${releaseFirst ? "before" : "after"} it ends`,
+      async () => {
+        const page = await signIn(role);
+        // Every hold is for this page alone, so a part that failed earlier cannot catch it.
+        const mine = (item) => item.page === page.id;
+        const heldRequest = holdNext((item) => mine(item) && held(item));
+        await trigger(page);
+        await within(heldRequest.seen, 60000, "the request to hold");
+        const target = role === "developer" ? "analyst" : "developer";
+        const code = outcome === "refused" ? "synthetic-nobody-at-all" : `synthetic-${target}-switch`;
+        const expected = outcome === "accepted" || outcome === "unreadable" ? target : role;
+        // The switch is held before it reaches the Studio, so when it ends is chosen here.
+        const sw = holdBefore((item) => mine(item) && isSwitch(item));
+        // Rewritten here for "unreadable": the Studio switched, but its answer cannot be read.
+        const swAnswer =
+          outcome === "unreadable" ? holdNext((item) => mine(item) && isSwitch(item)) : null;
+        const startedAt = requestLog.length;
+        await startSwitch(page, code);
+        const switchEntry = await within(sw.seen, 30000, "the switch request");
+        if (releaseFirst) {
+          heldRequest.release();
+          await page.waitForTimeout(800);
+        }
+        sw.release(outcome === "network" ? "network" : "continue");
+        if (swAnswer) {
+          await within(swAnswer.seen, 30000, "the switch's answer");
+          swAnswer.release(() => ({ status: 200, body: "unreadable" }));
+        }
+        const reloaded = async () => {
+          for (let tries = 0; tries < 300; tries += 1) {
+            const log = requestLog.slice(startedAt).filter((entry) => entry.page === page.id);
+            const at = log.indexOf(switchEntry);
+            if (log.some((entry, index) => index > at && entry.navigation)) return;
+            await page.waitForTimeout(100);
+          }
+          throw new Error("The page did not reload after the switch ended.");
+        };
+        await reloaded();
+        if (!releaseFirst) heldRequest.release();
+        await page.locator(".identity-label").getByText(expected, { exact: true }).waitFor({ timeout: 30000 });
+        if (outcome === "refused")
+          await page
+            .getByRole("dialog", { name: "Switch synthetic identity" })
+            .getByText("Enter a current fixture access code.")
+            .waitFor({ timeout: 30000 });
+        await page.waitForTimeout(1500);
+        const log = requestLog.slice(startedAt).filter((entry) => entry.page === page.id);
+        const switchAt = log.indexOf(switchEntry);
+        const reloadAt = log.findIndex((entry, index) => index > switchAt && entry.navigation);
+        assert.ok(switchAt >= 0 && reloadAt > switchAt, "the switch was sent, then the page reloaded");
+        assert.deepEqual(
+          log.slice(switchAt + 1, reloadAt).map((entry) => `${entry.method} ${entry.path}`),
+          [],
+          "nothing but the switch left the page once it began",
+        );
+        const after = log.slice(reloadAt + 1).filter((entry) => !entry.navigation);
+        assert.ok(after.some(isSessionRead), "the reloaded page read its session");
+        const later = after.filter((entry) => !isSessionRead(entry));
+        // An empty recording proves nothing, so it fails.
+        assert.ok(later.length > 0, "requests were recorded after the reload");
+        assert.deepEqual(
+          later.filter((entry) => !entry.belongs).map((entry) => `${entry.method} ${entry.path}`),
+          [],
+          "every request after the reload carried the CSRF token of the session its cookie names",
+        );
+        assert.deepEqual(
+          [...new Set(later.map((entry) => entry.role))],
+          [expected],
+          "every request after the reload was in the session the Studio now reports",
+        );
+        await page.context().close();
+      },
+    );
+  const askFor = async (page, age) => {
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = page.locator("section", {
+      has: page.getByRole("heading", { name: "Ticket review request", exact: true }),
+    });
+    await panel.getByRole("button", { name: "Submit ticket review request", disabled: false }).waitFor({ timeout: 30000 });
+    await panel.getByRole("textbox", { name: "Age in minutes" }).fill(age);
+    await button(panel, "Submit ticket review request").click();
+  };
+  const openDraft = async (page) => {
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+  };
+
+  await switchDuring({
+    name: "a typed request",
+    role: "requester",
+    held: (item) => item.method === "POST" && /\/requests$/.test(item.path) && item.sent?.form?.age_minutes === "71",
+    trigger: (page) => askFor(page, "71"),
+    outcome: "accepted",
+    releaseFirst: true,
+  });
+  await switchDuring({
+    name: "a status poll",
+    role: "requester",
+    held: (item) => item.method === "GET" && /^\/api\/runs\/run_[a-z0-9]+$/.test(item.path),
+    trigger: (page) => askFor(page, "72"),
+    outcome: "refused",
+    releaseFirst: false,
+  });
+  await switchDuring({
+    name: "a cases read",
+    role: "analyst",
+    held: (item) => item.method === "GET" && item.path === "/api/workflows/ticket-desk/cases",
+    trigger: openDraft,
+    outcome: "unreadable",
+    releaseFirst: true,
+  });
+  await switchDuring({
+    name: "a rehearsal",
+    role: "analyst",
+    held: (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
+    trigger: async (page) => {
+      await openDraft(page);
+      await button(page, "Run cases").click();
+    },
+    outcome: "network",
+    releaseFirst: false,
+  });
+  await switchDuring({
+    name: "a builder validation",
+    role: "analyst",
+    // The check the builder makes of the draft as it opens; an edit would leave the draft
+    // unsaved, and a switch is not offered until it is saved.
+    held: (item) => item.method === "POST" && item.path === "/api/logic/validate",
+    trigger: openDraft,
+    outcome: "accepted",
+    releaseFirst: false,
+  });
+  await switchDuring({
+    name: "a run-history contract read",
+    role: "requester",
+    held: (item) => item.method === "GET" && /^\/api\/releases\/rel_[a-z0-9]+\/contract$/.test(item.path),
+    trigger: (page) => page.goto(`${origin}/#/runs/${runId}`),
+    outcome: "refused",
+    releaseFirst: true,
+  });
+  await switchDuring({
+    name: "a type-list read",
+    role: "analyst",
+    held: (item) => item.method === "GET" && item.path === "/api/workflow-types",
+    trigger: openDraft,
+    outcome: "unreadable",
+    releaseFirst: false,
+  });
+  await switchDuring({
+    name: "a release governance read",
+    role: "requester",
+    held: (item) => governanceRead(item),
+    trigger: async (page) => {
+      // Rewritten here: the versions are listed without status, so governance is read next.
+      const list = holdNext((item) => item.role === "requester" && lookup(item));
+      const opened = openDraft(page);
+      await list.seen;
+      list.release(withoutStatus);
+      await opened;
+    },
+    outcome: "network",
+    releaseFirst: true,
+  });
+  await switchDuring({
+    name: "the pricing canvas's blueprint read",
+    role: "analyst",
+    // The pricing canvas reads the blueprint again once it is open; the first read, made while
+    // the draft is being created, keeps the page busy, and no switch is offered while busy.
+    held: (() => {
+      let reads = 0;
+      return (item) =>
+        item.method === "GET" && item.path === "/api/pricing-review/blueprint" && ++reads === 2;
+    })(),
+    trigger: async (page) => {
+      await openDraft(page);
+      await button(page, "New workflow").click();
+      const dialog = page.getByRole("dialog", { name: "New workflow" });
+      await dialog.getByRole("radio", { name: "Pricing change review" }).check();
+      await button(dialog, "Open pricing canvas").click();
+    },
+    outcome: "accepted",
+    releaseFirst: true,
+  });
+
+  await part("1: the identity label is shown only once the session has been read", async () => {
+    for (const [role, label] of [["analyst", "analyst"], ["anonymous", "anonymous"]]) {
+      const page = await signIn(role);
+      const read = holdBefore((item) => item.method === "GET" && item.path === "/api/session");
+      const opening = page.goto(origin);
+      await read.seen;
+      await page.locator(".identity-label-pending").waitFor({ state: "attached" });
+      assert.equal(await page.locator(".identity-label").count(), 0, `${role}: no label before the session`);
+      read.release();
+      await opening;
+      assert.equal(await page.locator(".identity-label").innerText(), label, role);
+      await page.context().close();
+    }
+  });
+
+  await part("1: the header keeps its place when the identity label appears", async () => {
+    for (const width of [1440, 1280]) {
+      const page = await signIn("anonymous");
+      await page.setViewportSize({ width, height: 900 });
+      const read = holdBefore((item) => item.method === "GET" && item.path === "/api/session");
+      const opening = page.goto(origin);
+      await read.seen;
+      const place = (selector) => page.locator(selector).first().boundingBox();
+      const before = {
+        label: await place(".identity-label-pending"),
+        mode: await place(".workspace-mode"),
+      };
+      await page.screenshot({ path: join(shots, `header-${width}-before.png`), clip: { x: 0, y: 0, width, height: 64 } });
+      read.release();
+      await opening;
+      await page.locator(".identity-label").waitFor();
+      const after = {
+        label: await place(".identity-label"),
+        mode: await place(".workspace-mode"),
+      };
+      await page.screenshot({ path: join(shots, `header-${width}-after.png`), clip: { x: 0, y: 0, width, height: 64 } });
+      console.log(`header at ${width}: ${JSON.stringify({ before, after })}`);
+      // The kept place and the label have one size and one line, so the label itself moves
+      // nothing. The workspace mode's own words change once the session is read ("Synthetic
+      // workspace" becomes "Local · synthetic"), as they do today; that is reported, not judged.
+      assert.deepEqual(
+        [after.label.width, after.label.height, after.label.y],
+        [before.label.width, before.label.height, before.label.y],
+        `${width}: the label takes exactly the place that was kept`,
+      );
+      await page.context().close();
+    }
+  });
+
+  await part("1: what a person sees while the page reloads after a switch", async () => {
+    for (const [outcome, code, expected] of [
+      ["accepted", "synthetic-developer-switch", "developer"],
+      ["refused", "synthetic-nobody-at-all", "analyst"],
+    ]) {
+      const page = await signIn("analyst");
+      await page.goto(`${origin}/#/workflows/ticket-desk`);
+      await page.locator(".identity-label").getByText("analyst", { exact: true }).waitFor({ timeout: 30000 });
+      // Watches, every 20 ms in the page itself, for the sign-in page and for the loading page.
+      const watch = async () =>
+        page.evaluate(() => {
+          window.__seen = window.__seen ?? [];
+          const tick = () => {
+            const text = document.body.innerText;
+            if (text.includes("Sign in to Workflow Studio")) window.__seen.push("sign-in");
+            if (text.includes("Opening your workspace")) window.__seen.push("opening");
+          };
+          setInterval(tick, 20);
+        });
+      const started = Date.now();
+      await startSwitch(page, code);
+      // The reloaded page is a new document; watch it as soon as it exists.
+      await page.waitForEvent("domcontentloaded", { timeout: 30000 });
+      await watch().catch(() => undefined);
+      await page.locator(".identity-label").getByText(expected, { exact: true }).waitFor({ timeout: 30000 });
+      const shown = Date.now() - started;
+      await page.waitForTimeout(300);
+      const seen = await page.evaluate(() => [...new Set(window.__seen ?? [])]);
+      console.log(`reload after a switch ${outcome}: ${shown} ms to the label, screens seen ${JSON.stringify(seen)}`);
+      assert.equal(seen.includes("sign-in"), false, `${outcome}: no sign-in page flashes`);
+      if (outcome === "refused")
+        await page.getByRole("dialog", { name: "Switch synthetic identity" }).getByText("Enter a current fixture access code.").waitFor();
+      await page.context().close();
+    }
+  });
+
+  await part("1: the sign-in steps of pricing-rehearsal and demo-walkthrough, for all six roles", async () => {
+    const seen = [];
+    for (const role of ["analyst", "release-owner", "requester", "reviewer", "developer", "rule-owner"]) {
+      // Its own context, with a session read slowed as a real server's might be.
+      const page = await signIn("anonymous", undefined, { sessionDelay: 250 });
+      page.on("console", (message) => {
+        if (message.type() === "error") seen.push({ role, kind: "console-error" });
+      });
+      page.on("requestfailed", (request) => {
+        if (request.failure()?.errorText !== "net::ERR_ABORTED")
+          seen.push({ role, kind: "request-failed", path: new URL(request.url()).pathname });
+      });
+      page.on("response", (response) => {
+        if (response.status() >= 400)
+          seen.push({ role, kind: "http-error", status: response.status(), path: new URL(response.url()).pathname });
+      });
+      await page.goto(origin);
+      await page.getByRole("heading", { name: "Sign in to Workflow Studio", exact: true }).waitFor({ timeout: 30000 });
+      await button(page, "Switch fixture identity").click();
+      const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+      await dialog.getByLabel("Fixture access code").fill(`synthetic-${role}-switch`);
+      await button(dialog, "Use fixture identity").click();
+      await dialog.waitFor({ state: "hidden", timeout: 30000 });
+      // The next step in both scripts.
+      assert.equal(await page.locator(".identity-label").innerText(), role, role);
+      await page
+        .getByRole("navigation", { name: "Workspace views" })
+        .getByRole("button", { name: "Builder", exact: true })
+        .waitFor({ timeout: 30000 });
+      await page.context().close();
+    }
+    console.log(`sign-in diagnostics: ${JSON.stringify(seen)}`);
+    assert.deepEqual(seen.filter((item) => item.kind !== "http-error"), [], "no console errors or failed requests");
   });
 
   await part("a draft missing a required block shows the server's problems where they belong", async () => {
