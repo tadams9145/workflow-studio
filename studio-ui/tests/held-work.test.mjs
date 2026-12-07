@@ -288,8 +288,17 @@ test("before a switch, an open request, a rehearsal in flight and unrun edits ar
   ui.settleAttempt(request, id, { state: "unknown", message: "Lost." });
   assert.deepEqual(memory.holding(), { waiting: true, answered: false, edits: false });
   // Answered while its form was closed: held until a form has shown the answer.
-  ui.settleAttempt(request, ui.retryAttempt(request), { state: "accepted", run: { id: "run_1" } });
+  const accepted = ui.retryAttempt(request);
+  ui.settleAttempt(request, accepted, { state: "accepted", run: { id: "run_1" } });
+  assert.equal(request.get().seen, false);
   assert.deepEqual(memory.holding(), { waiting: false, answered: true, edits: false });
+  // Seen on its form: still held, so it is shown again, but no longer in a switch's way.
+  assert.equal(ui.markSeen(request, accepted), true);
+  assert.equal(request.get().state, "accepted");
+  assert.equal(request.get().seen, true);
+  assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: false });
+  // Only the attempt held, and only an acceptance, is marked.
+  assert.equal(ui.markSeen(request, accepted + 1), false);
   for (const state of ["refused", "ended"]) {
     request.hold({ id: 99, values: {}, key: "k", intent: null, state, message: "m" });
     assert.deepEqual(memory.holding(), { waiting: false, answered: true, edits: false }, state);
@@ -341,17 +350,19 @@ test("work held for an identity that has left is not counted", () => {
   assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: false });
 });
 
-test("a form takes a settled answer out of held work only while no identity dialog is open", () => {
+test("a form takes a refusal or an end out of held work only while nothing covers the page", () => {
   const base = { id: 1, values: {}, key: "k", intent: null };
   for (const settled of [
-    { ...base, state: "accepted", run: { id: "run_1" } },
     { ...base, state: "refused", message: "m", failure: {} },
     { ...base, state: "ended", message: "m" },
   ]) {
     assert.equal(ui.takesAnswer(settled, false), true, settled.state);
-    // Behind the dialog it stays held, so the switch is refused while it is unseen.
+    // Behind a dialog it stays held, so it is never swallowed unseen.
     assert.equal(ui.takesAnswer(settled, true), false, settled.state);
   }
+  // An acceptance is never taken: it stays held until a new request is started.
+  for (const covered of [false, true])
+    assert.equal(ui.takesAnswer({ ...base, state: "accepted", run: { id: "run_1" }, seen: true }, covered), false);
   for (const open of [
     { ...base, state: "preparing" },
     { ...base, state: "pending" },
@@ -359,6 +370,20 @@ test("a form takes a settled answer out of held work only while no identity dial
     undefined,
   ])
     assert.equal(ui.takesAnswer(open, false), false, open?.state ?? "nothing");
+});
+
+test("an acceptance is let go only when a new request is started from it", () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:requester", ui.requestSlot("ticket-desk"));
+  const id = ui.startAttempt(slot, { age: "1" }, "key-1", { releaseId: "rel_1" });
+  ui.settleAttempt(slot, id, { state: "accepted", run: { id: "run_1", status: "queued" } });
+  // Not while it is unseen, and not for any other attempt.
+  assert.equal(ui.startNewFrom(slot, id), false);
+  ui.markSeen(slot, id);
+  assert.equal(ui.startNewFrom(slot, id + 1), false);
+  assert.equal(slot.get().state, "accepted");
+  assert.equal(ui.startNewFrom(slot, id), true);
+  assert.equal(slot.get(), undefined);
 });
 
 test("edits held for an earlier revision are carried to the newer one as new edits", () => {

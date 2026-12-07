@@ -41,7 +41,10 @@ export const casesSlot = (workflowId: string) => `cases:${workflowId}`;
 export interface Holding {
   /** A request whose outcome is not known, or a rehearsal in flight. */
   waiting: boolean;
-  /** A request answered while its form was closed, whose answer no form has shown yet. */
+  /**
+   * An answer no form has shown yet: an acceptance its form has not shown while nothing covered
+   * the page, or a refusal or end its form has not taken.
+   */
   answered: boolean;
   /** Case edits not yet run. */
   edits: boolean;
@@ -133,8 +136,8 @@ export class HeldWork {
   /**
    * What the signed-in person holds now that a reload would lose: a request from the moment
    * Submit is pressed until its outcome is known, a rehearsal in flight, an answer no form has
-   * shown yet, and unrun case edits. An answer is held until its form shows it; forgetting an
-   * acceptance nobody saw would leave a fresh form to send the same request again.
+   * shown yet, and unrun case edits. An acceptance nobody has seen is in a switch's way: the
+   * reload would forget it, and a fresh form could send the same request again.
    */
   holding(): Holding {
     let waiting = this.running.size > 0;
@@ -142,8 +145,10 @@ export class HeldWork {
     let edits = false;
     for (const [name, value] of this.entries) {
       if (name.startsWith("request:")) {
-        if (attemptOpen(value as { state: string })) waiting = true;
-        else answered = true;
+        const attempt = value as { state: string; seen?: boolean };
+        if (attemptOpen(attempt)) waiting = true;
+        // A seen acceptance is kept to be shown again, and is in no switch's way.
+        else if (!(attempt.state === "accepted" && attempt.seen)) answered = true;
       }
       if (name.startsWith("cases:")) edits = true;
     }
@@ -194,12 +199,15 @@ export function useHeld<T>(slot: HeldSlot<T>): T | undefined {
 /**
  * One request a person asked for, from the moment Submit was pressed: its values and key, and
  * once the active version is known, the request itself. It is held for the sign-in it began in.
+ * An accepted request stays held, and is what its form shows, until the person starts a new
+ * request from it; `seen` says whether its form has shown it while nothing covered the page.
  *
  * - preparing: the active version is being looked up; nothing has been sent.
  * - pending: the request has been sent and no answer has arrived.
  * - unknown: no answer could be read as a refusal; only the same request may be sent again.
- * - accepted, refused, ended: settled. Each is held only until a form shows it, then dropped.
- *   Ended means nothing was sent (no active version, or the lookup failed).
+ * - accepted: settled; held until a new request is started from it.
+ * - refused, ended: settled; held until a form takes it while nothing covers the page. Ended
+ *   means nothing was sent (no active version, or the lookup failed).
  */
 export type HeldAttempt<I, R, F = unknown, V = unknown> = {
   id: number;
@@ -210,7 +218,7 @@ export type HeldAttempt<I, R, F = unknown, V = unknown> = {
   | { state: "preparing" }
   | { state: "pending" }
   | { state: "unknown"; message: string }
-  | { state: "accepted"; run: R }
+  | { state: "accepted"; run: R; seen: boolean }
   | { state: "refused"; message: string; failure: F }
   | { state: "ended"; message: string }
 );
@@ -232,17 +240,33 @@ export function attemptOpen(attempt: { state: string } | undefined): boolean {
 }
 
 /**
- * Whether a form takes a settled answer out of held work now: not while the identity dialog
- * is open, so an answer nobody has seen stays held and the switch is refused until it is shown.
+ * Whether a form takes a refusal or an end out of held work now: only while nothing covers the
+ * page, so neither is swallowed unseen. An acceptance is never taken; it stays held.
  */
 export function takesAnswer(
   attempt: { state: string } | undefined,
-  dialogOpen: boolean,
+  covered: boolean,
 ): boolean {
-  return (
-    !dialogOpen &&
-    (attempt?.state === "accepted" || attempt?.state === "refused" || attempt?.state === "ended")
-  );
+  return !covered && (attempt?.state === "refused" || attempt?.state === "ended");
+}
+
+/** Marks held acceptance `id` as seen: its form has shown it while nothing covered the page. */
+export function markSeen(slot: HeldSlot<{ id: number; state: string; seen?: boolean }>, id: number): boolean {
+  const held = slot.get();
+  if (!holdsAttempt(slot, id) || held?.state !== "accepted" || held.seen) return false;
+  slot.hold({ ...held, seen: true });
+  return true;
+}
+
+/** Lets go of held acceptance `id`, once seen, when the person starts a new request from it. */
+export function startNewFrom(
+  slot: HeldSlot<{ id: number; state: string; seen?: boolean }>,
+  id: number,
+): boolean {
+  const held = slot.get();
+  if (!holdsAttempt(slot, id) || held?.state !== "accepted" || !held.seen) return false;
+  slot.drop();
+  return true;
 }
 
 /** True while attempt `id` is still the one held for the sign-in it began in. */
@@ -320,6 +344,7 @@ export function settleAttempt<I, R, F, V>(
     key: held.key,
     intent: held.intent,
     ...outcome,
+    ...(outcome.state === "accepted" ? { seen: false } : {}),
   } as HeldAttempt<I, R, F, V>);
   return true;
 }

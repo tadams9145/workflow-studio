@@ -735,6 +735,17 @@ function StudioApp() {
   // nothing once that sign-in has ended or while an identity is being exchanged, checked at
   // the moment each request is sent.
   const signIn = useCallback(() => heldWork.ticket(api), [api, heldWork]);
+  // True while any dialog or overlay App can open covers the page, each under the condition it
+  // is shown under. A form shows an answer as seen, or takes a refusal, only while this is false.
+  const covered =
+    identityOpen ||
+    newWorkflowOpen ||
+    (workflowInputsOpen && !!spec) ||
+    (qualifyImportOpen && !!draft && identity.permissions.includes("author_rule")) ||
+    (!!logicLaunch && logicLaunch.workflowId === (spec?.id ?? "")) ||
+    (!!callLaunch && callLaunch.workflowId === spec?.id) ||
+    (importOpen && view === "contract") ||
+    registerOpen;
   const inBuilder = view === "build";
   const canRead = identity.permissions.includes("read");
   // The identity the offered types were last read for, and how many reads have started.
@@ -2291,7 +2302,7 @@ function StudioApp() {
                   releaseChanges={pricingVersions.changes}
                   openRun={openRunHistory}
                   held={heldWork.slot(reviewIdentity, requestSlot(spec.id))}
-                  holdAnswers={identityOpen}
+                  covered={covered}
                 />
               )}
               {typedShown.release &&

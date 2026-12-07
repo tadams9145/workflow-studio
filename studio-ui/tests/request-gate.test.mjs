@@ -180,3 +180,26 @@ test("every request the page makes passes the gate; only the switch is exempt", 
   }
   assert.deepEqual(found, []);
 });
+
+test("the page counts as covered while any dialog App can open is open", () => {
+  const text = readFileSync(join(root, "src/App.tsx"), "utf8");
+  const start = text.indexOf("const covered =");
+  assert.ok(start >= 0, "App names what covers the page");
+  const covered = text.slice(start, text.indexOf(";\n", start));
+  // The components that are dialogs: those whose source opens one.
+  const dialogs = new Set(["Dialog"]);
+  for (const file of sources(join(root, "src")))
+    if (/<Dialog\b/.test(readFileSync(file, "utf8")))
+      for (const match of readFileSync(file, "utf8").matchAll(/export function (\w+)/g)) dialogs.add(match[1]);
+  // The state each one is opened by: its `open` value, or the condition it is rendered under.
+  const openers = [];
+  for (const match of text.matchAll(/<(\w+)\b[^>]*?\bopen=\{([^}]*)\}/g))
+    if (dialogs.has(match[1])) openers.push(match[2]);
+  for (const match of text.matchAll(/\{([^{}]*?) && \(\s*<(\w+)\b/g))
+    if (dialogs.has(match[2])) openers.push(match[1]);
+  const missing = openers
+    .map((expression) => /[A-Za-z_]\w*/.exec(expression.trim())?.[0])
+    .filter((name) => !new RegExp(`\\b${name}\\b`).test(covered));
+  assert.ok(openers.length >= 8, `every dialog was found: ${openers.join(" | ")}`);
+  assert.deepEqual(missing, []);
+});

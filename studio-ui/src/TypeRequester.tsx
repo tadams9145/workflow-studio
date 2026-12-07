@@ -27,10 +27,12 @@ import {
   endAttempt,
   HeldWork,
   holdsAttempt,
+  markSeen,
   prepareAttempt,
   retryAttempt,
   sendFor,
   SendStopped,
+  startNewFrom,
   takesAnswer,
   settleAttempt,
   startAttempt,
@@ -68,13 +70,13 @@ export function TypeRequester({
   openRun,
   held,
   signIn,
-  holdAnswers = false,
+  covered = false,
 }: {
   /**
-   * True while the identity dialog is open: an answer that arrives meanwhile stays held, unseen,
-   * so no switch begins before the person has seen it.
+   * True while any dialog or overlay covers the page. An acceptance is marked seen only once its
+   * status has been shown with nothing covering it, and a refusal or end is taken only then.
    */
-  holdAnswers?: boolean;
+  covered?: boolean;
   api: TypesApi;
   /** Where a request whose outcome is unknown is kept while the person is on another view. */
   held?: HeldSlot<HeldRequest>;
@@ -110,7 +112,16 @@ export function TypeRequester({
   // A prepared request that was refused, kept on screen until a new one is started.
   const [refusedIntent, setRefusedIntent] = useState<TypeIntent | null>(null);
   const intent = open?.intent ?? refusedIntent;
-  const [run, setRun] = useState<Run | null>(null);
+  // An accepted request stays held, and its form shows it, until a new request is started from
+  // it. Its run as last read while the form follows it is kept here; the held run, as accepted,
+  // is shown until the first read answers, and again after the form is opened afresh.
+  const accepted = attempt?.state === "accepted" ? attempt : undefined;
+  const [polled, setPolled] = useState<Run | null>(null);
+  const run: Run | null = accepted
+    ? polled?.id === accepted.run.id
+      ? polled
+      : accepted.run
+    : null;
   const [localError, setError] = useState("");
   // How the last send was refused; while one is open its outcome is not known.
   const [refusedFailure, setFailed] = useState<RequestFailure | null>(null);
@@ -120,13 +131,11 @@ export function TypeRequester({
   const [refresh, setRefresh] = useState(0);
   // The submit button disappears once a request is answered; focus moves to its status.
   const statusHeading = useRef<HTMLHeadingElement>(null);
-  const focusStatus = useRef(false);
+  // An acceptance is seen once its status has been shown with nothing covering the page.
   useEffect(() => {
-    if (run && focusStatus.current) {
-      focusStatus.current = false;
+    if (accepted && !accepted.seen && !covered && markSeen(slot, accepted.id))
       statusHeading.current?.focus();
-    }
-  }, [run]);
+  }, [accepted, covered, slot]);
   const { activeReleaseId, lookupError, setLookupError, lookUpActive } =
     useActiveVersion(
       bind,
@@ -140,7 +149,7 @@ export function TypeRequester({
     bind,
     run?.id,
     refresh,
-    setRun,
+    setPolled,
   );
   // A request asked for is shown exactly as it was asked for.
   const shown = open
@@ -149,16 +158,11 @@ export function TypeRequester({
       ? valuesFromBody(type.form, refusedIntent.body)
       : values;
 
-  // An answer that arrives, here or while the form was closed, is shown once and then dropped,
-  // but not behind the identity dialog: there it stays held until the dialog is closed.
+  // A refusal or end that arrives, here or while the form was closed, is taken once, and only
+  // while nothing covers the page, so it is never swallowed unseen.
   useEffect(() => {
-    if (!takesAnswer(attempt, holdAnswers)) return;
-    if (attempt?.state === "accepted") {
-      slot.drop();
-      setRefusedIntent(null);
-      focusStatus.current = true;
-      setRun(attempt.run);
-    } else if (attempt?.state === "refused") {
+    if (!takesAnswer(attempt, covered)) return;
+    if (attempt?.state === "refused") {
       slot.drop();
       setError(attempt.message);
       setFailed(attempt.failure);
@@ -169,7 +173,7 @@ export function TypeRequester({
       setValues(attempt.values);
       setError(attempt.message);
     }
-  }, [attempt, slot, holdAnswers]);
+  }, [attempt, slot, covered]);
 
   /**
    * Sends attempt `id`. The send happens only while the attempt is still held for the sign-in
@@ -252,10 +256,12 @@ export function TypeRequester({
   };
 
   const startNew = () => {
+    // The accepted request this is started from is let go only now.
+    if (accepted && !startNewFrom(slot, accepted.id)) return;
     // The new request starts from the values that were refused, to be corrected.
     setValues((current) => valuesForNewRequest(type.form, intent, current));
     setRefusedIntent(null);
-    setRun(null);
+    setPolled(null);
     clear();
     setError("");
     setFailed(null);
