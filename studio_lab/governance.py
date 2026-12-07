@@ -111,42 +111,63 @@ def _not_independent() -> Denied:
     )
 
 
-def _barred(s: "Studio", team: str, release_id: str, record: dict[str, Any]) -> set[str]:
-    """Everyone who may not activate this release.
+def _frozen_confirmer(
+    s: "Studio", team: str, release_id: str, record: dict[str, Any]
+) -> str | None:
+    """The person who confirmed the cases and summary frozen with this release, if any.
 
-    Whoever edited the draft, whoever first submitted this version (a later identical
-    submission returns the same release and is not recorded as its publisher) and whoever
-    confirmed the cases and summary frozen with it. The confirmation is read from evidence
-    stored under this release's ID for its digest, never from a later one for the draft.
-    Absent or unmatched evidence names no one here; the evidence check at activation still
-    refuses a certified release that has none.
+    Read from the one evidence table this kind of release uses, the same choice made when
+    the evidence was written: the pricing table for the pricing review, the other table for
+    every other certified type, and none for an uncertified release. No row names no one;
+    the evidence check at activation still refuses a certified release that has none. A row
+    that is present but cannot be read, is for another release or digest, or names no
+    confirmer stops activation for everyone, since who confirmed cannot be known.
     """
     from . import pricing_cases, type_cases
 
-    barred = {*record["authors"], record["publisher"]}
-    for kind in (type_cases.EVIDENCE, pricing_cases.EVIDENCE):
-        evidence = s.get(kind, release_id, team, required=False)
-        if (
-            not isinstance(evidence, dict)
-            or evidence.get("release_id") != release_id
-            or evidence.get("release_digest") != record["release_digest"]
-        ):
-            continue
-        confirmation = evidence.get("confirmation")
-        confirmer = confirmation.get("confirmed_by") if isinstance(confirmation, dict) else None
-        if isinstance(confirmer, str):
-            barred.add(confirmer)
-    return barred
+    release = s.release(team, release_id)
+    if pricing_cases.reserves(release["workflow_id"]):
+        records: Any = pricing_cases.RECORDS
+    elif s.release_type(release) is not None:
+        records = type_cases.RECORDS
+    else:
+        return None
+    # An unreadable row is refused here with integrity_failed, as on every other read.
+    raw = s.get(records.evidence_kind, release_id, team, required=False)
+    if raw is None:
+        return None
+    try:
+        evidence = records.evidence_model.model_validate(raw)
+    except ValueError:
+        evidence = None
+    if (
+        evidence is None
+        or evidence.release_id != release_id
+        or evidence.release_digest != record["release_digest"]
+        or not evidence.confirmation.confirmed_by
+    ):
+        raise Denied(
+            f"{records.prefix}_evidence_unavailable",
+            "This release has no case evidence. Submit it again from the case panel.",
+            404,
+        )
+    confirmer: str = evidence.confirmation.confirmed_by
+    return confirmer
 
 
 def transition(s: "Studio", team: str, release_id: str, actor: str, action: str) -> dict[str, Any]:
     with finance.transaction(s):
         reviews.authorize(s, team, actor, "activate" if action == "activate" else "manage_releases")
         record = state(s, team, release_id)
-        # Decided before any state, rule or evidence check, and whatever kind of workspace
-        # this is, so a barred person learns nothing else about the release.
-        if action == "activate" and actor in _barred(s, team, release_id, record):
-            raise _not_independent()
+        # Decided before any state or rule check, and whatever kind of workspace this is,
+        # so a barred person learns nothing else about the release. Whoever edited the draft
+        # or first submitted this version is barred from the governance record alone; a later
+        # identical submission returns the same release and is not recorded as its publisher.
+        if action == "activate":
+            if actor in (*record["authors"], record["publisher"]):
+                raise _not_independent()
+            if actor == _frozen_confirmer(s, team, release_id, record):
+                raise _not_independent()
         expected, target = {
             "activate": ({"published", "active"}, "active"),
             "quarantine": ({"published", "active"}, "quarantined"),

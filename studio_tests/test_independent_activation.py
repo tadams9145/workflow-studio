@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import pytest
+
 from examples.supplier_approval.build_bundle import make_bundle
 from studio_lab.contracts import Denied
 from studio_lab.runtime import Studio
@@ -331,3 +333,96 @@ def test_a_certified_release_without_stored_evidence_still_needs_it(lab):
 
     _barred(lab, "developer", release["id"])
     _refused(_activate(lab, "release-owner", release["id"]), 404, "type_evidence_unavailable")
+
+
+# Damaged evidence: editors and the submitter first, then the one table, fail closed ---------
+
+UNAVAILABLE = "This release has no case evidence. Submit it again from the case panel."
+UNVERIFIED = "Stored evidence could not be verified. Start a fresh run after investigation."
+
+
+def _refusal(studio: Studio, actor: str, release_id: str) -> tuple[str, int, str] | str:
+    try:
+        return str(studio.activate(TEAM, release_id, actor=actor)["status"])
+    except Denied as error:
+        return (error.code, error.status, error.message)
+
+
+def _damaged_pricing(tmp_path: Any, damage: Any, flagged: bool) -> tuple[Studio, str]:
+    from studio_lab.row_auth import disposable_store_key
+
+    path, key = tmp_path / "damaged.sqlite", disposable_store_key()
+    release_id = _pricing_release(path, key)
+    studio = Studio(path, key_provider=key)
+    try:
+        damage(studio, release_id)
+    finally:
+        studio.close()
+    return Studio(path, key_provider=key, _case_rehearsal=flagged), release_id
+
+
+@pytest.mark.parametrize("flagged", [False, True], ids=["workspace", "rehearsal"])
+def test_evidence_without_a_confirmation_stops_everyone(tmp_path, flagged):
+    def damage(studio: Studio, release_id: str) -> None:
+        evidence = studio.get("pricing_release_evidence", release_id, TEAM)
+        studio.put("pricing_release_evidence", release_id, TEAM, {**evidence, "confirmation": None})
+
+    studio, release_id = _damaged_pricing(tmp_path, damage, flagged)
+    try:
+        refused = ("pricing_evidence_unavailable", 404, UNAVAILABLE)
+        assert _refusal(studio, "analyst", release_id) == refused  # the original confirmer
+        assert _refusal(studio, "release-owner", release_id) == refused
+        assert _refusal(studio, "developer", release_id)[0] == BARRED  # edited and submitted
+        assert studio.get("release_governance", release_id, TEAM)["status"] == "published"
+    finally:
+        studio.close()
+
+
+@pytest.mark.parametrize("flagged", [False, True], ids=["workspace", "rehearsal"])
+def test_unreadable_evidence_still_bars_the_editor_and_submitter_first(tmp_path, flagged):
+    def damage(studio: Studio, release_id: str) -> None:
+        studio.put("pricing_release_evidence", release_id, TEAM, ["unreadable"])
+
+    studio, release_id = _damaged_pricing(tmp_path, damage, flagged)
+    try:
+        assert _refusal(studio, "developer", release_id) == (
+            BARRED,
+            403,
+            "Another person must activate this release.",
+        )
+        for person in ("analyst", "release-owner"):
+            assert _refusal(studio, person, release_id) == ("integrity_failed", 409, UNVERIFIED)
+    finally:
+        studio.close()
+
+
+@pytest.mark.parametrize("flagged", [False, True], ids=["workspace", "rehearsal"])
+def test_a_row_in_the_other_evidence_table_is_never_read(tmp_path, flagged):
+    def damage(studio: Studio, release_id: str) -> None:
+        evidence = studio.get("pricing_release_evidence", release_id, TEAM)
+        confirmation = {**evidence["confirmation"], "confirmed_by": "release-owner"}
+        studio.put(
+            "type_release_evidence", release_id, TEAM, {**evidence, "confirmation": confirmation}
+        )
+
+    studio, release_id = _damaged_pricing(tmp_path, damage, flagged)
+    try:
+        assert _refusal(studio, "analyst", release_id)[0] == BARRED
+        assert _refusal(studio, "release-owner", release_id) == "active"
+    finally:
+        studio.close()
+
+
+@pytest.mark.parametrize("flagged", [False, True], ids=["workspace", "rehearsal"])
+def test_a_separate_editor_and_submitter_are_barred_before_unreadable_evidence(lab, flagged):
+    revision = _save(lab, "developer")
+    _confirm(lab, "developer", revision)
+    release = _publish(lab, "analyst", revision)
+    _may_activate(lab, "analyst", "developer")
+    lab.studio.put("type_release_evidence", release["id"], TEAM, ["unreadable"])
+    lab.studio._case_rehearsal = flagged
+
+    _barred(lab, "developer", release["id"])  # edited the draft
+    _barred(lab, "analyst", release["id"])  # first submitted the version
+    unverified = _activate(lab, "release-owner", release["id"])
+    _refused(unverified, 409, "integrity_failed")
