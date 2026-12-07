@@ -423,6 +423,10 @@ export function releaseCaseEdits<C>(
  * as if just made here, so an action started from the earlier ones cannot clear them. A
  * workflow's type, and so the shape of its cases, cannot change between revisions. Edits held
  * for a later revision are neither given nor touched.
+ *
+ * Unrun edits are the whole list of cases as the person last saw and changed it: every change
+ * holds the list on screen, and no answer is written over that list once anything on the panel
+ * has changed since its request began.
  */
 export function carryCaseEdits<C>(
   slot: HeldSlot<HeldCaseEdits<C>>,

@@ -15,6 +15,7 @@ import {
   MIN_CASES,
   newCase,
   outcomeWords,
+  PanelChanges,
   CONFIRMED_ANNOUNCEMENT,
   expectationRefusals,
   readCases,
@@ -325,7 +326,8 @@ export function TypeCases({
   const [placed, setPlaced] = useState<Map<string, string>>(new Map());
   // Announced when results or a confirmation arrive.
   const [announced, setAnnounced] = useState("");
-  const sequence = useRef(0);
+  // Every answer is applied only if nothing on this panel changed since its request began.
+  const [changes] = useState(() => new PanelChanges());
   // Each chain of requests is bound to the sign-in it began in.
   const bind = useCallback(
     () => (signIn ? signIn() : { api, holds: () => true }),
@@ -345,17 +347,19 @@ export function TypeCases({
   // Rehearsals of this workflow in flight, from this panel or from one closed since. One runs
   // at a time: while another panel's is in flight, this one runs, edits and discards nothing.
   const running = useRunning(held ?? none);
-  const elsewhere = running > 0 && busy !== "run";
+  // From the moment that rehearsal answers until the read it starts here has answered, too.
+  const [rereading, setRereading] = useState(false);
+  const elsewhere = (running > 0 && busy !== "run") || rereading;
 
   /**
    * Reads this revision's cases. The read belongs to this panel and this revision only. A panel
    * is made afresh for each revision, and a late answer to a closed panel changes nothing.
    */
   const read = useCallback(() => {
-    const current = ++sequence.current;
     const chain = bind();
-    const live = () => current === sequence.current && chain.holds();
-    readCases(chain.api, workflowId, revision)
+    const fresh = changes.begin();
+    const live = () => fresh() && chain.holds();
+    return readCases(chain.api, workflowId, revision)
       .then((next) => {
         if (!live()) return;
         // Edits made before the person left this view come back, still to be run; edits made
@@ -374,23 +378,25 @@ export function TypeCases({
       });
     // The slot is looked at when the answer arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bind, workflowId, revision, accept]);
+  }, [bind, workflowId, revision, accept, changes]);
 
   useEffect(() => {
     setState(null);
     setError("");
-    read();
+    void read();
   }, [read]);
 
   // A rehearsal another panel started has answered, either way: what it left is read and shown.
   const watched = useRef(false);
   useEffect(() => {
-    if (elsewhere) watched.current = true;
+    if (running > 0 && busy !== "run") watched.current = true;
     else if (running === 0 && watched.current) {
       watched.current = false;
-      read();
+      // Nothing is offered until that read has answered, either way.
+      setRereading(true);
+      void read().finally(() => setRereading(false));
     }
-  }, [elsewhere, running, read]);
+  }, [busy, running, read]);
 
   /**
    * Runs one action with a chain of requests bound to the sign-in it began in. Once that sign-in
@@ -401,7 +407,8 @@ export function TypeCases({
     work: (chain: SignIn<TypesApi>, live: () => boolean) => Promise<void>,
   ) => {
     const chain = bind();
-    const live = () => chain.holds();
+    const fresh = changes.begin();
+    const live = () => fresh() && chain.holds();
     setBusy(kind);
     setError("");
     setSubmitted("");
@@ -410,7 +417,8 @@ export function TypeCases({
     } catch (failure) {
       if (live() && !(failure instanceof SendStopped)) setError(refusal(failure).message);
     } finally {
-      if (live()) setBusy("");
+      // This action's own mark is cleared while its sign-in holds, whatever changed since.
+      if (chain.holds()) setBusy("");
     }
   };
 
@@ -475,6 +483,7 @@ export function TypeCases({
 
   /** Sets aside the unrun edits and shows the cases as the server holds them. */
   const discard = () => {
+    changes.change();
     if (held) releaseCaseEdits(held, caseEditGeneration(held), revision);
     setPlaced(new Map());
     setError("");
@@ -483,6 +492,7 @@ export function TypeCases({
 
   /** Changes the cases on screen; until they are run they are kept for this revision. */
   const change = (next: TypeCase[]) => {
+    changes.change();
     setPlaced(new Map());
     setCases(next);
     setDirty(true);

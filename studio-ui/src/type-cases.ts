@@ -336,3 +336,24 @@ export function expectationRefusals(
     missingExpectations(cases, observed).map(({ index, name }) => [`${index}:${name}`, message]),
   );
 }
+
+/**
+ * What has happened on one case panel. Every request the panel makes begins with `begin`, and
+ * its answer is applied only while the check it returns still holds: any edit, add, discard,
+ * or another action or read beginning since then changes the panel, and the answer is not
+ * written over what the person now sees.
+ */
+export class PanelChanges {
+  private count = 0;
+
+  /** Something on the panel changed: every answer to an earlier request is now stale. */
+  change() {
+    this.count += 1;
+  }
+
+  /** A request begins: returns whether nothing has changed since. */
+  begin(): () => boolean {
+    const at = ++this.count;
+    return () => at === this.count;
+  }
+}

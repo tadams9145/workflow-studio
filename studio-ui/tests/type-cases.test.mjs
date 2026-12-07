@@ -345,3 +345,16 @@ test("an expectation left blank is not sent, so the server can name it", () => {
   const blank = { ...formCase, expected: { queue: "   " } };
   assert.deepEqual(ui.casesBody(2, [blank]).cases[0].expected, {});
 });
+
+test("an answer is applied only if nothing on the panel changed since its request began", () => {
+  const panel = new ui.PanelChanges();
+  const first = panel.begin();
+  assert.equal(first(), true);
+  // A change of any kind: an edit, an add, a discard, or another action or read beginning.
+  panel.change();
+  assert.equal(first(), false);
+  const read = panel.begin();
+  const run = panel.begin();
+  assert.equal(read(), false, "a newer action invalidates an older read");
+  assert.equal(run(), true);
+});
