@@ -83,17 +83,30 @@ def stop_step(child: subprocess.Popen[str]) -> None:
 
 # Everything a rehearsal step is given from this process's environment. The store key, any
 # other credential and every diagnostic switch (NODE_DEBUG, DEBUG, PWDEBUG, NODE_OPTIONS)
-# stay behind, so a step cannot print them into the output that is kept.
+# stay behind, so a step cannot print them into the output that is kept. What is listed is
+# what Node, Playwright, the browser and uv read to find themselves, an installed browser,
+# its libraries and fonts, and their caches, on macOS and on Linux.
 CHILD_ENVIRONMENT = (
     "PATH",
     "HOME",
+    "USER",
+    "LOGNAME",
     "TMPDIR",
     "LANG",
     "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
     "PYTHONPATH",
     "PYTHONDONTWRITEBYTECODE",
     "STUDIO_BROWSER_EXECUTABLE",
     "PLAYWRIGHT_BROWSERS_PATH",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "LD_LIBRARY_PATH",
+    "FONTCONFIG_PATH",
+    "FONTCONFIG_FILE",
     "UV_PYTHON_INSTALL_DIR",
 )
 
@@ -204,11 +217,13 @@ def main() -> None:
         str(args.wheelhouse.resolve()),
     ]
 
-    def run_step(name: str, command: list[str], *, with_codes: bool = False) -> bool:
+    def run_step(name: str, command: list[str], *, roles: tuple[str, ...] = ()) -> bool:
         if stopped.is_set():
             return False
+        # A step is sent the codes of the roles it signs in as and no others.
+        codes = {role: startup.codes[role] for role in roles}
         try:
-            result = run_command(command, json.dumps(startup.codes) if with_codes else "", stopped)
+            result = run_command(command, json.dumps(codes) if roles else "", stopped)
         except RuntimeError as error:
             raise RuntimeError(f"{name}: {error}") from error
         except (OSError, subprocess.SubprocessError) as error:
@@ -240,7 +255,7 @@ def main() -> None:
                     "--archive",
                     archive,
                 ],
-                with_codes=True,
+                roles=("analyst", "release-owner", "requester", "reviewer", "developer"),
             ):
                 return
             if run_step(
@@ -254,7 +269,7 @@ def main() -> None:
                     archive,
                     *wheels,
                 ],
-                with_codes=True,
+                roles=("developer", "reviewer"),
             ):
                 completed.set()
         except (OSError, RuntimeError) as error:
