@@ -5,15 +5,20 @@ Usage: python scripts/type_rehearsal_breakage_check.py --evidence .demo-tmp/<new
     [--type <certified type ID>] [--port 8787] [--only NAME ...]
 
 It runs the type rehearsal once as it is, which must pass, and then once for each listed
-breakage, which must fail at the step named for it, for the reason named for it. Each run
-starts its own Studio on a new synthetic workspace, one after another, in the foreground. A
-breakage changes what the pages of one role show: a style or a script put into the page, or
-an answer rewritten on its way to the page. The Studio and the rehearsal's own reads of it
-are never changed. The breakages are listed in studio-ui/tests/type-rehearsal-breakage.browser.mjs.
+breakage. Each run starts its own Studio on a new synthetic workspace, one after another, in
+the foreground. A breakage changes what the pages of one role show: a script put into the
+page, or an answer rewritten on its way to the page. The Studio and the rehearsal's own
+reads of it are never changed. The breakages are listed in
+studio-ui/tests/type-rehearsal-breakage.browser.mjs, each with the step that must fail and
+the exact difference the rehearsal must report: the region or control, the kind of
+difference, and the row, cell and values. A breakage is caught only when all of this holds:
+it reports that it changed something; the named step fails and no other; the rehearsal
+reports the declared difference; and the run leaves no open port, no folder of its own and
+no secret in a kept file.
 
 The rehearsal itself, scripts/type_demo_rehearsal.py, has no argument and reads no
 environment variable that turns a breakage on. This script is the only way to run one.
-It is run at merge, not with the unit tests: the whole list takes about ten minutes.
+It is run at merge, not with the unit tests: the whole list takes about a quarter of an hour.
 """
 
 import argparse
@@ -56,45 +61,109 @@ def step_number(key: str) -> int:
     )
 
 
-def judged(breakage: dict[str, str], run: Any, failure: str | None) -> dict[str, Any]:
-    """One row of the table: where the rehearsal failed, why, and whether that is right."""
+def declared(must: dict[str, Any], applied: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The difference a breakage must produce, with each "@name" taken from its own report.
+
+    None when the report does not hold a name the declaration needs.
+    """
+    wanted = {}
+    for key, value in must.items():
+        if isinstance(value, str) and value.startswith("@"):
+            held = next((entry[value[1:]] for entry in applied if value[1:] in entry), None)
+            if held is None:
+                return None
+            value = held
+        wanted[key] = value
+    return wanted
+
+
+def differs_as(wanted: dict[str, Any], difference: dict[str, Any] | None) -> bool:
+    """True when the difference the rehearsal reported is the one that was declared.
+
+    Every key the declaration gives must agree: `region` or `control`, `kind`, `part`, `row`,
+    `cell`, `shown` and `held` exactly, `shown_starts` and `held_starts` as the start of the
+    value, and `shown_has` as words inside it.
+    """
+    if not isinstance(difference, dict) or not ({"region", "control"} & set(wanted)):
+        return False
+    if "kind" not in wanted:
+        return False
+    for key, value in wanted.items():
+        if key.endswith("_starts") or key.endswith("_has"):
+            field, _, how = key.rpartition("_")
+            seen = difference.get(field)
+            if not isinstance(seen, str) or not isinstance(value, str) or not value:
+                return False
+            if how == "starts" and not seen.startswith(value):
+                return False
+            if how == "has" and value not in seen:
+                return False
+        elif key not in difference and value is not None:
+            return False
+        elif difference.get(key) != value:
+            return False
+    return True
+
+
+def judged(breakage: dict[str, Any], run: Any, summary: dict[str, Any] | None) -> dict[str, Any]:
+    """One row of the table: where the rehearsal failed, what it reported, and what is wrong.
+
+    A breakage is caught only if it applied, the named step failed and no other did, the
+    rehearsal reported exactly the declared difference, and the run left nothing behind.
+    """
+    summary = summary or {}
+    applied = [entry for entry in summary.get("applied") or [] if isinstance(entry, dict)]
+    difference = summary.get("difference")
     failed_at = next((step for step in run.steps if step.get("status") == "failed"), None)
-    wanted = step_number(breakage["step"])
-    row = {
+    number = step_number(breakage["step"])
+    wanted = declared(breakage["must"], applied)
+    wrong = []
+    if not applied:
+        wrong.append("did not apply")
+    if failed_at is None:
+        wrong.append("no step failed")
+    elif (failed_at.get("number"), failed_at.get("key")) != (number, breakage["step"]):
+        wrong.append(f"failed at step {failed_at.get('number')}")
+    if any(
+        step.get("status") not in ("passed", "not_applicable")
+        for step in run.steps
+        if step is not failed_at
+    ):
+        wrong.append("another step failed too")
+    if applied and wanted is None:
+        wrong.append("its report does not say what it changed")
+    elif wanted is not None and not differs_as(wanted, difference):
+        wrong.append("the rehearsal reported another difference")
+    wrong += [f"left behind: {problem}" for problem in getattr(run, "unclean", [])]
+    return {
         "breakage": breakage["name"],
         "what": breakage["what"],
-        "must_fail_at_step": wanted,
-        "must_say": breakage["reason"],
-        "failed_at_step": failed_at["number"] if failed_at else None,
-        "said": failure,
+        "must_fail_at_step": number,
+        "must_differ": wanted if wanted is not None else breakage["must"],
+        "failed_at_step": failed_at.get("number") if failed_at else None,
+        "applied": applied[:3],
+        "differed": difference,
+        "wrong": wrong,
+        "ok": not wrong,
     }
-    row["ok"] = bool(
-        failed_at
-        and failed_at["number"] == wanted
-        and failed_at["key"] == breakage["step"]
-        and failure
-        and breakage["reason"] in failure
-        # Every step before it passed or did not apply: nothing else went wrong first.
-        and all(
-            step.get("status") in ("passed", "not_applicable")
-            for step in run.steps
-            if step is not failed_at
-        )
-    )
-    return row
 
 
 def unbroken_row(run: Any) -> dict[str, Any]:
+    wrong = list(run.problems)
+    if len(run.steps) != len(rehearsal.JOURNEY):
+        wrong.append("not every step ran")
     return {
         "breakage": UNBROKEN,
         "what": "Nothing is broken: the rehearsal as it is",
         "must_fail_at_step": None,
-        "must_say": None,
+        "must_differ": None,
         "failed_at_step": next(
             (step["number"] for step in run.steps if step.get("status") == "failed"), None
         ),
-        "said": "; ".join(run.problems) or None,
-        "ok": not run.problems and len(run.steps) == len(rehearsal.JOURNEY),
+        "applied": [],
+        "differed": None,
+        "wrong": wrong,
+        "ok": not wrong,
     }
 
 
@@ -103,19 +172,18 @@ def table(rows: list[dict[str, Any]]) -> list[str]:
     for row in rows:
         must = "no step" if row["must_fail_at_step"] is None else f"step {row['must_fail_at_step']}"
         was = "no step" if row["failed_at_step"] is None else f"step {row['failed_at_step']}"
-        verdict = "as it must" if row["ok"] else "NOT AS IT MUST"
+        verdict = "as it must" if row["ok"] else "NOT AS IT MUST: " + "; ".join(row["wrong"])
         lines.append(f"{row['breakage']} | {must} | {was} | {verdict}")
     return lines
 
 
-def browser_failure(evidence: Path) -> str | None:
-    """Why the browser part says it stopped, from the summary it printed."""
+def browser_summary(evidence: Path) -> dict[str, Any] | None:
+    """What the browser part printed: where it stopped, the difference it reported and what
+    the breakage says it changed."""
     try:
-        summary = rehearsal.read_summary((evidence / "screens.log").read_text(encoding="utf-8"))
+        return rehearsal.read_summary((evidence / "screens.log").read_text(encoding="utf-8"))
     except (OSError, rehearsal.RehearsalError):
         return None
-    failure = summary.get("failure")
-    return failure if isinstance(failure, str) else None
 
 
 def main() -> None:
@@ -167,7 +235,7 @@ def main() -> None:
                 # The starter opens no page, so no breakage can reach it.
                 starter=False,
             )
-            row = judged(breakage, run, browser_failure(evidence / name))
+            row = judged(breakage, run, browser_summary(evidence / name))
         row["seconds"] = round(time.monotonic() - began)
         rows.append(row)
         print(table([row])[1], f"({row['seconds']} s)", flush=True)
