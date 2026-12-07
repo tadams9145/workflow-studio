@@ -146,7 +146,33 @@ def test_a_type_error_from_the_pack_s_own_code_gives_its_type(ship):
         raise TypeError("synthetic type failure inside the pack")
 
     ship({"ticket": SimpleNamespace(PACK=replace(sample_type.PACK, build_input=build_input))})
-    _quiet("The ticket-review pack's example cases do not fit its type (TypeError).")
+    _quiet("packs.ticket: The ticket-review pack's example cases do not fit its type (TypeError).")
+
+
+class _HostileWords(str):
+    """Text whose own methods fail, as a pack's code could hand to an exception."""
+
+    def startswith(self, *args: Any) -> bool:
+        raise RuntimeError("synthetic failure inside the message")
+
+
+class _HostileMessage:
+    def __str__(self) -> str:
+        return _HostileWords("The ticket-review pack says something of its own.")
+
+
+def test_a_refusal_whose_message_cannot_be_read_is_still_named(ship):
+    def build_input(form: Any, now: str) -> dict[str, Any]:
+        raise ValueError(_HostileMessage())
+
+    ship({"ticket": SimpleNamespace(PACK=replace(sample_type.PACK, build_input=build_input))})
+    # check() turns a pack's own ValueError into its own refusal, which names the module too.
+    _quiet("packs.ticket: The ticket-review pack's example cases do not fit its type.")
+
+
+def test_reading_a_refusal_s_message_cannot_itself_fail():
+    fault = type_packs._fault("ticket", sample_type.PACK, ValueError(_HostileMessage()))
+    assert str(fault) == "The ticket-review pack in packs.ticket failed its check (ValueError)."
 
 
 def test_a_failure_while_comparing_the_packs_is_a_fault(ship, monkeypatch):
@@ -161,14 +187,14 @@ def test_a_failure_while_comparing_the_packs_is_a_fault(ship, monkeypatch):
 def test_a_pack_that_does_not_fit_its_type_is_named(ship):
     pack = replace(sample_type.PACK, cases=sample_type.PACK.cases[:2])
     ship({"ticket": SimpleNamespace(PACK=pack)})
-    _fault("The ticket-review pack needs three to twelve differently named cases.")
+    _fault("packs.ticket: The ticket-review pack needs three to twelve differently named cases.")
 
 
 def test_an_invalid_part_is_named(ship):
     case = sample_type.PACK.cases[0].model_copy(update={"name": "Not a name"})
     pack = replace(sample_type.PACK, cases=(case, *sample_type.PACK.cases[1:]))
     ship({"ticket": SimpleNamespace(PACK=pack)})
-    _fault('The ticket-review pack ships the case "Not a name", which is not valid.')
+    _fault('packs.ticket: The ticket-review pack ships the case "Not a name", which is not valid.')
 
 
 def test_two_modules_defining_one_type_are_both_named(ship):

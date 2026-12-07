@@ -257,14 +257,20 @@ def _type_id(pack: Any) -> str | None:
 
 
 def _named(error: BaseException, kind: str | None) -> str | None:
-    """The message of a refusal check() made for this pack, which already names it."""
+    """The message of a refusal check() made for this pack, which already names its type.
+
+    Nothing the message defines is run: it counts only when it is plain text, so reading it
+    cannot itself fail.
+    """
     if kind is None or type(error) is not ValueError:
         return None
     try:
-        message = str(error.args[0]) if len(error.args) == 1 else ""
+        message = error.args[0] if len(error.args) == 1 else None
     except Exception:
         return None
-    return message if message.startswith(f"The {kind} ") else None
+    if type(message) is not str or not str.startswith(message, f"The {kind} "):
+        return None
+    return message
 
 
 def _fault(
@@ -281,7 +287,8 @@ def _fault(
     kind = _type_id(pack)
     named = _named(error, kind)
     if named is not None:
-        return PackFault(named)
+        # check()'s own refusal names the type; the module is added so both are always given.
+        return PackFault(f"packs.{module}: {named}")
     if kind is None:
         return PackFault(f"The module packs.{module} failed its check ({what}).")
     return PackFault(f"The {kind} pack in packs.{module} failed its check ({what}).")
