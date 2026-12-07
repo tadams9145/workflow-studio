@@ -39,18 +39,26 @@ export const casesSlot = (workflowId: string) => `cases:${workflowId}`;
 export interface Holding {
   /** A request whose outcome is not known, or a rehearsal in flight. */
   waiting: boolean;
+  /** A request answered while its form was closed, whose answer no form has shown yet. */
+  answered: boolean;
   /** Case edits not yet run. */
   edits: boolean;
 }
 
 export const WAITING_BEFORE_SWITCH =
-  "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch.";
+  "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch. If no answer ever comes, reload the page and check run history before you send the request again.";
+export const ANSWERED_BEFORE_SWITCH =
+  "A request you sent has an answer you have not seen. Open its request form before you switch.";
 export const EDITS_BEFORE_SWITCH =
   "Your example case changes have not been run. Run or discard them before you switch.";
 
 /** What a person is told when a switch cannot begin; empty when nothing is held. */
 export function heldBeforeSwitch(holding: Holding): string {
-  return [holding.waiting && WAITING_BEFORE_SWITCH, holding.edits && EDITS_BEFORE_SWITCH]
+  return [
+    holding.waiting && WAITING_BEFORE_SWITCH,
+    holding.answered && ANSWERED_BEFORE_SWITCH,
+    holding.edits && EDITS_BEFORE_SWITCH,
+  ]
     .filter(Boolean)
     .join(" ");
 }
@@ -119,17 +127,22 @@ export class HeldWork {
 
   /**
    * What the signed-in person holds now that a reload would lose: a request from the moment
-   * Submit is pressed until its outcome is known, a rehearsal in flight, and unrun case edits.
-   * A request already answered, either way, is not counted, even before a form has shown it.
+   * Submit is pressed until its outcome is known, a rehearsal in flight, an answer no form has
+   * shown yet, and unrun case edits. An answer is held until its form shows it; forgetting an
+   * acceptance nobody saw would leave a fresh form to send the same request again.
    */
   holding(): Holding {
     let waiting = this.running.size > 0;
+    let answered = false;
     let edits = false;
     for (const [name, value] of this.entries) {
-      if (name.startsWith("request:") && attemptOpen(value as { state: string })) waiting = true;
+      if (name.startsWith("request:")) {
+        if (attemptOpen(value as { state: string })) waiting = true;
+        else answered = true;
+      }
       if (name.startsWith("cases:")) edits = true;
     }
-    return { waiting, edits };
+    return { waiting, answered, edits };
   }
 
   /** Ends the current sign-in: everything held is dropped and every slot taken stops working. */

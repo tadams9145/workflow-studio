@@ -277,54 +277,60 @@ test("the active version lookup stops between its reads when the sign-in changes
 test("before a switch, an open request, a rehearsal in flight and unrun edits are held", async () => {
   const memory = new ui.HeldWork();
   const who = "lab:requester";
-  assert.deepEqual(memory.holding(), { waiting: false, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: false });
   assert.equal(ui.heldBeforeSwitch(memory.holding()), "");
   // From the moment Submit is pressed, before the version is looked up.
   const request = memory.slot(who, ui.requestSlot("ticket-desk"));
   const id = ui.startAttempt(request, { age: "12" }, "key-1");
-  assert.deepEqual(memory.holding(), { waiting: true, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: true, answered: false, edits: false });
   ui.prepareAttempt(request, id, { releaseId: "rel_1" });
-  assert.deepEqual(memory.holding(), { waiting: true, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: true, answered: false, edits: false });
   ui.settleAttempt(request, id, { state: "unknown", message: "Lost." });
-  assert.deepEqual(memory.holding(), { waiting: true, edits: false });
-  // Settled, though not yet shown: nothing is waiting.
+  assert.deepEqual(memory.holding(), { waiting: true, answered: false, edits: false });
+  // Answered while its form was closed: held until a form has shown the answer.
   ui.settleAttempt(request, ui.retryAttempt(request), { state: "accepted", run: { id: "run_1" } });
-  assert.deepEqual(memory.holding(), { waiting: false, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: false, answered: true, edits: false });
   for (const state of ["refused", "ended"]) {
     request.hold({ id: 99, values: {}, key: "k", intent: null, state, message: "m" });
-    assert.deepEqual(memory.holding(), { waiting: false, edits: false }, state);
+    assert.deepEqual(memory.holding(), { waiting: false, answered: true, edits: false }, state);
   }
+  // Shown by its form, which drops it.
   request.drop();
+  assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: false });
   // Unrun case edits.
   const cases = memory.slot(who, ui.casesSlot("ticket-desk"));
   ui.holdCaseEdits(cases, 2, [{ name: "a" }]);
-  assert.deepEqual(memory.holding(), { waiting: false, edits: true });
+  assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: true });
   cases.drop();
   // A rehearsal in flight, held until it is answered, either way.
   let answer;
   const rehearsal = cases.during(new Promise((resolve, reject) => (answer = { resolve, reject })));
-  assert.deepEqual(memory.holding(), { waiting: true, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: true, answered: false, edits: false });
   answer.resolve("ran");
   assert.equal(await rehearsal, "ran");
-  assert.deepEqual(memory.holding(), { waiting: false, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: false });
   const refused = cases.during(Promise.reject(new Error("refused")));
-  assert.deepEqual(memory.holding(), { waiting: true, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: true, answered: false, edits: false });
   await assert.rejects(refused);
-  assert.deepEqual(memory.holding(), { waiting: false, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: false });
 });
 
 test("what a person is told when a switch cannot begin", () => {
   assert.equal(
-    ui.heldBeforeSwitch({ waiting: true, edits: false }),
-    "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch.",
+    ui.heldBeforeSwitch({ waiting: true, answered: false, edits: false }),
+    "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch. If no answer ever comes, reload the page and check run history before you send the request again.",
   );
   assert.equal(
-    ui.heldBeforeSwitch({ waiting: false, edits: true }),
+    ui.heldBeforeSwitch({ waiting: false, answered: true, edits: false }),
+    "A request you sent has an answer you have not seen. Open its request form before you switch.",
+  );
+  assert.equal(
+    ui.heldBeforeSwitch({ waiting: false, answered: false, edits: true }),
     "Your example case changes have not been run. Run or discard them before you switch.",
   );
   assert.equal(
-    ui.heldBeforeSwitch({ waiting: true, edits: true }),
-    "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch. Your example case changes have not been run. Run or discard them before you switch.",
+    ui.heldBeforeSwitch({ waiting: true, answered: false, edits: true }),
+    "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch. If no answer ever comes, reload the page and check run history before you send the request again. Your example case changes have not been run. Run or discard them before you switch.",
   );
 });
 
@@ -332,5 +338,5 @@ test("work held for an identity that has left is not counted", () => {
   const memory = new ui.HeldWork();
   ui.holdCaseEdits(memory.slot("lab:analyst", ui.casesSlot("ticket-desk")), 1, []);
   memory.slot("lab:developer", ui.casesSlot("ticket-desk"));
-  assert.deepEqual(memory.holding(), { waiting: false, edits: false });
+  assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: false });
 });

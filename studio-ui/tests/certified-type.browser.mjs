@@ -1755,7 +1755,7 @@ try {
   // ---- An identity switch does not begin while the person holds work a reload would lose ----
 
   const WAITING =
-    "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch.";
+    "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch. If no answer ever comes, reload the page and check run history before you send the request again.";
   const EDITS = "Your example case changes have not been run. Run or discard them before you switch.";
   /**
    * Confirms a switch with `code` and checks that it did not begin: the dialog stays open and
