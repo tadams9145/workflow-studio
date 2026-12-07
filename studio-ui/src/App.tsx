@@ -42,7 +42,7 @@ import {
 } from "./type-cases";
 import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
-import { HeldWork } from "./held-work";
+import { casesSlot, HeldWork, heldBeforeSwitch, requestSlot } from "./held-work";
 import { addressAfterSwitch, pageGate, readSwitchOutcome } from "./request-gate";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1942,6 +1942,15 @@ function StudioApp() {
                 return;
               }
               void work("Switching identity", async () => {
+                // The reload that ends every switch forgets what is held in memory, so a switch
+                // does not begin while the person holds a request or rehearsal without its
+                // answer, or unrun case edits. The check and the closing of the gate happen in
+                // one turn, so nothing can be held between them.
+                const held = heldBeforeSwitch(heldWork.holding());
+                if (held) {
+                  setError(held);
+                  return;
+                }
                 // From this moment the page sends nothing but the switch itself, and when the
                 // switch has ended, however it ended, the page reloads: what the person then
                 // sees is whoever the server's session says is signed in. Nothing the previous
@@ -2250,7 +2259,7 @@ function StudioApp() {
                   canPublish={identity.permissions.includes("publish")}
                   onSubmit={submitTyped}
                   signIn={signIn}
-                  held={heldWork.slot(reviewIdentity, `cases:${spec.id}`)}
+                  held={heldWork.slot(reviewIdentity, casesSlot(spec.id))}
                 />
               )}
               {typedShown.request && (
@@ -2263,7 +2272,7 @@ function StudioApp() {
                   canSubmit={canSubmit}
                   releaseChanges={pricingVersions.changes}
                   openRun={openRunHistory}
-                  held={heldWork.slot(reviewIdentity, `request:${spec.id}`)}
+                  held={heldWork.slot(reviewIdentity, requestSlot(spec.id))}
                 />
               )}
               {typedShown.release &&

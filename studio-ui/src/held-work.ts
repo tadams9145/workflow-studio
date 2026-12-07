@@ -3,6 +3,9 @@
  * outcome is unknown, and example case edits not yet run. It is kept in memory only, never in
  * browser storage, and only for the identity that left it. When another identity signs in,
  * everything held is dropped, and a slot taken for the earlier identity holds nothing more.
+ *
+ * An identity switch reloads the page, which forgets everything held here, so a switch does
+ * not begin while anything is held: see `holding`.
  */
 
 export type RequestOutcome = "accepted" | "refused" | "unknown";
@@ -23,6 +26,33 @@ export interface HeldSlot<T> {
   subscribe(listener: () => void): () => void;
   /** True while the sign-in this slot was taken in has not ended. */
   isCurrent(): boolean;
+  /** Counts `work` as in flight for this slot until it settles, either way. */
+  during<R>(work: Promise<R>): Promise<R>;
+}
+
+/** The slot a typed workflow's request is held in. */
+export const requestSlot = (workflowId: string) => `request:${workflowId}`;
+/** The slot a typed workflow's unrun case edits are held in. */
+export const casesSlot = (workflowId: string) => `cases:${workflowId}`;
+
+/** What the signed-in person holds that a reload would lose. */
+export interface Holding {
+  /** A request whose outcome is not known, or a rehearsal in flight. */
+  waiting: boolean;
+  /** Case edits not yet run. */
+  edits: boolean;
+}
+
+export const WAITING_BEFORE_SWITCH =
+  "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch.";
+export const EDITS_BEFORE_SWITCH =
+  "Your example case changes have not been run. Run or discard them before you switch.";
+
+/** What a person is told when a switch cannot begin; empty when nothing is held. */
+export function heldBeforeSwitch(holding: Holding): string {
+  return [holding.waiting && WAITING_BEFORE_SWITCH, holding.edits && EDITS_BEFORE_SWITCH]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export class HeldWork {
@@ -31,6 +61,8 @@ export class HeldWork {
   // taken in an ended generation reads and writes nothing, even if the same person signs in.
   private generation = 0;
   private entries = new Map<string, unknown>();
+  // Work in flight, by slot, in the current sign-in.
+  private running = new Map<string, number>();
   private listeners = new Set<() => void>();
 
   private changed() {
@@ -43,6 +75,7 @@ export class HeldWork {
       this.identity = identity;
       this.generation += 1;
       this.entries.clear();
+      this.running.clear();
       // Told after rendering, so no form is updated while another is drawn.
       queueMicrotask(() => this.changed());
     }
@@ -70,7 +103,33 @@ export class HeldWork {
         return () => this.listeners.delete(listener);
       },
       isCurrent: current,
+      during: <R>(work: Promise<R>): Promise<R> => {
+        if (!current()) return work;
+        this.running.set(name, (this.running.get(name) ?? 0) + 1);
+        const done = () => {
+          if (!current()) return;
+          const left = (this.running.get(name) ?? 1) - 1;
+          if (left > 0) this.running.set(name, left);
+          else this.running.delete(name);
+        };
+        return work.finally(done);
+      },
     };
+  }
+
+  /**
+   * What the signed-in person holds now that a reload would lose: a request from the moment
+   * Submit is pressed until its outcome is known, a rehearsal in flight, and unrun case edits.
+   * A request already answered, either way, is not counted, even before a form has shown it.
+   */
+  holding(): Holding {
+    let waiting = this.running.size > 0;
+    let edits = false;
+    for (const [name, value] of this.entries) {
+      if (name.startsWith("request:") && attemptOpen(value as { state: string })) waiting = true;
+      if (name.startsWith("cases:")) edits = true;
+    }
+    return { waiting, edits };
   }
 
   /** Ends the current sign-in: everything held is dropped and every slot taken stops working. */
@@ -78,6 +137,7 @@ export class HeldWork {
     this.identity = "";
     this.generation += 1;
     this.entries.clear();
+    this.running.clear();
     this.changed();
   }
 

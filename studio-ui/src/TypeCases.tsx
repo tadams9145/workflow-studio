@@ -351,6 +351,11 @@ export function TypeCases({
     readCases(chain.api, workflowId, revision)
       .then((next) => {
         if (!live()) return;
+        // Edits held for an earlier revision can no longer be shown or run anywhere, so they
+        // are let go; edits for a later revision are never touched by this read.
+        const earlier = held?.get();
+        if (held && earlier && earlier.revision < revision)
+          releaseCaseEdits(held, earlier.generation, earlier.revision);
         // Edits made before the person left this view come back, still to be run.
         const kept = held && heldCaseEdits(held, revision);
         if (kept) {
@@ -398,7 +403,9 @@ export function TypeCases({
       const generation = held ? caseEditGeneration(held) : undefined;
       let next: TypeCaseState;
       try {
-        next = await runCases(chain.api, workflowId, revision, cases);
+        // Counted as in flight until answered, so no identity switch begins meanwhile.
+        const ran = runCases(chain.api, workflowId, revision, cases);
+        next = await (held ? held.during(ran) : ran);
       } catch (failure) {
         const told = refusal(failure);
         if (live())
@@ -446,6 +453,13 @@ export function TypeCases({
       const reread = await readCases(chain.api, workflowId, revision);
       if (live()) accept(reread);
     });
+
+  /** Sets aside the unrun edits and shows the cases as the server holds them. */
+  const discard = () => {
+    if (held) releaseCaseEdits(held, caseEditGeneration(held), revision);
+    setPlaced(new Map());
+    if (state) accept(state);
+  };
 
   /** Changes the cases on screen; until they are run they are kept for this revision. */
   const change = (next: TypeCase[]) => {
@@ -514,6 +528,11 @@ export function TypeCases({
             <p className="pricing-meta">
               Cases changed. Run them again to update results.
             </p>
+          )}
+          {dirty && canAuthor && (
+            <Button type="button" variant="outline" disabled={!editable} onClick={discard}>
+              Discard case changes
+            </Button>
           )}
           {state.run && !dirty && (
             <TypeCaseResults run={state.run} observed={type.observed} />
