@@ -48,6 +48,7 @@ import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field
@@ -399,12 +400,33 @@ def _own_result(path: Path, number: int, key: str, status: Any) -> bool:
 
 
 def _picture(path: Path) -> bool:
-    """True for a PNG with a readable header, a width and a height, picture data and an end."""
+    """True for a PNG that starts with a header giving a width and a height, holds picture data
+    that can be read and has at least one byte for every row, and ends as a PNG ends."""
     data = path.read_bytes()
-    if len(data) < 45 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
         return False
-    width, height = struct.unpack(">II", data[16:24])
-    return width > 0 and height > 0 and b"IDAT" in data[33:] and data[-8:-4] == b"IEND"
+    at = 8
+    chunks: list[tuple[bytes, bytes]] = []
+    while at + 12 <= len(data):
+        (length,) = struct.unpack(">I", data[at : at + 4])
+        if at + 12 + length > len(data):
+            return False
+        chunks.append((data[at + 4 : at + 8], data[at + 8 : at + 8 + length]))
+        at += 12 + length
+    if at != len(data) or len(chunks) < 3:
+        return False
+    if chunks[0][0] != b"IHDR" or len(chunks[0][1]) != 13 or chunks[-1][0] != b"IEND":
+        return False
+    width, height = struct.unpack(">II", chunks[0][1][:8])
+    drawn = b"".join(body for kind, body in chunks if kind == b"IDAT")
+    if width <= 0 or height <= 0 or not drawn:
+        return False
+    try:
+        rows = zlib.decompress(drawn)
+    except zlib.error:
+        return False
+    # Every row of a picture begins with one byte that says how the row is stored.
+    return len(rows) >= height
 
 
 def _right_kind(path: Path) -> bool:

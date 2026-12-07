@@ -1040,6 +1040,12 @@ def test_the_files_a_step_must_keep_are_not_taken_from_what_it_reports(tmp_path)
         PNG[:16] + struct.pack(">II", 0, 1) + PNG[24:],
         # A header and nothing drawn.
         PNG[:33] + _chunk(b"IEND", b""),
+        # A place for picture data that holds none.
+        PNG[:33] + _chunk(b"IDAT", b"") + _chunk(b"IEND", b""),
+        # Picture data that cannot be read.
+        PNG[:33] + _chunk(b"IDAT", b"not compressed picture data") + _chunk(b"IEND", b""),
+        # Picture data for fewer rows than the header says.
+        PNG[:16] + struct.pack(">II", 1, 5) + PNG[24:],
         # Cut off before its end.
         PNG[:-12],
         b"not a picture at all",
@@ -1393,6 +1399,12 @@ def test_a_breakage_that_changed_nothing_did_not_apply():
     nothing = {**CAUGHT, "applied": []}
     row = breakage_check.judged(BROKEN, _stopped_at(9, "approved"), nothing)
     assert row["ok"] is False and row["wrong"] == ["did not apply"]
+    # A report that holds nothing does not say that anything changed.
+    for empty in ([{}], [{"row": ""}], [{"row": None}], ["changed"]):
+        row = breakage_check.judged(
+            BROKEN, _stopped_at(9, "approved"), {**CAUGHT, "applied": empty}
+        )
+        assert row["ok"] is False and row["wrong"] == ["did not apply"], empty
     # A report that does not say which field it removed cannot be matched.
     vague = {**CAUGHT, "applied": [{"changed": True}]}
     assert breakage_check.judged(BROKEN, _stopped_at(9, "approved"), vague)["wrong"] == [

@@ -105,6 +105,15 @@ def differs_as(wanted: dict[str, Any], difference: dict[str, Any] | None) -> boo
     return True
 
 
+def says_something(entry: Any) -> bool:
+    """True when one line of a breakage's own report names something: an empty line, or one
+    whose every value is empty, does not say that anything on the page was changed."""
+    return isinstance(entry, dict) and any(
+        value is not None and value != "" and value != [] and value != {}
+        for value in entry.values()
+    )
+
+
 def judged(breakage: dict[str, Any], run: Any, summary: dict[str, Any] | None) -> dict[str, Any]:
     """One row of the table: where the rehearsal failed, what it reported, and what is wrong.
 
@@ -112,7 +121,7 @@ def judged(breakage: dict[str, Any], run: Any, summary: dict[str, Any] | None) -
     rehearsal reported exactly the declared difference, and the run left nothing behind.
     """
     summary = summary or {}
-    applied = [entry for entry in summary.get("applied") or [] if isinstance(entry, dict)]
+    applied = [entry for entry in summary.get("applied") or [] if says_something(entry)]
     difference = summary.get("difference")
     failed_at = next((step for step in run.steps if step.get("status") == "failed"), None)
     number = step_number(breakage["step"])
