@@ -9,6 +9,8 @@ import {
   createTypeIntent,
   formDefaults,
   requestActions,
+  acceptedRun,
+  LOST_ACKNOWLEDGEMENT,
   requestFailure,
   submitTypeIntent,
   valuesForNewRequest,
@@ -166,7 +168,16 @@ export function TypeRequester({
     try {
       // Sent only while both the attempt and the sign-in it began in still hold.
       const answer = await submitTypeIntent(sendFor(slot, id, chain.api), request);
-      settleAttempt(slot, id, { state: "accepted", run: answer });
+      // Only an answer that is a run is an acceptance; anything else may have been recorded,
+      // so only the same request, with its key, may be sent again.
+      const run = acceptedRun(answer);
+      settleAttempt(
+        slot,
+        id,
+        run
+          ? { state: "accepted", run }
+          : { state: "unknown", message: LOST_ACKNOWLEDGEMENT },
+      );
     } catch (failure) {
       // Not sent, because the person who asked is no longer signed in here.
       if (failure instanceof SendStopped) return;

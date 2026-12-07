@@ -1513,6 +1513,30 @@ try {
     await page.context().close();
   });
 
+  await part("2: a success answer that is not a run leaves the request unknown, retried with its key", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext(requestSent("64"));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("64");
+    await button(panel(), "Submit ticket review request").click();
+    await held.seen;
+    // Rewritten here: the Studio recorded the request, but the page is given 202 with no run.
+    held.release(() => ({ status: 202, body: null }));
+    await panel()
+      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+      .waitFor({ timeout: 30000 });
+    assert.equal(await button(panel(), "Submit ticket review request").count(), 0);
+    assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).isDisabled(), true);
+    await button(panel(), "Retry same request").click();
+    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+    const posted = requestsPosted(from);
+    assert.equal(posted.length, 2);
+    assert.deepEqual(posted[1].sent, posted[0].sent);
+    assert.equal(posted[1].sent.idempotency_key, posted[0].sent.idempotency_key);
+    assert.equal(posted[1].body.id, posted[0].original.id, "the retry answered with the run first started");
+    await page.context().close();
+  });
+
   // ---- An identity switch stops the page and ends in a reload ----
 
   const isSwitch = (item) => item.method === "POST" && item.path === "/api/session/identity";

@@ -115,3 +115,10 @@ export function requestActions(
   if (failure && !failure.lost) return { submit: false, retry: false, startNew: true };
   return { submit: false, retry: true, startNew: false };
 }
+
+/** The answer to a request, if it is a run; anything else leaves the outcome unknown. */
+export function acceptedRun(answer: unknown): Run | null {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return null;
+  const { id, status } = answer as { id?: unknown; status?: unknown };
+  return typeof id === "string" && id && typeof status === "string" ? (answer as Run) : null;
+}

@@ -180,3 +180,10 @@ test("only a request whose outcome is unknown is retried; a refused one is start
   // A prepared request not yet answered either way can be sent as prepared.
   assert.deepEqual(ui.requestActions(true, null), { submit: false, retry: true, startNew: false });
 });
+
+test("only an answer that is a run counts as accepted", () => {
+  const run = { id: "run_1", status: "queued", release_id: "rel_1" };
+  assert.equal(ui.acceptedRun(run), run);
+  for (const answer of [null, undefined, "accepted", 202, [], {}, { id: 7, status: "queued" }, { id: "run_1" }, { status: "queued" }])
+    assert.equal(ui.acceptedRun(answer), null, JSON.stringify(answer));
+});
