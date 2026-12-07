@@ -156,7 +156,7 @@ test("every request the page makes passes the gate; only the switch is exempt", 
       const helper = name === "src/App.tsx" && /const response = await $/.test(before);
       if (!helper && !/pageGate\.pass\(\(\) => $/.test(before)) found.push(`${name}: ungated fetch`);
     }
-    // The ungated helper may be named in three places only: where it is made, the gated
+    // The ungated helper may be named in these places only: where it is made, the gated
     // wrapper every other request goes through (with the wrapper's dependency list), and the
     // exempt switch. Any other use of the name, an alias included, could send without the gate.
     const uses = [...text.matchAll(/\bungatedRequest\b/g)];
@@ -176,7 +176,7 @@ test("every request the page makes passes the gate; only the switch is exempt", 
     };
     const kinds = uses.map((use) => (allowed(use.index) ? "allowed" : "other"));
     if (kinds.filter((kind) => kind === "allowed").length !== 4) found.push(`${name}: the helper's places changed`);
-    for (const kind of kinds) if (kind === "other") found.push(`${name}: ungated helper used outside its three places`);
+    for (const kind of kinds) if (kind === "other") found.push(`${name}: ungated helper used outside its permitted places`);
   }
   assert.deepEqual(found, []);
 });
