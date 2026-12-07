@@ -39,15 +39,23 @@ export async function execute(
 
   let runId = row.run_id;
   if (dispatch) {
+    const recovery = action === "replay";
     let handle;
     try {
       handle = await workflow.submit(JSON.parse(row.inputs), {
         requestKey: key,
+        recovery,
       });
     } catch (error) {
       if (!(error instanceof StudioRequestError) || error.outcome !== "unknown")
         throw error;
-      return { state: "unknown", request_key: key };
+      if (!recovery) return { state: "unknown", request_key: key };
+      return {
+        state: "unknown",
+        request_key: key,
+        message: "Replay remains uncertain. Keep the key and replay later.",
+        effect_recorded: false,
+      };
     }
     store.accept(key, handle.id);
     runId = handle.id;

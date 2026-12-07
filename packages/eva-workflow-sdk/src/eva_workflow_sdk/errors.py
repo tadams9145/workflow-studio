@@ -359,6 +359,10 @@ class StudioRequestError(RuntimeError):
             self.message = f"{self.message} {_UNKNOWN}"
             self.args = (self.message,)
 
+    def _mark_recovery(self, recovery: bool) -> None:
+        if recovery and self.outcome == "rejected":
+            self.outcome = "unknown"
+
 
 class StudioWaitTimeout(TimeoutError):
     """Observation stopped while the accepted run remains available."""

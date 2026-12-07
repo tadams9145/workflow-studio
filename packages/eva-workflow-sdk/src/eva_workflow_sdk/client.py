@@ -727,13 +727,24 @@ class Client:
         return contract
 
     def run(
-        self, release_id: str, inputs: dict[str, Any], key: str | None = None
+        self,
+        release_id: str,
+        inputs: dict[str, Any],
+        key: str | None = None,
+        *,
+        recovery: bool = False,
     ) -> dict[str, Any]:
-        return self._start_run(release_id, inputs, key)[0]
+        return self._start_run(release_id, inputs, key, recovery=recovery)[0]
 
     @_mutation
     def _start_run(
-        self, release_id: str, inputs: dict[str, Any], key: str | None, *, durable: bool = False
+        self,
+        release_id: str,
+        inputs: dict[str, Any],
+        key: str | None,
+        *,
+        durable: bool = False,
+        recovery: bool = False,
     ) -> tuple[dict[str, Any], RunView]:
         release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
         request_key = uuid4().hex if key is None else _identifier(key, r"[A-Za-z0-9_-]{8,80}")
@@ -754,6 +765,7 @@ class Client:
             return run, view
         except StudioRequestError as error:
             error.request_key = request_key
+            error._mark_recovery(recovery)
             raise
 
     def get_run_children(self, run_id: str) -> list[ChildRun]:
@@ -803,8 +815,15 @@ class Client:
         _expect_identity(receipt, "run_id", run_id)
         return receipt, evidence
 
-    def start_run(self, release_id: str, inputs: dict[str, Any], key: str | None = None) -> RunView:
-        return self._start_run(release_id, inputs, key)[1]
+    def start_run(
+        self,
+        release_id: str,
+        inputs: dict[str, Any],
+        key: str | None = None,
+        *,
+        recovery: bool = False,
+    ) -> RunView:
+        return self._start_run(release_id, inputs, key, recovery=recovery)[1]
 
     def get_run(self, run_id: str) -> RunView:
         run_id = _identifier(run_id, r"run_[a-f0-9]{24}")
@@ -826,14 +845,16 @@ class Client:
             lambda evidence: {"step_id": evidence.node_id},
         )
 
-    def submit_run(self, release_id: str, inputs: dict[str, Any], key: str) -> RunView:
-        """Accept durably and return without waiting for execution. Explicit replay key required."""
+    def submit_run(
+        self, release_id: str, inputs: dict[str, Any], key: str, *, recovery: bool = False
+    ) -> RunView:
+        """Accept durably. Set recovery when resending a key whose admission is unknown."""
         _identifier(key, r"[A-Za-z0-9_-]{8,80}")
         release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
         return _measure(
             self._instrumentation,
             "submit_run",
-            lambda: self._start_run(release_id, inputs, key, durable=True)[1],
+            lambda: self._start_run(release_id, inputs, key, durable=True, recovery=recovery)[1],
             {"release_id": release_id},
             _run_trace,
         )
@@ -948,7 +969,9 @@ class Client:
             raise StudioRequestError("Mismatched Studio review.")
         return value
 
-    def decide_review(self, review_id: str, request: DecisionRequest) -> ReviewRecord:
+    def decide_review(
+        self, review_id: str, request: DecisionRequest, *, recovery: bool = False
+    ) -> ReviewRecord:
         review_id = _identifier(review_id, r"rev_[a-f0-9]{24}")
         # Models are mutable. Revalidate and bind the response to the dispatched
         # snapshot, even if caller-owned code changes the original while sending.
@@ -974,4 +997,5 @@ class Client:
         except StudioRequestError as error:
             error.mark_dispatched()
             error.request_key = expected["idempotency_key"]
+            error._mark_recovery(recovery)
             raise

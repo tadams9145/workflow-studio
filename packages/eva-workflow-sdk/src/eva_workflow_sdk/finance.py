@@ -42,6 +42,7 @@ class FinanceClient:
         *,
         expected: dict[str, Any] | None = None,
         verify: Callable[[dict[str, Any]], None] | None = None,
+        recovery: bool = False,
     ) -> dict[str, Any]:
         key = _identifier(body["request_key"], r"[A-Za-z0-9_-]{8,80}") if body else None
         try:
@@ -49,6 +50,7 @@ class FinanceClient:
         except StudioRequestError as error:
             if key is not None:
                 error.request_key = key
+                error._mark_recovery(recovery)
             raise
 
         try:
@@ -84,6 +86,7 @@ class FinanceClient:
         expected_generation: int,
         request_key: str,
         reason: str | None = None,
+        recovery: bool = False,
     ) -> dict[str, Any]:
         _identifier(acr_id, r"ACR-[0-9]{1,24}")
         if type(expected_generation) is not int or not 0 <= expected_generation <= MAX_SEQUENCE:
@@ -110,6 +113,7 @@ class FinanceClient:
             body,
             expected={"acr_id": acr_id},
             verify=verify,
+            recovery=recovery,
         )
 
     def _verify_claim(self, claim: dict[str, Any]) -> None:
@@ -141,7 +145,7 @@ class FinanceClient:
         ):
             raise _invalid_response()
 
-    def consume(self, run_id: str, *, request_key: str) -> dict[str, Any]:
+    def consume(self, run_id: str, *, request_key: str, recovery: bool = False) -> dict[str, Any]:
         _identifier(run_id, r"run_[a-f0-9]{24}")
         return self._request(
             "POST",
@@ -150,10 +154,11 @@ class FinanceClient:
             {"request_key": request_key},
             expected={"run_id": run_id},
             verify=self._verify_claim,
+            recovery=recovery,
         )
 
     def append_event(
-        self, acr_id: str, event: dict[str, Any], *, request_key: str
+        self, acr_id: str, event: dict[str, Any], *, request_key: str, recovery: bool = False
     ) -> dict[str, Any]:
         _identifier(acr_id, r"ACR-[0-9]{1,24}")
         return self._request(
@@ -164,6 +169,7 @@ class FinanceClient:
             expected={
                 name: event.get(name) for name in ("revision", "sequence", "status", "source_time")
             },
+            recovery=recovery,
         )
 
     def events(self, acr_id: str, *, cursor: str | None = None, limit: int = 40) -> dict[str, Any]:
@@ -184,7 +190,13 @@ class FinanceClient:
         )
 
     def assign(
-        self, acr_id: str, assignee: str, *, expected_generation: int, request_key: str
+        self,
+        acr_id: str,
+        assignee: str,
+        *,
+        expected_generation: int,
+        request_key: str,
+        recovery: bool = False,
     ) -> dict[str, Any]:
         _identifier(acr_id, r"ACR-[0-9]{1,24}")
 
@@ -204,4 +216,5 @@ class FinanceClient:
             },
             expected={"acr_id": acr_id, "generation": expected_generation},
             verify=verify,
+            recovery=recovery,
         )

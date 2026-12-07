@@ -26,27 +26,36 @@ def execute(
     *,
     consumer: str = "",
     limit: int = 25,
+    _claimed_first_send: bool = False,
 ) -> dict[str, object]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", key):
         raise ValueError(
             "Use an application request key of 8 to 80 letters, digits, underscores or hyphens."
         )
-    if action == "submit":
+    recovery = action == "replay"
+    if action == "submit" and not _claimed_first_send:
         row, dispatch = store.claim(key, workflow.validate_inputs(inputs))
     else:
         row = store.read(key)
         if row is None:
             raise ValueError("No intent for that request key.")
-        dispatch = action == "replay" and row["run_id"] is None
+        dispatch = row["run_id"] is None and (recovery or _claimed_first_send)
 
     run_id = row["run_id"]
     if dispatch:
         try:
-            handle = workflow.submit(json.loads(row["inputs"]), request_key=key)
+            handle = workflow.submit(json.loads(row["inputs"]), request_key=key, recovery=recovery)
         except StudioRequestError as error:
             if error.outcome != "unknown":
                 raise
-            return {"state": "unknown", "request_key": key}
+            if not recovery:
+                return {"state": "unknown", "request_key": key}
+            return {
+                "state": "unknown",
+                "request_key": key,
+                "message": "Replay remains uncertain. Keep the key and replay later.",
+                "effect_recorded": False,
+            }
         store.accept(key, handle.id)
         run_id = handle.id
 

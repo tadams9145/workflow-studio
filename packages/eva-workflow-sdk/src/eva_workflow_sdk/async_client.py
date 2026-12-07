@@ -317,27 +317,41 @@ class AsyncClient:
         return await self._execute(partial(self._client.get_release_contract, release_id))
 
     async def run(
-        self, release_id: str, inputs: dict[str, Any], key: str | None = None
+        self,
+        release_id: str,
+        inputs: dict[str, Any],
+        key: str | None = None,
+        *,
+        recovery: bool = False,
     ) -> dict[str, Any]:
         key = uuid4().hex if key is None else _identifier(key, r"[A-Za-z0-9_-]{8,80}")
         return await self._execute(
-            partial(self._client.run, release_id, deepcopy(inputs), key), write=True, key=key
-        )
-
-    async def start_run(
-        self, release_id: str, inputs: dict[str, Any], key: str | None = None
-    ) -> RunView:
-        key = uuid4().hex if key is None else _identifier(key, r"[A-Za-z0-9_-]{8,80}")
-        return await self._execute(
-            partial(self._client.start_run, release_id, deepcopy(inputs), key),
+            partial(self._client.run, release_id, deepcopy(inputs), key, recovery=recovery),
             write=True,
             key=key,
         )
 
-    async def submit_run(self, release_id: str, inputs: dict[str, Any], key: str) -> RunView:
+    async def start_run(
+        self,
+        release_id: str,
+        inputs: dict[str, Any],
+        key: str | None = None,
+        *,
+        recovery: bool = False,
+    ) -> RunView:
+        key = uuid4().hex if key is None else _identifier(key, r"[A-Za-z0-9_-]{8,80}")
+        return await self._execute(
+            partial(self._client.start_run, release_id, deepcopy(inputs), key, recovery=recovery),
+            write=True,
+            key=key,
+        )
+
+    async def submit_run(
+        self, release_id: str, inputs: dict[str, Any], key: str, *, recovery: bool = False
+    ) -> RunView:
         _identifier(key, r"[A-Za-z0-9_-]{8,80}")
         return await self._execute(
-            partial(self._client.submit_run, release_id, deepcopy(inputs), key),
+            partial(self._client.submit_run, release_id, deepcopy(inputs), key, recovery=recovery),
             write=True,
             key=key,
         )
@@ -451,12 +465,16 @@ class AsyncClient:
     async def get_review(self, review_id: str) -> ReviewRecord:
         return await self._execute(partial(self._client.get_review, review_id))
 
-    async def decide_review(self, review_id: str, request: DecisionRequest) -> ReviewRecord:
+    async def decide_review(
+        self, review_id: str, request: DecisionRequest, *, recovery: bool = False
+    ) -> ReviewRecord:
         snapshot = request.model_copy(deep=True)
         # The synchronous client revalidates the snapshot before dispatch.
         key: str | None = snapshot.idempotency_key
         if type(key) is not str or re.fullmatch(r"[A-Za-z0-9_-]{8,80}", key) is None:
             key = None
         return await self._execute(
-            partial(self._client.decide_review, review_id, snapshot), write=True, key=key
+            partial(self._client.decide_review, review_id, snapshot, recovery=recovery),
+            write=True,
+            key=key,
         )

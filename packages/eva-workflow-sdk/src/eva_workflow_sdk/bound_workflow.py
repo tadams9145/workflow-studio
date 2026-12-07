@@ -86,12 +86,17 @@ class BoundWorkflow[Input, Output]:
         _validate_inputs(fields, cast(dict[str, Any], snapshot))
         return snapshot
 
-    def submit(self, inputs: Input, *, request_key: str) -> "RunHandle[Output]":
+    def submit(
+        self, inputs: Input, *, request_key: str, recovery: bool = False
+    ) -> "RunHandle[Output]":
         request_key = _identifier(request_key, r"[A-Za-z0-9_-]{8,80}")
         try:
             snapshot = self.validate_inputs(inputs)
             run = self._client.submit_run(
-                self._contract.release.id, cast(dict[str, Any], snapshot), key=request_key
+                self._contract.release.id,
+                cast(dict[str, Any], snapshot),
+                key=request_key,
+                recovery=recovery,
             )
             self._validate_run(run)
             return self.reopen(run.id)

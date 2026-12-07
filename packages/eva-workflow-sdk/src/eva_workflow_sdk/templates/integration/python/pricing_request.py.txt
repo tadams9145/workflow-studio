@@ -55,13 +55,15 @@ def submit(client: Client, store: Store, key: str) -> dict[str, object]:
     if row["run_id"] is None:
         # Registration repeats safely: the same key and dossier return the same case.
         case = FinanceClient(client).update_case(
-            dossier["acr_id"], dossier, expected_generation=0, request_key=key
+            dossier["acr_id"], dossier, expected_generation=0, request_key=key, recovery=not created
         )
         if case["generation"] != inputs["generation"]:
             raise ValueError("The registered case does not match the saved request.")
     # Only the invocation that saved the request admits it. A later one reads, and an
     # interrupted admission stays unknown until an explicit worker.py replay.
-    result = execute(workflow, store, "replay" if created else "inspect", key)
+    result = execute(
+        workflow, store, "submit" if created else "inspect", key, _claimed_first_send=created
+    )
     return {**result, "acr_id": dossier["acr_id"]}
 
 

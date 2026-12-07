@@ -24,7 +24,7 @@ class WorkflowFixture:
     def validate_inputs(self, inputs):
         return inputs
 
-    def submit(self, inputs, *, request_key):
+    def submit(self, inputs, *, request_key, recovery=False):
         self.submissions.append((request_key, inputs))
         if self.lose_ack:
             raise StudioRequestError("Fixture lost response.", outcome="unknown")

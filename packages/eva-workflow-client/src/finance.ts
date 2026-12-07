@@ -45,13 +45,14 @@ export class FinanceClient {
     validate: Validator,
     body?: JsonRecord,
     verify?: Verify,
+    recovery?: boolean,
   ): Promise<JsonRecord> {
     const key = body?.request_key;
     if (body !== undefined) identifier(key, /^[A-Za-z0-9_-]{8,80}$/);
     const requestKey = typeof key === "string" ? key : undefined;
     let raw: unknown;
     try {
-      raw = await this.client.financeRequest(method, path, body);
+      raw = await this.client.financeRequest(method, path, body, { recovery });
     } catch (error) {
       if (!(error instanceof StudioRequestError))
         throw invalidResponse(requestKey);
@@ -99,6 +100,7 @@ export class FinanceClient {
       expectedGeneration: number;
       requestKey: string;
       reason?: string;
+      recovery?: boolean;
     },
   ): Promise<JsonRecord> {
     identifier(acrId);
@@ -126,6 +128,7 @@ export class FinanceClient {
         (value.generation === expectedGeneration ||
           value.generation === expectedGeneration + 1) &&
         canonicalJson(value.dossier) === docket,
+      options.recovery,
     );
   }
 
@@ -164,7 +167,10 @@ export class FinanceClient {
     );
   }
 
-  consume(runId: string, options: { requestKey: string }): Promise<JsonRecord> {
+  consume(
+    runId: string,
+    options: { requestKey: string; recovery?: boolean },
+  ): Promise<JsonRecord> {
     identifier(runId, /^run_[a-f0-9]{24}$/);
     return this.request(
       "POST",
@@ -172,13 +178,14 @@ export class FinanceClient {
       claim,
       { request_key: options.requestKey },
       (value) => value.run_id === runId && this.verifyClaim(value),
+      options.recovery,
     );
   }
 
   appendEvent(
     acrId: string,
     event: JsonRecord,
-    options: { requestKey: string },
+    options: { requestKey: string; recovery?: boolean },
   ): Promise<JsonRecord> {
     identifier(acrId);
     const body: JsonRecord = { ...event, request_key: options.requestKey };
@@ -191,6 +198,7 @@ export class FinanceClient {
         ["revision", "sequence", "status", "source_time"].every(
           (field) => value[field] === body[field],
         ),
+      options.recovery,
     );
   }
 
@@ -219,7 +227,7 @@ export class FinanceClient {
   assign(
     acrId: string,
     assignee: string,
-    options: { expectedGeneration: number; requestKey: string },
+    options: { expectedGeneration: number; requestKey: string; recovery?: boolean },
   ): Promise<JsonRecord> {
     identifier(acrId);
     const { expectedGeneration, requestKey } = options;
@@ -237,6 +245,7 @@ export class FinanceClient {
         value.generation === expectedGeneration &&
         isRecord(value.assignment) &&
         value.assignment.assignee === assignee,
+      options.recovery,
     );
   }
 }

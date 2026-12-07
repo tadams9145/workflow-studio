@@ -53,7 +53,12 @@ import {
   wireFloat,
 } from "./canonical.js";
 import { modelReceipt } from "./dependency-contract.js";
-import { invalidRequest, responseError, StudioRequestError } from "./errors.js";
+import {
+  invalidRequest,
+  markRecovery,
+  responseError,
+  StudioRequestError,
+} from "./errors.js";
 import {
   observe,
   settled,
@@ -665,6 +670,7 @@ export class Client {
     method: string,
     path: string,
     body?: unknown,
+    { recovery }: { recovery?: boolean } = {},
   ): Promise<unknown> {
     if (
       !/^(GET|POST|PUT)$/.test(method) ||
@@ -672,7 +678,12 @@ export class Client {
       path.includes("..")
     )
       throw invalidRequest("Invalid Finance request.");
-    return this.call("/finance" + path, method, body);
+    try {
+      return await this.call("/finance" + path, method, body);
+    } catch (error) {
+      if (error instanceof StudioRequestError) markRecovery(error, recovery);
+      throw error;
+    }
   }
   private async call(
     path: string,
@@ -862,6 +873,7 @@ export class Client {
   async decideReview(
     reviewId: string,
     request: DecisionRequest,
+    { recovery }: { recovery?: boolean } = {},
   ): Promise<ReviewRecord> {
     requestId(reviewId, /^rev_[a-f0-9]{24}$/);
     try {
@@ -906,8 +918,10 @@ export class Client {
         throw new StudioRequestError("Mismatched review decision.");
       return value;
     } catch (error) {
-      if (error instanceof StudioRequestError)
+      if (error instanceof StudioRequestError) {
         error.requestKey = request.idempotency_key;
+        markRecovery(error, recovery);
+      }
       throw error;
     }
   }
@@ -1463,8 +1477,9 @@ export class Client {
     releaseId: string,
     inputs: Record<string, JsonValue>,
     requestKey: string,
+    { recovery }: { recovery?: boolean } = {},
   ): Promise<Run> {
-    return this.startRun(releaseId, inputs, requestKey, false);
+    return this.startRun(releaseId, inputs, requestKey, false, recovery);
   }
   async getRunChildren(
     runId: string,
@@ -1538,8 +1553,9 @@ export class Client {
     releaseId: string,
     inputs: Record<string, JsonValue>,
     requestKey: string,
+    { recovery }: { recovery?: boolean } = {},
   ): Promise<Run> {
-    return this.startRun(releaseId, inputs, requestKey, true);
+    return this.startRun(releaseId, inputs, requestKey, true, recovery);
   }
   async waitForRun(
     runId: string,
@@ -1572,6 +1588,7 @@ export class Client {
     inputs: Record<string, JsonValue>,
     requestKey: string,
     durable: boolean,
+    recovery = false,
   ): Promise<Run> {
     requestId(releaseId, /^rel_[a-f0-9]{24}$/);
     requestId(requestKey, /^[A-Za-z0-9_-]{8,80}$/);
@@ -1608,6 +1625,7 @@ export class Client {
               ? error
               : new StudioRequestError("Invalid Studio run response.");
           safe.requestKey = requestKey;
+          markRecovery(safe, recovery);
           throw safe;
         }
       },

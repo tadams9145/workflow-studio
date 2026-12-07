@@ -22,6 +22,10 @@ export class StudioObservationAborted extends Error {
   }
 }
 
+export function markRecovery(error: StudioRequestError, recovery?: boolean): void {
+  if (recovery && error.outcome === "rejected") error.outcome = "unknown";
+}
+
 const statusCodes: Record<number, readonly string[]> = {
   401: ["session_expired"],
   403: [

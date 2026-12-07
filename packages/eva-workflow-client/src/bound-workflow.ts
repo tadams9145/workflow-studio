@@ -77,7 +77,7 @@ export type BoundWorkflow<Inputs, Outputs> = {
   validateInputs(inputs: unknown): Inputs;
   submit(
     inputs: Inputs,
-    options: { requestKey: string },
+    options: { requestKey: string; recovery?: boolean },
   ): Promise<WorkflowRunHandle<Outputs>>;
   reopen(runId: string): WorkflowRunHandle<Outputs>;
 };
@@ -385,9 +385,9 @@ export function bindWorkflow<
     validateInputs,
     async submit(
       inputs: Inputs,
-      options: { requestKey: string },
+      options: { requestKey: string; recovery?: boolean },
     ): Promise<WorkflowRunHandle<Outputs>> {
-      const requestKey = options?.requestKey;
+      const { requestKey, recovery } = options ?? {};
       if (!matches(requestKey, requestKeyPattern))
         throw invalidRequest("Invalid Studio request key.");
       let snapshot: Fields;
@@ -406,7 +406,7 @@ export function bindWorkflow<
           error.nodeId,
         );
       }
-      const run = await client.submitRun(release.id, snapshot, requestKey);
+      const run = await client.submitRun(release.id, snapshot, requestKey, { recovery });
       try {
         await verifyRun(run, run.id);
       } catch (error) {
