@@ -437,7 +437,7 @@ try {
       (item) => item.page === analyst.id && item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
     );
     await button(cases, "Run cases").click();
-    await rehearsal.seen;
+    await within(rehearsal.seen, 60000, "the rehearsal");
     await goTo(analyst, "Run history");
     await goTo(analyst, "Builder");
     await caseGroup(1).waitFor({ timeout: 30000 });
@@ -2047,7 +2047,7 @@ try {
     await name().fill("first-rename");
     const rehearsal = holdBefore(rehearsalSent(page));
     await button(casePanel(page), "Run cases").click();
-    await rehearsal.seen;
+    await within(rehearsal.seen, 60000, "the rehearsal");
     await goTo(page, "Run history");
     await goTo(page, "Builder");
     await casePanel(page).getByRole("button", { name: "Running cases…", exact: true }).waitFor({ timeout: 30000 });
@@ -2056,7 +2056,7 @@ try {
       (item) => item.page === page.id && item.method === "GET" && item.path === "/api/workflows/ticket-desk/cases",
     );
     rehearsal.release();
-    await reread.seen;
+    await within(reread.seen, 60000, "the read after the rehearsal answered");
     await page.waitForTimeout(800);
     // Until it answers, the panel stays as it was while the rehearsal ran.
     assert.equal(await casePanel(page).getByRole("button", { name: "Running cases…", exact: true }).isDisabled(), true);
