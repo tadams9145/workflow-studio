@@ -111,13 +111,41 @@ def _not_independent() -> Denied:
     )
 
 
+def _barred(s: "Studio", team: str, release_id: str, record: dict[str, Any]) -> set[str]:
+    """Everyone who may not activate this release.
+
+    Whoever edited the draft, whoever first submitted this version (a later identical
+    submission returns the same release and is not recorded as its publisher) and whoever
+    confirmed the cases and summary frozen with it. The confirmation is read from evidence
+    stored under this release's ID for its digest, never from a later one for the draft.
+    Absent or unmatched evidence names no one here; the evidence check at activation still
+    refuses a certified release that has none.
+    """
+    from . import pricing_cases, type_cases
+
+    barred = {*record["authors"], record["publisher"]}
+    for kind in (type_cases.EVIDENCE, pricing_cases.EVIDENCE):
+        evidence = s.get(kind, release_id, team, required=False)
+        if (
+            not isinstance(evidence, dict)
+            or evidence.get("release_id") != release_id
+            or evidence.get("release_digest") != record["release_digest"]
+        ):
+            continue
+        confirmation = evidence.get("confirmation")
+        confirmer = confirmation.get("confirmed_by") if isinstance(confirmation, dict) else None
+        if isinstance(confirmer, str):
+            barred.add(confirmer)
+    return barred
+
+
 def transition(s: "Studio", team: str, release_id: str, actor: str, action: str) -> dict[str, Any]:
     with finance.transaction(s):
         reviews.authorize(s, team, actor, "activate" if action == "activate" else "manage_releases")
         record = state(s, team, release_id)
-        if action == "activate" and actor in (*record["authors"], record["publisher"]):
-            # Whoever edited the draft or first submitted this version; a later identical
-            # submission returns the same release and is not recorded as its publisher.
+        # Decided before any state, rule or evidence check, and whatever kind of workspace
+        # this is, so a barred person learns nothing else about the release.
+        if action == "activate" and actor in _barred(s, team, release_id, record):
             raise _not_independent()
         expected, target = {
             "activate": ({"published", "active"}, "active"),
@@ -133,10 +161,7 @@ def transition(s: "Studio", team: str, release_id: str, actor: str, action: str)
             rel = s.release(team, release_id)
             s.certified_release_check(team, rel)
             if not s._case_rehearsal and s.release_type(rel) is not None:
-                # The confirmation frozen with this release, never a later one for the draft.
-                evidence = type_cases.release_evidence(s, team, actor, release_id)
-                if evidence.confirmation.confirmed_by == actor:
-                    raise _not_independent()
+                type_cases.release_evidence(s, team, actor, release_id)
             child_calls.verify_releases(s, team, Workflow.model_validate(rel["material"]["spec"]))
             for op in rel["material"]["operations"].values():
                 s._assert_approved(team, Operation.model_validate(op))

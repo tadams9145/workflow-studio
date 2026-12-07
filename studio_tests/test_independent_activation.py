@@ -248,3 +248,86 @@ def test_a_governance_record_without_its_publisher_is_refused_not_guessed(tmp_pa
             raise AssertionError("A record without its publisher was activated.")
     finally:
         studio.close()
+
+
+# The bar is decided first and does not depend on the kind of workspace ---------------------
+
+
+def _pricing_release(path: Any, key: Any) -> str:
+    from studio_lab import pricing_demo
+    from studio_lab.demo_identities import seed_demo
+    from studio_tests.pricing_fixtures import qualify_pricing_draft
+
+    studio = Studio(path, key_provider=key)
+    try:
+        seed_demo(studio, TEAM)
+        spec = pricing_demo.workflow()
+        draft = studio.save(TEAM, spec, 0, actor="developer")
+        qualify_pricing_draft(studio, draft["revision"])  # confirmed by the analyst
+        release = studio.publish(TEAM, spec.id, draft["revision"], actor="developer")
+        for person in ("analyst", "developer"):
+            studio.grant(TEAM, person, "activate", actor="grant_admin")
+        release_id: str = release["id"]
+        return release_id
+    finally:
+        studio.close()
+
+
+def _refused_to(studio: Studio, actor: str, release_id: str) -> None:
+    try:
+        studio.activate(TEAM, release_id, actor=actor)
+    except Denied as error:
+        assert (error.code, error.status) == (BARRED, 403), error.code
+    else:
+        raise AssertionError(f"{actor} activated a version they may not.")
+
+
+def test_the_frozen_confirmer_is_barred_in_a_rehearsal_workspace_too(tmp_path):
+    from studio_lab.row_auth import disposable_store_key
+
+    path, key = tmp_path / "flagged.sqlite", disposable_store_key()
+    release_id = _pricing_release(path, key)
+    studio = Studio(path, key_provider=key, _case_rehearsal=True)
+    try:
+        _refused_to(studio, "analyst", release_id)
+        assert studio.activate(TEAM, release_id, actor="release-owner")["status"] == "active"
+        studio.quarantine(TEAM, release_id, actor="release-owner")
+        studio.restore(TEAM, release_id, actor="release-owner")
+        _refused_to(studio, "analyst", release_id)
+        _refused_to(studio, "developer", release_id)
+    finally:
+        studio.close()
+
+
+def test_a_barred_confirmer_is_told_only_that_another_person_must_activate(lab):
+    from studio_tests.test_certified_journey import _withdraw_rule_approval
+
+    revision = _save(lab, "developer")
+    _confirm(lab, "analyst", revision)
+    release = _publish(lab, "developer", revision)
+    _may_activate(lab, "analyst")
+    _active(lab, "release-owner", release["id"])
+    moved = lab["release-owner"].post(f"/api/releases/{release['id']}/quarantine", json={})
+    assert moved.status_code == 200, moved.text
+    # Suspended: anyone else would be told release_state.
+    _refused(_activate(lab, "release-owner", release["id"]), 409, "release_state")
+    _barred(lab, "analyst", release["id"])
+
+    restored = lab["release-owner"].post(f"/api/releases/{release['id']}/restore", json={})
+    assert restored.status_code == 200, restored.text
+    _withdraw_rule_approval(lab)
+    # Rule no longer approved: anyone else would be told rule_unapproved.
+    _refused(_activate(lab, "release-owner", release["id"]), 409, "rule_unapproved")
+    _barred(lab, "analyst", release["id"])
+
+
+def test_a_certified_release_without_stored_evidence_still_needs_it(lab):
+    revision = _save(lab, "developer")
+    lab.studio._case_rehearsal = True
+    release = _publish(lab, "developer", revision)
+    lab.studio._case_rehearsal = False
+    assert lab.studio.get("type_release_evidence", release["id"], TEAM, required=False) is None
+    _may_activate(lab, "developer")
+
+    _barred(lab, "developer", release["id"])
+    _refused(_activate(lab, "release-owner", release["id"]), 404, "type_evidence_unavailable")
