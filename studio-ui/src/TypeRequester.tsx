@@ -131,10 +131,32 @@ export function TypeRequester({
   const [refresh, setRefresh] = useState(0);
   // The submit button disappears once a request is answered; focus moves to its status.
   const statusHeading = useRef<HTMLHeadingElement>(null);
-  // An acceptance is seen once its status has been shown with nothing covering the page.
+  // An acceptance is seen once its status has been shown with nothing covering the page. A
+  // dialog that is closing, or one a screen opens for itself, still hides the page from
+  // assistive technology, so the status must also be outside anything hidden or inert. When
+  // that had to be waited for, focus moves after the closing dialog has given focus back.
   useEffect(() => {
-    if (accepted && !accepted.seen && !covered && markSeen(slot, accepted.id))
-      statusHeading.current?.focus();
+    if (!accepted || accepted.seen || covered) return;
+    const id = accepted.id;
+    let frame = 0;
+    let timer = 0;
+    const shown = () => {
+      const heading = statusHeading.current;
+      return !!heading && !heading.closest('[aria-hidden="true"], [inert]');
+    };
+    const see = () => {
+      if (shown() && markSeen(slot, id)) statusHeading.current?.focus();
+    };
+    const look = () => {
+      if (shown()) timer = window.setTimeout(see, 0);
+      else frame = requestAnimationFrame(look);
+    };
+    if (shown()) see();
+    else frame = requestAnimationFrame(look);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
   }, [accepted, covered, slot]);
   const { activeReleaseId, lookupError, setLookupError, lookUpActive } =
     useActiveVersion(

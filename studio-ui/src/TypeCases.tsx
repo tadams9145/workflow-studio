@@ -373,6 +373,14 @@ export function TypeCases({
       })
       .catch((failure: unknown) => {
         if (!live() || failure instanceof SendStopped) return;
+        // What this panel showed before may no longer be what the Studio holds, for a rehearsal
+        // begun on a panel since closed may have saved over it. None of it is offered, so
+        // nothing older can be restored, edited or run; edits still held come back with the
+        // next read that answers.
+        setState(null);
+        setCases([]);
+        setDirty(false);
+        setPlaced(new Map());
         if (readRefused(failure)) setUnreadable(true);
         else setError(refusal(failure).message);
       });

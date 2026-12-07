@@ -1894,6 +1894,34 @@ try {
     await page.context().close();
   });
 
+  await part("1: an acceptance uncovered by closing New workflow is seen only once it is shown: focus moves to its status", async () => {
+    const page = await signIn("developer");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await deskPanel(page).getByRole("button", { name: "Submit ticket review request", disabled: false }).waitFor({ timeout: 30000 });
+    const held = holdNext((item) => item.page === page.id && requestSent("93")(item));
+    await deskPanel(page).getByRole("textbox", { name: "Age in minutes" }).fill("93");
+    await button(deskPanel(page), "Submit ticket review request").click();
+    const first = await held.seen;
+    await button(page, "New workflow").click();
+    const dialog = page.getByRole("dialog", { name: "New workflow" });
+    await dialog.waitFor();
+    const arrivedAt = answers.length;
+    held.release();
+    await answered((item) => item === first || (item.page === page.id && requestSent("93")(item)), arrivedAt);
+    await page.waitForTimeout(800);
+    // Dismissed, not completed. While the dialog closes the page is still hidden from assistive
+    // technology; the acceptance is seen only once its status is shown, and focus moves there.
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 30000 });
+    await page.waitForFunction(
+      () => !!document.activeElement?.closest('[aria-label="Ticket review request status"]'),
+      undefined,
+      { timeout: 10000 },
+    );
+    await statusRegion(page).getByText(`Run ${first.body.id}`).waitFor();
+    await page.context().close();
+  });
+
   await part("1: an acceptance that arrives while Run history is open is still shown on return; a new request has a new key", async () => {
     const before = await runsNow();
     const { page, panel } = await requestPage();
@@ -2090,6 +2118,47 @@ try {
     await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
     await name().fill(original.name);
     await age2().fill(original.age2);
+    await button(casePanel(page), "Run cases").click();
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    await page.context().close();
+  });
+
+  await part("2: a failed read after another panel's rehearsal offers none of the cases it showed before", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const group = (number) => casePanel(page).getByRole("group", { name: `Case ${number}`, exact: true });
+    const name = () => group(1).getByRole("textbox", { name: "Name" });
+    await name().waitFor({ timeout: 30000 });
+    const original = await name().inputValue();
+    await name().fill("ninth-rename");
+    const rehearsal = holdBefore(rehearsalSent(page));
+    await button(casePanel(page), "Run cases").click();
+    await within(rehearsal.seen, 60000, "the rehearsal");
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await casePanel(page).getByRole("button", { name: "Running cases…", exact: true }).waitFor({ timeout: 30000 });
+    // The rehearsal saves the rename; the read the reopened panel then makes fails.
+    const reread = holdBefore(
+      (item) => item.page === page.id && item.method === "GET" && item.path === "/api/workflows/ticket-desk/cases",
+    );
+    rehearsal.release();
+    await within(reread.seen, 60000, "the read after the rehearsal answered");
+    reread.release("network");
+    await casePanel(page).getByRole("alert").first().waitFor({ timeout: 30000 });
+    await page.waitForTimeout(800);
+    // What the panel showed is no longer known to be what the Studio holds: none of it is
+    // offered, so nothing older can be restored, edited or run over the saved rename.
+    assert.equal(await button(casePanel(page), "Discard case changes").count(), 0, "nothing to discard");
+    assert.equal(await group(1).count(), 0, "no case is shown");
+    assert.equal(await casePanel(page).getByRole("button", { name: /^(Run cases|Running cases…)$/ }).count(), 0, "nothing to run");
+    // Opened again, the panel shows what the rehearsal saved, with nothing left to run.
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await name().waitFor({ timeout: 30000 });
+    assert.equal(await name().inputValue(), "ninth-rename");
+    assert.equal(await casePanel(page).getByText("Cases changed. Run them again to update results.").count(), 0);
+    // Put the case back as it was.
+    await name().fill(original);
     await button(casePanel(page), "Run cases").click();
     await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
     await page.context().close();
