@@ -62,6 +62,8 @@ The lead ran the full gate on `main` at `66b4c0d` on 7 December 2026, after lane
 
 The two skipped tests need a pinned copy of a frontend audit tool that is not on this machine. The commits after `66b4c0d` add only these results and the two retained summaries named below.
 
+Wave 5, approved by the owner on 7 December as decisions D7 and D8, was merged after that gate and is not covered by the table above. Lane 5A makes the server refuse activation by the person who first submitted a version and, for a certified type, by the person who confirmed its cases and summary, as well as by anyone who edited the draft; and it makes every start check the shipped type packs first and stop with a message naming a faulty one. Lane 5B adds an optional recovery flag to the SDKs' keyed calls, so that a refused resend of an uncertain request is reported as unknown. With both merged, the lead's gate on `main` at `9b2badc` passed: 3,579 Python tests with 2 skipped, 1,151 client tests, 213 Studio JavaScript tests, 13 of 13 browser checks, mypy and Ruff unchanged, no generator drift, the pricing rehearsal's seven steps, the type rehearsal's 16 steps and the walk-through. The breakage check was not rerun, because neither lane changes the screens or the rehearsal. The limits recorded for wave 5 are in the plan's status section.
+
 ## Acceptance checks
 
 | Check | Status and evidence |
@@ -159,7 +161,7 @@ Known limits of the typed screens, recorded in the plan when lane 2D merged. Non
 - A pricing request in flight is not checked before an identity switch, because the pricing form is unchanged.
 - A reload forgets unsaved edits and the page's tracking of its requests. Saved drafts, case runs, releases, reviews and results are read again from the Studio. After an identity switch a request already seen is forgotten and its form is fresh.
 - A request whose retries are always refused, or an answer whose form can no longer be opened, keeps the switch blocked until the person reloads the page. The dialog says so, and does not say which workflow holds the work.
-- A refused retry does not prove the first attempt was not recorded. The screens treat it that way; the server and both SDKs still report it as rejected.
+- A refused retry does not prove the first attempt was not recorded. The screens treat it that way. Since wave 5 both SDKs report a refused resend as unknown when the caller marks it as a recovery; an unmarked resend is still reported as rejected, and the server is unchanged.
 - Case confirmation and "Submit for activation" in flight are not checked before a switch, and a lost answer to either is not read again.
 - After a failed read of the cases, the panel shows only the error until the person leaves it and returns.
 - A case run that the server finishes after the page's 15-second limit, and after the page has read the cases again, can still be overwritten by the next run.
