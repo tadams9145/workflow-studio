@@ -7,10 +7,9 @@ from copy import deepcopy
 from functools import partial
 from types import TracebackType
 from typing import Any, Self
-from uuid import uuid4
 
 from .bundles import ConnectorPack, WorkflowBundle
-from .client import Client, Transport, _identifier
+from .client import Client, Transport, _identifier, _run_request_key
 from .contracts import Operation, Workflow
 from .errors import StudioRequestError, StudioWaitTimeout
 from .event_models import EventPage
@@ -324,7 +323,7 @@ class AsyncClient:
         *,
         recovery: bool = False,
     ) -> dict[str, Any]:
-        key = uuid4().hex if key is None else _identifier(key, r"[A-Za-z0-9_-]{8,80}")
+        key = _run_request_key(key, recovery=recovery)
         return await self._execute(
             partial(self._client.run, release_id, deepcopy(inputs), key, recovery=recovery),
             write=True,
@@ -339,7 +338,7 @@ class AsyncClient:
         *,
         recovery: bool = False,
     ) -> RunView:
-        key = uuid4().hex if key is None else _identifier(key, r"[A-Za-z0-9_-]{8,80}")
+        key = _run_request_key(key, recovery=recovery)
         return await self._execute(
             partial(self._client.start_run, release_id, deepcopy(inputs), key, recovery=recovery),
             write=True,

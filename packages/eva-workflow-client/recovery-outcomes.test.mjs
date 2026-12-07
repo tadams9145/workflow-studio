@@ -23,8 +23,6 @@ const permissionDenied = async () => ({
   status: 403,
   json: async () => ({ code: "permission_denied" }),
 });
-const unknownRefusal = { code: "permission_denied", outcome: "unknown", requestKey };
-
 for (const row of fixture("recovery_outcomes.json")) {
   test(`first send and recovery of ${row.response}`, async () => {
     const calls = [];
@@ -98,41 +96,58 @@ test("recovery keeps a successful admission", async () => {
   );
 });
 
-test("inline run and review decision propagate recovery", async () => {
-  const client = new Client(permissionDenied);
-  await assert.rejects(client.run(releaseId, inputs, requestKey, { recovery: true }), unknownRefusal);
-  const request = {
-    packet_digest: "1".repeat(64), decision: "approve", reason: "Synthetic", idempotency_key: requestKey,
-  };
-  await assert.rejects(
-    client.decideReview("rev_" + "a".repeat(24), request, { recovery: true }), unknownRefusal,
-  );
-});
-
 const project = fixture("certified_types_parity.json").project.files;
 const example = JSON.parse(project["example-input.json"]);
+const decision = {
+  packet_digest: "1".repeat(64), decision: "approve", reason: "Synthetic", idempotency_key: requestKey,
+};
+const reviewId = "rev_" + "a".repeat(24);
+const financeOptions = { requestKey, expectedGeneration: 0 };
 
-test("bound workflow propagates recovery", async () => {
-  const workflow = bindWorkflow(new Client(permissionDenied), project["release-contract.json"]);
-  await assert.rejects(workflow.submit(example, { requestKey, recovery: true }), unknownRefusal);
-});
+const keyedMethods = {
+  "Client.run": (client, args) => client.run(releaseId, inputs, requestKey, ...args),
+  "Client.decideReview": (client, args) => client.decideReview(reviewId, decision, ...args),
+  "Client.financeRequest": (client, args) =>
+    client.financeRequest("PUT", "/cases/ACR-1", { request_key: requestKey }, ...args),
+  "BoundWorkflow.submit": (client, [options]) =>
+    bindWorkflow(client, project["release-contract.json"]).submit(example, { requestKey, ...options }),
+  "FinanceClient.updateCase": (client, [options]) =>
+    new FinanceClient(client).updateCase("ACR-1", {}, { ...financeOptions, ...options }),
+  "FinanceClient.consume": (client, [options]) =>
+    new FinanceClient(client).consume(runId, { requestKey, ...options }),
+  "FinanceClient.appendEvent": (client, [options]) =>
+    new FinanceClient(client).appendEvent("ACR-1", {}, { requestKey, ...options }),
+  "FinanceClient.assign": (client, [options]) =>
+    new FinanceClient(client).assign("ACR-1", "synthetic", { ...financeOptions, ...options }),
+};
 
-test("Finance keyed mutations propagate recovery", async () => {
-  const finance = new FinanceClient(new Client(permissionDenied));
-  const options = { requestKey, recovery: true, expectedGeneration: 0 };
-  await assert.rejects(finance.updateCase("ACR-1", {}, options), unknownRefusal);
-  await assert.rejects(finance.consume(runId, options), unknownRefusal);
-  await assert.rejects(finance.appendEvent("ACR-1", {}, options), unknownRefusal);
-  await assert.rejects(finance.assign("ACR-1", "synthetic", options), unknownRefusal);
-});
+for (const [name, send] of Object.entries(keyedMethods)) {
+  for (const [mode, options, outcome] of [
+    ["omitted", [], "rejected"],
+    ["false", [{ recovery: false }], "rejected"],
+    ["true", [{ recovery: true }], "unknown"],
+  ]) {
+    test(`${name} refusal with recovery ${mode}`, async () => {
+      const expected = { statusCode: 403, code: "permission_denied", outcome };
+      if (name !== "Client.financeRequest") expected.requestKey = requestKey;
+      await assert.rejects(send(new Client(permissionDenied), options), expected);
+    });
+  }
+}
 
-test("Finance namespace transport supports a keyed recovery", async () => {
-  const client = new Client(permissionDenied);
-  await assert.rejects(
-    client.financeRequest("PUT", "/cases/ACR-1", { request_key: requestKey }, { recovery: true }),
-    { statusCode: 403, code: "permission_denied", outcome: "unknown" },
-  );
-});
+for (const method of ["run", "submitRun"]) {
+  test(`Client.${method} requires a key before sending a recovery`, async () => {
+    let calls = 0;
+    const client = new Client(async () => {
+      calls += 1;
+      return permissionDenied();
+    });
+    await assert.rejects(client[method](releaseId, inputs, undefined, { recovery: true }), {
+      code: "invalid_request", outcome: "not_sent",
+    });
+    assert.equal(calls, 0);
+  });
+}
 
 test("exported worker preserves a refused replay and consumes once", async () => {
   const directory = mkdtempSync(join(tmpdir(), "eva-recovery-"));

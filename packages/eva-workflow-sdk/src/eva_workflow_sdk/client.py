@@ -89,6 +89,14 @@ def _identifier(value: Any, pattern: str = r"[a-z][a-z0-9_.-]{0,63}") -> str:
     return value
 
 
+def _run_request_key(key: str | None, *, recovery: bool) -> str:
+    if key is None:
+        if recovery:
+            raise ValueError("A recovery submission requires the original request key.")
+        return uuid4().hex
+    return _identifier(key, r"[A-Za-z0-9_-]{8,80}")
+
+
 _DRAFT = {"spec": dict, "revision": int, "saved_at": str}
 _OPERATION = {"operation": dict, "status": str}
 _RELEASE = {"id": str, "workflow_id": str, "version": int, "digest": str}
@@ -747,7 +755,7 @@ class Client:
         recovery: bool = False,
     ) -> tuple[dict[str, Any], RunView]:
         release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
-        request_key = uuid4().hex if key is None else _identifier(key, r"[A-Za-z0-9_-]{8,80}")
+        request_key = _run_request_key(key, recovery=recovery)
         try:
             snapshot = deepcopy(inputs)
             input_key = _request_inputs_key(snapshot)

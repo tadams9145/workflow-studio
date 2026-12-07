@@ -22,6 +22,11 @@ _RELEASE = "rel_" + "c" * 24
 _RUN = "run_" + "a" * 24
 _KEY = "synthetic-recovery"
 _INPUTS = {"case_id": "CASE-1"}
+_SEND_MODES = [
+    pytest.param({}, "rejected", id="omitted"),
+    pytest.param({"recovery": False}, "rejected", id="false"),
+    pytest.param({"recovery": True}, "unknown", id="true"),
+]
 
 
 class UnreadableResponse(Response):
@@ -33,6 +38,19 @@ def _response(row):
     if row["response"] == "unreadable":
         return UnreadableResponse(row["status"], None)
     return Response(row["status"], {"code": row["response"], "message": "Fixture refusal"})
+
+
+def _permission_denied():
+    return Transport(Response(403, {"code": "permission_denied"}))
+
+
+def _assert_permission_denied(error, outcome):
+    assert (error.status_code, error.code, error.outcome, error.request_key) == (
+        403,
+        "permission_denied",
+        outcome,
+        _KEY,
+    )
 
 
 async def _submit(transport, method, asynchronous, **options):
@@ -100,26 +118,44 @@ def test_recovery_keeps_a_successful_admission(asynchronous):
 
 @pytest.mark.parametrize("method", ["run", "start_run"])
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
-def test_other_run_entry_points_propagate_recovery(method, asynchronous):
-    transport = Transport(Response(403, {"code": "permission_denied"}))
+@pytest.mark.parametrize("options,outcome", _SEND_MODES)
+def test_run_refusal_respects_recovery(method, asynchronous, options, outcome):
+    transport = _permission_denied()
     with pytest.raises(StudioRequestError) as refused:
-        asyncio.run(_submit(transport, method, asynchronous, recovery=True))
-    assert (refused.value.code, refused.value.outcome) == ("permission_denied", "unknown")
+        asyncio.run(_submit(transport, method, asynchronous, **options))
+    _assert_permission_denied(refused.value, outcome)
 
 
-def test_bound_workflow_propagates_recovery(release):
-    client = Client(Transport(Response(403, {"code": "permission_denied"})))
+@pytest.mark.parametrize("method", ["run", "start_run"])
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_recovery_requires_original_key(method, asynchronous):
+    transport = _permission_denied()
+
+    async def recover():
+        if asynchronous:
+            async with await AsyncClient.connect(transport) as client:
+                await getattr(client, method)(_RELEASE, _INPUTS, recovery=True)
+        else:
+            getattr(Client(transport), method)(_RELEASE, _INPUTS, recovery=True)
+
+    with pytest.raises(ValueError, match="requires the original request key"):
+        asyncio.run(recover())
+    assert [(verb, path) for verb, path, _ in transport.calls] == [("GET", "/api/session")]
+
+
+@pytest.mark.parametrize("options,outcome", _SEND_MODES)
+def test_bound_workflow_refusal_respects_recovery(release, options, outcome):
+    client = Client(_permission_denied())
     workflow = BoundWorkflow(client, release)
     with pytest.raises(StudioRequestError) as refused:
-        workflow.submit(
-            release.release.material.spec.example_input, request_key=_KEY, recovery=True
-        )
-    assert (refused.value.code, refused.value.outcome) == ("permission_denied", "unknown")
+        workflow.submit(release.release.material.spec.example_input, request_key=_KEY, **options)
+    _assert_permission_denied(refused.value, outcome)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
-def test_review_decision_propagates_recovery(asynchronous):
-    transport = Transport(Response(403, {"code": "permission_denied"}))
+@pytest.mark.parametrize("options,outcome", _SEND_MODES)
+def test_review_decision_refusal_respects_recovery(asynchronous, options, outcome):
+    transport = _permission_denied()
     request = DecisionRequest(
         packet_digest="1" * 64, reason="Synthetic review", decision="approve", idempotency_key=_KEY
     )
@@ -128,18 +164,19 @@ def test_review_decision_propagates_recovery(asynchronous):
     async def decide():
         if asynchronous:
             async with await AsyncClient.connect(transport) as client:
-                await client.decide_review(review_id, request, recovery=True)
+                await client.decide_review(review_id, request, **options)
         else:
-            Client(transport).decide_review(review_id, request, recovery=True)
+            Client(transport).decide_review(review_id, request, **options)
 
     with pytest.raises(StudioRequestError) as refused:
         asyncio.run(decide())
-    assert (refused.value.code, refused.value.outcome) == ("permission_denied", "unknown")
+    _assert_permission_denied(refused.value, outcome)
 
 
 @pytest.mark.parametrize("method", ["update_case", "consume", "append_event", "assign"])
-def test_finance_keyed_writes_propagate_recovery(method):
-    finance = FinanceClient(Client(Transport(Response(403, {"code": "permission_denied"}))))
+@pytest.mark.parametrize("options,outcome", _SEND_MODES)
+def test_finance_refusal_respects_recovery(method, options, outcome):
+    finance = FinanceClient(Client(_permission_denied()))
     args, kwargs = {
         "update_case": (("ACR-1", {}), {"expected_generation": 0}),
         "consume": ((_RUN,), {}),
@@ -147,8 +184,8 @@ def test_finance_keyed_writes_propagate_recovery(method):
         "assign": (("ACR-1", "synthetic"), {"expected_generation": 0}),
     }[method]
     with pytest.raises(StudioRequestError) as refused:
-        getattr(finance, method)(*args, **kwargs, request_key=_KEY, recovery=True)
-    assert (refused.value.code, refused.value.outcome) == ("permission_denied", "unknown")
+        getattr(finance, method)(*args, **kwargs, request_key=_KEY, **options)
+    _assert_permission_denied(refused.value, outcome)
 
 
 def test_exported_worker_preserves_a_refused_replay_and_consumes_once(exported, tmp_path):
