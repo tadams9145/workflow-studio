@@ -48,7 +48,7 @@ export interface Holding {
 export const WAITING_BEFORE_SWITCH =
   "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch. If no answer ever comes, reload the page and check run history before you send the request again.";
 export const ANSWERED_BEFORE_SWITCH =
-  "A request you sent has an answer you have not seen. Open its request form before you switch.";
+  "A request you sent has an answer you have not seen. Close this dialog and open its request form before you switch. If you cannot open it, reload the page and check run history.";
 export const EDITS_BEFORE_SWITCH =
   "Your example case changes have not been run. Run or discard them before you switch.";
 
@@ -218,6 +218,20 @@ export function attemptOpen(attempt: { state: string } | undefined): boolean {
     attempt?.state === "preparing" ||
     attempt?.state === "pending" ||
     attempt?.state === "unknown"
+  );
+}
+
+/**
+ * Whether a form takes a settled answer out of held work now: not while the identity dialog
+ * is open, so an answer nobody has seen stays held and the switch is refused until it is shown.
+ */
+export function takesAnswer(
+  attempt: { state: string } | undefined,
+  dialogOpen: boolean,
+): boolean {
+  return (
+    !dialogOpen &&
+    (attempt?.state === "accepted" || attempt?.state === "refused" || attempt?.state === "ended")
   );
 }
 

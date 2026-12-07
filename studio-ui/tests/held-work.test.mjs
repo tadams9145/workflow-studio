@@ -322,7 +322,7 @@ test("what a person is told when a switch cannot begin", () => {
   );
   assert.equal(
     ui.heldBeforeSwitch({ waiting: false, answered: true, edits: false }),
-    "A request you sent has an answer you have not seen. Open its request form before you switch.",
+    "A request you sent has an answer you have not seen. Close this dialog and open its request form before you switch. If you cannot open it, reload the page and check run history.",
   );
   assert.equal(
     ui.heldBeforeSwitch({ waiting: false, answered: false, edits: true }),
@@ -339,4 +339,24 @@ test("work held for an identity that has left is not counted", () => {
   ui.holdCaseEdits(memory.slot("lab:analyst", ui.casesSlot("ticket-desk")), 1, []);
   memory.slot("lab:developer", ui.casesSlot("ticket-desk"));
   assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: false });
+});
+
+test("a form takes a settled answer out of held work only while no identity dialog is open", () => {
+  const base = { id: 1, values: {}, key: "k", intent: null };
+  for (const settled of [
+    { ...base, state: "accepted", run: { id: "run_1" } },
+    { ...base, state: "refused", message: "m", failure: {} },
+    { ...base, state: "ended", message: "m" },
+  ]) {
+    assert.equal(ui.takesAnswer(settled, false), true, settled.state);
+    // Behind the dialog it stays held, so the switch is refused while it is unseen.
+    assert.equal(ui.takesAnswer(settled, true), false, settled.state);
+  }
+  for (const open of [
+    { ...base, state: "preparing" },
+    { ...base, state: "pending" },
+    { ...base, state: "unknown", message: "m" },
+    undefined,
+  ])
+    assert.equal(ui.takesAnswer(open, false), false, open?.state ?? "nothing");
 });

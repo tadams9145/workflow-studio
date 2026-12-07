@@ -2280,6 +2280,7 @@ function StudioApp() {
                   releaseChanges={pricingVersions.changes}
                   openRun={openRunHistory}
                   held={heldWork.slot(reviewIdentity, requestSlot(spec.id))}
+                  holdAnswers={identityOpen}
                 />
               )}
               {typedShown.release &&

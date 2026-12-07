@@ -31,6 +31,7 @@ import {
   retryAttempt,
   sendFor,
   SendStopped,
+  takesAnswer,
   settleAttempt,
   startAttempt,
   useHeld,
@@ -67,7 +68,13 @@ export function TypeRequester({
   openRun,
   held,
   signIn,
+  holdAnswers = false,
 }: {
+  /**
+   * True while the identity dialog is open: an answer that arrives meanwhile stays held, unseen,
+   * so no switch begins before the person has seen it.
+   */
+  holdAnswers?: boolean;
   api: TypesApi;
   /** Where a request whose outcome is unknown is kept while the person is on another view. */
   held?: HeldSlot<HeldRequest>;
@@ -142,8 +149,10 @@ export function TypeRequester({
       ? valuesFromBody(type.form, refusedIntent.body)
       : values;
 
-  // An answer that arrives, here or while the form was closed, is shown once and then dropped.
+  // An answer that arrives, here or while the form was closed, is shown once and then dropped,
+  // but not behind the identity dialog: there it stays held until the dialog is closed.
   useEffect(() => {
+    if (!takesAnswer(attempt, holdAnswers)) return;
     if (attempt?.state === "accepted") {
       slot.drop();
       setRefusedIntent(null);
@@ -160,7 +169,7 @@ export function TypeRequester({
       setValues(attempt.values);
       setError(attempt.message);
     }
-  }, [attempt, slot]);
+  }, [attempt, slot, holdAnswers]);
 
   /**
    * Sends attempt `id`. The send happens only while the attempt is still held for the sign-in
