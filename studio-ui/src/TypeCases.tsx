@@ -477,6 +477,7 @@ export function TypeCases({
   const discard = () => {
     if (held) releaseCaseEdits(held, caseEditGeneration(held), revision);
     setPlaced(new Map());
+    setError("");
     if (state) accept(state);
   };
 
