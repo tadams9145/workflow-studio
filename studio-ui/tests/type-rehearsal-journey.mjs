@@ -8,12 +8,18 @@
 // IDs to use, the example cases to request, which optional parts the type has, and every step
 // to run, by number and name. The controller refuses a type this journey cannot run for.
 //
-// What a person reads is compared as a whole region with what the Studio holds, read through
-// the API in the same role: see `sameRegion`. Only what is visible is read. Each step saves
-// its own result file, then screenshots and JSON files. Where a screen gives no way to try
-// something, the step says so in its result file and tries it through the API, in the
-// session of the same signed-in role. A step the type has no part for is reported as not
-// applicable, never as passed.
+// Three helpers carry what the journey claims about a screen:
+//   `sameRegion`   compares a region a person reads, whole, with what the Studio holds, read
+//                  through the API in the same role. Only what is visible is read.
+//   `sameMessages` is called by `sameRegion`: the alerts and status messages visible on the
+//                  page at that moment must be exactly the ones expected there, usually none.
+//   `named`        is called before every click, fill and selection: the caption a person
+//                  sees on the control must be the name the control was found by.
+// A step that fails on one of these reports a difference: what was on the screen and what
+// was held. Each step saves its own result file, then screenshots and JSON files. Where a
+// screen gives no way to try something, the step says so in its result file and tries it
+// through the API, in the session of the same signed-in role. A step the type has no part
+// for is reported as not applicable, never as passed.
 import assert from "node:assert/strict";
 import {
   constants,
@@ -34,8 +40,14 @@ const roles = [
 ];
 const confirmWords = "I have read the summary and it does what I meant";
 const submitted = "Submitted, waiting for activation";
+const noProblems = "The server found no problems with this draft.";
 const outcomeWords = { approved: "Approved", returned: "Returned" };
 const actionWords = { approve: "Approve", reject: "Return" };
+const reviewWords = {
+  pending: "Pending",
+  approved: "Approved",
+  rejected: "Rejected",
+};
 const draftNote =
   "Written by AI and shown for the review. It was left out of the saved result.";
 const summaryClosing =
@@ -91,13 +103,78 @@ const heading = (scope, name) =>
 const region = (scope, name) =>
   scope.getByRole("region", { name, exact: true });
 const text = (scope, value) => scope.getByText(value, { exact: true });
-const view = (page, name) =>
-  button(page.getByRole("navigation", { name: "Workspace views" }), name);
 const squeezed = (value) => String(value).replace(/\s+/g, " ").trim();
 /** A value as the screens print it: text as it is, anything else as JSON. */
 const printed = (value) =>
   squeezed(typeof value === "string" ? value : JSON.stringify(value));
-const clipped = (value) => JSON.stringify(value).slice(0, 320);
+/** A clock time as the run list and the run summary print it. */
+const clock = (value) =>
+  `${new Date(value).toLocaleTimeString("en-US", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", second: "2-digit" })} UTC`;
+/** A date and time as the review inbox prints it. */
+const reviewTime = (value) =>
+  new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeStyle: "medium",
+    timeZone: "UTC",
+  }).format(new Date(value));
+
+/** A failure of one of the three helpers, with what was on the screen and what was held. */
+class Fault extends Error {
+  constructor(difference) {
+    const { region: where, control, part, kind } = difference;
+    super(
+      `${where ?? control}: ${part ?? kind}. Screen: ${JSON.stringify(difference.shown ?? null).slice(0, 260)} Held: ${JSON.stringify(difference.held ?? null).slice(0, 260)}`,
+    );
+    this.difference = difference;
+  }
+}
+
+/**
+ * The first way the rows on the screen differ from the rows held, or null. Rows are matched
+ * by their first cell, so a missing row is reported as missing and not as every later row
+ * being different.
+ */
+export function firstDifference(shown, held) {
+  const cells = (row, on, kept) => {
+    for (let at = 0; at < Math.max(on.length, kept.length); at += 1)
+      if (on[at] !== kept[at])
+        return {
+          kind: "cell differs",
+          row,
+          cell: at,
+          shown: on[at] ?? null,
+          held: kept[at] ?? null,
+        };
+    return null;
+  };
+  if (shown.length === 1 && held.length === 1)
+    return cells(held[0][0] ?? null, shown[0], held[0]);
+  const labels = (rows) => rows.map((row) => row[0] ?? null);
+  const unique = (rows) => new Set(labels(rows)).size === rows.length;
+  if (!unique(shown) || !unique(held)) {
+    for (let at = 0; at < Math.max(shown.length, held.length); at += 1) {
+      if (!shown[at]) return { kind: "row missing", row: held[at][0] ?? null };
+      if (!held[at]) return { kind: "row not held", row: shown[at][0] ?? null };
+      const found = cells(held[at][0] ?? null, shown[at], held[at]);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const row of held)
+    if (!labels(shown).includes(row[0] ?? null))
+      return { kind: "row missing", row: row[0] };
+  for (const row of shown)
+    if (!labels(held).includes(row[0] ?? null))
+      return { kind: "row not held", row: row[0] ?? null };
+  for (const row of held) {
+    const on = shown.find((item) => item[0] === row[0]);
+    const found = cells(row[0], on, row);
+    if (found) return found;
+  }
+  return JSON.stringify(labels(shown)) === JSON.stringify(labels(held))
+    ? null
+    : { kind: "order differs", shown: labels(shown), held: labels(held) };
+}
 
 /**
  * Runs the whole journey and returns its summary. `prepare(page, label)` is called for each
@@ -122,6 +199,7 @@ export async function rehearse({
   let workflowId = "";
   let archive = "";
   let failure = null;
+  let difference = null;
   let failed = false;
   const redact = (value) =>
     Object.values(codes).reduce(
@@ -259,23 +337,110 @@ export async function rehearse({
       };
     };
 
+    // What a person can see ------------------------------------------------------------------
+
+    /**
+     * Reads, inside one element, rows of the texts a person can see. An element that is
+     * hidden, by itself or by an ancestor, or that takes no room, is left out. A field is
+     * read by the value it holds.
+     */
+    const visibleRows = (root, parts) =>
+      root.evaluate((element, wanted) => {
+        const seen = (item) => {
+          if (
+            !item.checkVisibility({
+              opacityProperty: true,
+              visibilityProperty: true,
+              contentVisibilityAuto: true,
+            })
+          )
+            return false;
+          const box = item.getBoundingClientRect();
+          return box.width > 2 && box.height > 2;
+        };
+        const read = (item) =>
+          (item.matches("input, textarea") ? item.value : item.innerText)
+            .replace(/\s+/g, " ")
+            .trim();
+        return wanted.map(({ within, row, cell }) => {
+          const inside = within ? element.querySelector(within) : element;
+          if (!inside || !seen(inside)) return null;
+          const rows =
+            row === null ? [inside] : [...inside.querySelectorAll(row)];
+          return rows
+            .filter(seen)
+            .map((item) =>
+              (cell === null ? [item] : [...item.querySelectorAll(cell)])
+                .filter(seen)
+                .map(read),
+            );
+        });
+      }, parts);
+    /**
+     * The alerts and status messages a person can see on the page must be exactly the ones
+     * expected at this point. Usually none are: a message nobody expects is a fault.
+     */
+    async function sameMessages(where, page, expected) {
+      const shown = await page.evaluate(() =>
+        [...document.querySelectorAll('[role="alert"], [role="status"]')]
+          .filter((item) => {
+            if (
+              !item.checkVisibility({
+                opacityProperty: true,
+                visibilityProperty: true,
+              })
+            )
+              return false;
+            const box = item.getBoundingClientRect();
+            return box.width > 2 && box.height > 2;
+          })
+          .map((item) => item.innerText.replace(/\s+/g, " ").trim())
+          .filter(Boolean),
+      );
+      const wanted = expected.map(squeezed);
+      const extra = shown.find((message) => !wanted.includes(message));
+      if (extra !== undefined)
+        throw new Fault({
+          kind: "message not expected",
+          region: where,
+          part: "the alerts and status messages on the page",
+          shown: extra,
+          held: wanted,
+        });
+      const missing = wanted.find((message) => !shown.includes(message));
+      if (missing !== undefined || shown.length !== wanted.length)
+        throw new Fault({
+          kind: "message missing",
+          region: where,
+          part: "the alerts and status messages on the page",
+          shown,
+          held: missing ?? wanted,
+        });
+      return shown;
+    }
     /**
      * Compares one region a person reads with what the Studio holds, as a whole.
      *
      * `root` is the region. Each part names rows inside it (`row`, a selector, or the region
-     * itself) and the cells of each row (`cell`), and gives every row the Studio holds, in
-     * order, with every cell. Only elements a person can see are read: one that is hidden, by
-     * itself or by an ancestor, or that takes no room, is left out, so a row or a cell that
-     * must be there and cannot be seen makes the comparison fail. The rows on the screen must
-     * be exactly the rows expected: one missing, one extra or one different fails. A part
+     * itself; `within` narrows to one element inside the region first) and the cells of each
+     * row (`cell`), and gives every row held, in order, with every cell. The rows on the
+     * screen must be exactly those: one missing, one extra or one different fails. A part
      * with nothing to compare fails too, so no comparison can pass by having nothing in it.
+     * With `whole`, the region's entire visible text must be the parts' cells in order, so
+     * nothing a person can read in the region goes uncompared. Last, the page's visible
+     * alerts and status messages must be exactly `messages`.
      */
-    async function sameRegion(name, root, parts) {
+    async function sameRegion(
+      name,
+      root,
+      parts,
+      { whole = false, messages = [] } = {},
+    ) {
       await root.waitFor({ state: "visible" }).catch(() => {
-        throw new Error(`${name}: a person cannot see it on the screen`);
+        throw new Fault({ kind: "region not visible", region: name });
       });
       assert.ok(parts.length, `${name}: nothing was compared`);
-      for (const { what, row = null, cell = null, expected } of parts) {
+      for (const { what, expected } of parts)
         if (
           !Array.isArray(expected) ||
           !expected.length ||
@@ -286,48 +451,108 @@ export async function rehearse({
               cells.every((item) => typeof item === "string" && item),
           )
         )
-          throw new Error(
-            `${name}: the Studio holds nothing to compare for ${what}: ${clipped(expected)}`,
-          );
-        const shown = await root.evaluate(
-          (element, { row, cell }) => {
-            const seen = (item) => {
-              if (
-                !item.checkVisibility({
-                  opacityProperty: true,
-                  visibilityProperty: true,
-                  contentVisibilityAuto: true,
-                })
-              )
-                return false;
-              const box = item.getBoundingClientRect();
-              return box.width > 0 && box.height > 0;
-            };
-            const read = (item) => item.innerText.replace(/\s+/g, " ").trim();
-            const rows =
-              row === null ? [element] : [...element.querySelectorAll(row)];
-            return rows
-              .filter(seen)
-              .map((item) =>
-                (cell === null ? [item] : [...item.querySelectorAll(cell)])
-                  .filter(seen)
-                  .map(read),
-              );
-          },
-          { row, cell },
-        );
-        if (JSON.stringify(shown) !== JSON.stringify(expected))
-          throw new Error(
-            `${name}: ${what} on the screen is not what the Studio holds. Screen: ${clipped(shown)} Studio: ${clipped(expected)}`,
-          );
+          throw new Error(`${name}: nothing is held to compare for ${what}`);
+      const shown = await visibleRows(
+        root,
+        parts.map(({ within = null, row = null, cell = null }) => ({
+          within,
+          row,
+          cell,
+        })),
+      );
+      for (const [index, { what, expected }] of parts.entries()) {
+        if (shown[index] === null)
+          throw new Fault({
+            kind: "region not visible",
+            region: name,
+            part: what,
+          });
+        const found = firstDifference(shown[index], expected);
+        if (found) throw new Fault({ ...found, region: name, part: what });
       }
-      current.regions.push(name);
+      if (whole) {
+        const on = squeezed(await root.innerText());
+        const held = squeezed(
+          parts.flatMap((part) => part.expected.flat()).join(" "),
+        );
+        if (on !== held)
+          throw new Fault({
+            kind: "text not accounted for",
+            region: name,
+            part: "everything a person can read in it",
+            shown: on,
+            held,
+          });
+      }
+      const seen = await sameMessages(name, root.page(), messages);
+      current.regions.push({ region: name, messages_on_the_page: seen });
     }
+
+    // Controls ---------------------------------------------------------------------------------
+
+    /**
+     * The caption a person sees on a control must be the name the control was found by. A
+     * button, an option or a summary is read by its own text; a field, a choice or a tick box
+     * by the label beside it. `icon` allows a control that shows a picture and no words.
+     */
+    async function named(control, name, { icon = false } = {}) {
+      await control.waitFor();
+      const shown = await control.evaluate((element) => {
+        const read = (item) =>
+          item ? item.innerText.replace(/\s+/g, " ").trim() : null;
+        const role = element.getAttribute("role");
+        if (
+          role === "option" ||
+          (element.matches("button, summary, a") && role !== "combobox")
+        )
+          return read(element);
+        if (element.labels && element.labels.length)
+          return read(element.labels[0]);
+        const field = element.closest(".field");
+        return field ? read(field.querySelector(".field-label")) : null;
+      });
+      if (icon && shown === "") return;
+      if (shown !== name)
+        throw new Fault({
+          kind: "caption differs",
+          control: name,
+          shown,
+          held: name,
+        });
+    }
+    const press = async (scope, name, options) => {
+      const control = button(scope, name);
+      await named(control, name, options);
+      await control.click();
+    };
+    const write = async (control, name, value) => {
+      await named(control, name);
+      await control.fill(value);
+    };
+    const tick = async (control, name) => {
+      await named(control, name);
+      await control.check();
+    };
+    const pick = async (control, name, value) => {
+      await named(control, name);
+      await control.selectOption(value);
+    };
+    const choose = async (page, scope, name, value) => {
+      const box = scope.getByRole("combobox", { name, exact: true });
+      await named(box, name);
+      await box.click();
+      const option = page.getByRole("option", { name: value, exact: true });
+      await named(option, value);
+      await option.click();
+    };
+    const views = (page) =>
+      page.getByRole("navigation", { name: "Workspace views" });
 
     /**
      * One request to the Studio in the session of the role signed in on `page`, for what the
-     * screens give no way to try, and to read what the Studio holds. It is recorded with the
-     * step. It does not pass through the page, so nothing done to a page can change it.
+     * screens give no way to try, and to read what the Studio holds. The session is read
+     * first, for its token; that read is not recorded, the request is. Neither passes
+     * through the page, so nothing done to a page can change them.
      */
     async function call(page, method, path, body) {
       const request = page.context().request;
@@ -454,15 +679,19 @@ export async function rehearse({
       });
       await page.goto(origin);
       await heading(page, "Sign in to Workflow Studio").waitFor();
-      await button(page, "Switch fixture identity").click();
+      await press(page, "Switch fixture identity");
       const dialog = page.getByRole("dialog", {
         name: "Switch synthetic identity",
       });
-      await dialog.getByLabel("Fixture access code").fill(codes[role]);
-      await button(dialog, "Use fixture identity").click();
+      await write(
+        dialog.getByLabel("Fixture access code"),
+        "Fixture access code",
+        codes[role],
+      );
+      await press(dialog, "Use fixture identity");
       await dialog.waitFor({ state: "hidden" });
       assert.equal(await page.locator(".identity-label").innerText(), role);
-      await view(page, "Builder").waitFor();
+      await button(views(page), "Builder").waitFor();
       pages.set(label, page);
       return page;
     }
@@ -474,10 +703,6 @@ export async function rehearse({
       await page.goto("about:blank");
       await page.goto(`${origin}/${hash}`);
       await page.locator(".identity-label").waitFor();
-    };
-    const choose = async (page, scope, name, value) => {
-      await scope.getByRole("combobox", { name, exact: true }).click();
-      await page.getByRole("option", { name: value, exact: true }).click();
     };
     /** What one page sent to the API since `from` entries had been logged. */
     const sentBy = (label, from) =>
@@ -554,12 +779,14 @@ export async function rehearse({
       );
     /** Opens one published version of a rule in the rule editor's dialog. */
     const openRule = async (page, opener, ruleId, version) => {
-      await opener.click();
+      await opener();
       const dialog = page.getByRole("dialog", { name: "Custom logic" });
-      await dialog.getByLabel("Rule", { exact: true }).selectOption(ruleId);
-      await dialog
-        .getByLabel("Published version", { exact: true })
-        .selectOption(String(version));
+      await pick(dialog.getByLabel("Rule", { exact: true }), "Rule", ruleId);
+      await pick(
+        dialog.getByLabel("Published version", { exact: true }),
+        "Published version",
+        String(version),
+      );
       return dialog.getByRole("region", {
         name: "Version approval",
         exact: true,
@@ -568,8 +795,8 @@ export async function rehearse({
 
     // The regions a person reads, each compared whole with what the Studio holds --------------
 
-    /** The plain-language summary: its name, description, every section and every setting. */
-    const sameSummary = async (reader, scope, stored) => {
+    /** The plain-language summary, part by part in the order it is read. */
+    const summaryParts = (stored, within = null) => {
       const sections = summarySections.map(([key, title]) => [
         title,
         ...stored[key].map(squeezed),
@@ -579,88 +806,104 @@ export async function rehearse({
         ...block.settings.map(squeezed),
       ]);
       assert.ok(
-        sections.some((cells) => cells.length > 1) && settings.length,
+        sections.some((row) => row.length > 1) && settings.length,
         "the Studio holds a summary with lines in it",
       );
-      await sameRegion(
+      return [
+        {
+          what: "the name and the description",
+          within,
+          cell: ":scope > h4, :scope > p:not(.pricing-meta)",
+          expected: [
+            [
+              squeezed(stored.name),
+              ...(stored.description ? [squeezed(stored.description)] : []),
+            ],
+          ],
+        },
+        {
+          what: "every section and every block's settings",
+          within,
+          row: "section",
+          cell: "h5, summary, li",
+          expected: [...sections, ["Every block and setting", ...settings]],
+        },
+        {
+          what: "the closing line, which is fixed wording",
+          within,
+          cell: ":scope > p.pricing-meta",
+          expected: [[summaryClosing]],
+        },
+      ];
+    };
+    const sameSummary = (reader, scope, stored, messages) =>
+      sameRegion(
         `the summary shown to the ${reader}`,
         region(scope, "Plain-language summary"),
-        [
-          {
-            what: "the name, the description and the closing line",
-            cell: ":scope > h4, :scope > p",
-            expected: [
-              [
-                squeezed(stored.name),
-                ...(stored.description ? [squeezed(stored.description)] : []),
-                summaryClosing,
-              ],
-            ],
-          },
-          {
-            what: "every section and every block's settings",
-            row: "section",
-            cell: "h5, summary, li",
-            expected: [...sections, ["Every block and setting", ...settings]],
-          },
-        ],
+        summaryParts(stored),
+        { whole: true, messages },
       );
-    };
     /** The case evidence table: who ran it, every column, every row, every failure's reason. */
-    const sameCaseEvidence = async (reader, scope, run) => {
-      await sameRegion(
-        `the case evidence shown to the ${reader}`,
-        region(scope, "Case results"),
-        [
-          {
-            what: "who ran the cases and when",
-            cell: ":scope > p",
-            expected: [
-              [
-                `Run by ${run.ran_by} at ${run.ran_at} in a disposable synthetic rehearsal.`,
-              ],
-            ],
-          },
-          {
-            what: "the columns",
-            row: "thead tr",
-            cell: "th",
-            expected: [
-              [
-                "Case",
-                "Reviewer",
-                "Outcome",
-                ...type.observed.map((field) => squeezed(field.label)),
-                "Result",
-              ],
-            ],
-          },
-          {
-            what: "every case's reviewer action, outcome, observed values and result",
-            row: "tbody tr",
-            cell: "th, td",
-            expected: run.results.map((result) => [
-              result.name,
-              actionWords[result.action],
-              `${result.actual_outcome ? outcomeWords[result.actual_outcome] : `Not decided (${result.status})`} (expected ${outcomeWords[result.expected_outcome]})`,
-              ...type.observed.map(
-                (field) =>
-                  `${result.observed[field.name] ?? "None"} (expected ${result.expected[field.name] ?? "Not stated"})`,
-              ),
-              result.passed
-                ? "Passed"
-                : squeezed(["Failed", ...result.failures].join(" ")),
-            ]),
-          },
-        ],
-      );
+    const caseEvidenceParts = (run, within = null) => {
       for (const result of run.results)
         if (!result.passed)
           assert.ok(
             result.failures.length,
             "the Studio gives a reason for a failed case",
           );
+      return [
+        {
+          what: "who ran the cases and when",
+          within,
+          cell: ":scope > p",
+          expected: [
+            [
+              `Run by ${run.ran_by} at ${run.ran_at} in a disposable synthetic rehearsal.`,
+            ],
+          ],
+        },
+        {
+          what: "the columns, whose headings are fixed wording beside the type's own",
+          within,
+          row: "thead tr",
+          cell: "th",
+          expected: [
+            [
+              "Case",
+              "Reviewer",
+              "Outcome",
+              ...type.observed.map((field) => squeezed(field.label)),
+              "Result",
+            ],
+          ],
+        },
+        {
+          what: "every case's reviewer action, outcome, observed values and result",
+          within,
+          row: "tbody tr",
+          cell: "th, td",
+          expected: run.results.map((result) => [
+            result.name,
+            actionWords[result.action],
+            `${result.actual_outcome ? outcomeWords[result.actual_outcome] : `Not decided (${result.status})`} (expected ${outcomeWords[result.expected_outcome]})`,
+            ...type.observed.map(
+              (field) =>
+                `${result.observed[field.name] ?? "None"} (expected ${result.expected[field.name] ?? "Not stated"})`,
+            ),
+            result.passed
+              ? "Passed"
+              : squeezed(["Failed", ...result.failures].join(" ")),
+          ]),
+        },
+      ];
     };
+    const sameCaseEvidence = (reader, scope, run, messages) =>
+      sameRegion(
+        `the case evidence shown to the ${reader}`,
+        region(scope, "Case results"),
+        caseEvidenceParts(run),
+        { whole: true, messages },
+      );
     /** A deadline as the screens word it: the time in UTC, with the date on any other day. */
     const deadlineWords = (decideBy, checkedAt) => {
       const at = new Date(decideBy);
@@ -690,7 +933,8 @@ export async function rehearse({
     };
     /**
      * The requester's request status: its heading, its run, the whole deadline while it waits,
-     * why it is on hold, and the reason it was returned. All of it, and nothing else.
+     * why it is on hold, the reason it was returned, and its three controls. All of it, and
+     * nothing else.
      */
     const sameRequestStatus = async (page, sentRun) => {
       const run = accepted(
@@ -706,6 +950,7 @@ export async function rehearse({
           : runWords[run.status].status,
         `Run ${run.id}`,
       ];
+      const messages = [];
       if (run.reason) lines.push(squeezed(run.reason.message));
       if (run.status === "awaiting_review") {
         assert.ok(words, "the Studio reports a deadline for a waiting request");
@@ -716,6 +961,8 @@ export async function rehearse({
             ["release_inactive", "quarantined"],
           );
           lines.push(suspended("Your request is on hold"));
+          // The hold is also said as a status message.
+          messages.push(suspended("Your request is on hold"));
         }
       }
       if (review.status === "rejected")
@@ -729,7 +976,15 @@ export async function rehearse({
             cell: "h3, p",
             expected: [lines],
           },
+          {
+            what: "its controls, whose captions are fixed wording",
+            cell: "button",
+            expected: [
+              ["Refresh status", "Open run history", "Start a new request"],
+            ],
+          },
         ],
+        { whole: true, messages },
       );
       return { run, review, status, words, lines };
     };
@@ -752,6 +1007,11 @@ export async function rehearse({
         article.locator("section.review-proposal"),
         [
           {
+            what: "its heading, which is fixed wording",
+            cell: ":scope > h4",
+            expected: [["Exact proposal"]],
+          },
+          {
             what: "every field, where it came from and its value",
             row: ".result-field",
             cell: "strong, strong + *, :scope > p, :scope > pre",
@@ -766,6 +1026,7 @@ export async function rehearse({
             ]),
           },
         ],
+        { whole: true },
       );
       return review;
     };
@@ -798,7 +1059,11 @@ export async function rehearse({
       );
       return returned[0];
     };
-    /** Where the reviewer sees the deadline: the inbox row and the packet's header. */
+    /**
+     * Where the reviewer sees a waiting review: its row in the inbox and the packet's header,
+     * each with the workflow, the review's state, who submitted it, its times and the whole
+     * deadline.
+     */
     const sameReviewerDeadline = async (reviewId) => {
       const review = accepted(
         await call(reviewer, "GET", `/api/reviews/${reviewId}`),
@@ -806,36 +1071,54 @@ export async function rehearse({
       const { status, words } = await reviewStatus(reviewer, reviewId);
       assert.deepEqual([status.status, status.can_decide], ["pending", true]);
       assert.ok(words);
+      const { workflow_id: workflow, submitter } = review.packet;
       await sameRegion(
-        "the deadline on the reviewer's inbox row",
+        "the review's row in the reviewer's inbox",
         reviewer
           .getByRole("navigation", { name: "Review packets" })
           .getByRole("button")
           .filter({ hasText: reviewId }),
         [
           {
-            what: "the workflow, the deadline and the packet",
-            cell: ".review-list-item-title strong, span.review-list-item-meta:not(:has(time)), code",
+            what: "the workflow, the state, who submitted it and when, the deadline and the packet",
+            cell: "strong, .review-status, span.review-list-item-meta > span, time, span.review-list-item-meta:not(:has(*)), code",
             expected: [
-              [review.packet.workflow_id, `Decide by ${words}`, reviewId],
+              [
+                workflow,
+                reviewWords[review.status],
+                submitter,
+                `${reviewTime(review.packet.created_at)} UTC`,
+                `Decide by ${words}`,
+                reviewId,
+              ],
             ],
           },
         ],
+        { whole: true },
       );
       const header = packet(reviewer).locator("header.review-packet-header");
-      await sameRegion("the deadline in the reviewer's packet", header, [
-        {
-          what: "the workflow, who submitted it and the deadline",
-          cell: "h3, dl > div:first-child dd, p.review-packet-context time",
-          expected: [
-            [
-              review.packet.workflow_id,
-              review.packet.submitter,
-              `Decide by ${words}`,
+      await sameRegion(
+        "the header of the reviewer's packet",
+        header,
+        [
+          {
+            what: "the workflow, the state, who submitted it, when it expires and the deadline",
+            cell: "h3, .review-status, dt, dd, p.review-packet-context time",
+            expected: [
+              [
+                workflow,
+                reviewWords[review.status],
+                "Submitted by",
+                submitter,
+                "Expires (UTC)",
+                reviewTime(review.packet.expires_at),
+                `Decide by ${words}`,
+              ],
             ],
-          ],
-        },
-      ]);
+          },
+        ],
+        { whole: true },
+      );
       assert.equal(
         await header
           .locator("p.review-packet-context time")
@@ -845,10 +1128,99 @@ export async function rehearse({
       return { status, words };
     };
     /**
-     * One run's own page: its row in the run list, its summary line, every step with how it
-     * ended, the request, the decision and its reason, the AI draft, and the saved result with
-     * every field and value. `frozenSpec` is the version's frozen workflow; without it the
-     * screen shows what the run itself kept, as it does for a version that is not active.
+     * The rule step's receipt in the inspector: the rule, the row it chose, every clause, and
+     * so what it recommended for this run, whatever the example cases happen to assert.
+     * `stepName` is what the run's page calls the rule's step.
+     */
+    const sameRuleExplanation = async (page, run, stepName, history) => {
+      const receipt = accepted(
+        await call(
+          page,
+          "GET",
+          `/api/runs/${run.id}/evidence/${run.receipts[ruleRole.node]}`,
+        ),
+      );
+      const { pin, evaluator, explanation } = receipt.logic;
+      const recommended = Object.entries(receipt.payload ?? {});
+      assert.ok(
+        recommended.length,
+        "the rule's receipt holds what it recommended",
+      );
+      for (const [name, value] of recommended)
+        assert.ok(
+          explanation.entries.some(
+            (entry) => entry.field === name && entry.value === value,
+          ),
+          `the receipt's explanation gives ${name}`,
+        );
+      assert.ok(
+        explanation.entries.length,
+        "the receipt's explanation has clauses",
+      );
+      const shown = (value) =>
+        value === null
+          ? "null"
+          : value === ""
+            ? "Empty string"
+            : squeezed(value);
+      const opener = page.getByRole("button", { name: stepName }).first();
+      await named(opener, stepName);
+      await opener.click();
+      const inspector = page.locator("section.receipt-detail");
+      await inspector.getByText("Rule explanation").click();
+      const parts = [
+        {
+          what: "its title, which is fixed wording",
+          cell: ":scope > summary",
+          expected: [["Rule explanation"]],
+        },
+        {
+          what: "the rule, its version and its evaluator",
+          row: ":scope > dl.logic-value-list > div",
+          cell: "dt, dd",
+          expected: [
+            ["Rule", `${pin.id} · Version ${pin.version}`],
+            ["Digest", pin.digest],
+            ["Evaluator", evaluator],
+          ],
+        },
+      ];
+      if (explanation.selected_row)
+        parts.push({
+          what: "the row the rule chose",
+          cell: ".logic-subgroup > p",
+          expected: [
+            [
+              `Selected row ${explanation.selected_row === "otherwise" ? "Otherwise" : explanation.selected_row}`,
+            ],
+          ],
+        });
+      parts.push({
+        what: "every clause and what it gave, the recommendation among them",
+        row: "ol.logic-clause-list > li",
+        cell: "dt, dd",
+        expected: explanation.entries.map((entry) =>
+          Object.entries(entry).flatMap(([name, value]) => [
+            name,
+            shown(value),
+          ]),
+        ),
+      });
+      await sameRegion(
+        `the rule explanation in the receipt inspector${history}`,
+        inspector.locator("details.logic-receipt"),
+        parts,
+        { whole: true },
+      );
+      await inspector.scrollIntoViewIfNeeded();
+      return Object.fromEntries(recommended);
+    };
+    /**
+     * One run's own page: its row in the run list and its summary line, each with when the
+     * run was made; every step with how it ended; the request; the decision and its reason;
+     * the AI draft; the saved result with every field and value; and the rule step's receipt.
+     * `frozenSpec` is the version's frozen workflow; without it the screen shows what the run
+     * itself kept, as it does for a version that is not active.
      */
     const sameRunPage = async (page, sentRun, frozenSpec) => {
       const run = accepted(
@@ -858,37 +1230,47 @@ export async function rehearse({
         await call(page, "GET", `/api/reviews/${sentRun.reviewId}`),
       );
       assert.ok(["completed", "rejected"].includes(run.status));
+      const history = frozenSpec ? "" : " of a suspended version's run";
       await sameRegion(
-        "the run's row in the run list",
+        `the run's row in the run list${history}`,
         page.locator(".history-row").filter({ hasText: run.id }),
         [
           {
-            what: "the workflow, the run, its version and its outcome",
-            cell: ":scope > .history-entry, :scope > .history-entry + *, :scope > .status-word",
+            what: "the workflow, the run, its version, its outcome and when it was made",
+            cell: ":scope > .history-entry, :scope > .history-entry + *, :scope > .status-word, :scope > time",
             expected: [
               [
                 `${squeezed(run.workflow_name)} ${run.id}`,
                 `v${run.version}`,
                 runWords[run.status].listed,
+                clock(run.created_at),
               ],
             ],
           },
         ],
+        { whole: true },
       );
-      await sameRegion("the run summary", page.locator(".run-header"), [
-        {
-          what: "the workflow, the outcome, the run and its version",
-          cell: ".run-heading-title, .run-status, .run-id, .run-header-meta > span:last-child",
-          expected: [
-            [
-              squeezed(run.workflow_name),
-              runWords[run.status].summarised,
-              run.id,
-              `Version ${run.version}`,
+      await sameRegion(
+        `the run summary${history}`,
+        page.locator(".run-header"),
+        [
+          {
+            what: "the workflow, the outcome, the run, when it was made and its version",
+            cell: ".run-heading-title, .run-status, .run-id, .run-header-meta > *:not(svg)",
+            expected: [
+              [
+                squeezed(run.workflow_name),
+                runWords[run.status].summarised,
+                run.id,
+                clock(run.created_at),
+                "·",
+                `Version ${run.version}`,
+              ],
             ],
-          ],
-        },
-      ]);
+          },
+        ],
+        { whole: true },
+      );
       // How each step ended, from the run's own record of its steps.
       const latest = new Map();
       for (const item of run.steps) latest.set(item.node_id, item);
@@ -913,7 +1295,10 @@ export async function rehearse({
           ]);
       const reviewNode = review.packet.node_id;
       assert.equal(reviewNode, reviewRole.node);
-      assert.equal(ended(latest.get(reviewNode)), outcomeWords[kindOf(run)]);
+      assert.equal(
+        ended(latest.get(reviewNode)),
+        outcomeWords[run.status === "completed" ? "approved" : "returned"],
+      );
       const title = frozenSpec
         ? `${label} step history`
         : "Certified workflow step history";
@@ -972,9 +1357,7 @@ export async function rehearse({
           ],
         });
       await sameRegion(
-        frozenSpec
-          ? "the step history of the run"
-          : "the step history of a suspended version's run",
+        `the step history${history || " of the run"}`,
         details,
         parts,
       );
@@ -982,11 +1365,19 @@ export async function rehearse({
       if (run.status === "completed") {
         assert.equal(run.result.review, "approved");
         await sameRegion(
-          frozenSpec
-            ? "the saved result in the step history"
-            : "the saved result in a suspended version's step history",
+          `the saved result in the step history${history}`,
           saved,
           [
+            {
+              what: "its heading and note, which are fixed wording",
+              cell: ":scope > h4, :scope > p",
+              expected: [
+                [
+                  "Saved result",
+                  "Saved after the reviewer approved the request.",
+                ],
+              ],
+            },
             {
               what: "every field and its value",
               row: "dl > div",
@@ -996,6 +1387,7 @@ export async function rehearse({
               ),
             },
           ],
+          { whole: true },
         );
         assert.ok(!("ai_summary" in run.result.fields));
         assert.ok(
@@ -1009,117 +1401,54 @@ export async function rehearse({
             "the saved result holds none of the draft's text",
           );
       } else {
+        // A returned request saved nothing: no result is shown and the Studio holds none.
         assert.equal(await saved.count(), 0);
         assert.equal(run.result ?? null, null);
       }
-      return { run, review };
-    };
-    const kindOf = (run) =>
-      run.status === "completed" ? "approved" : "returned";
-    /**
-     * The rule step's receipt in the inspector: the rule, the row it chose, every clause, and
-     * so what it recommended for this run, whatever the example cases happen to assert.
-     */
-    const sameRuleExplanation = async (page, run) => {
-      const receipt = accepted(
-        await call(
-          page,
-          "GET",
-          `/api/runs/${run.id}/evidence/${run.receipts[ruleRole.node]}`,
-        ),
-      );
-      const { pin, evaluator, explanation } = receipt.logic;
-      const recommended = Object.entries(receipt.payload ?? {});
-      assert.ok(
-        recommended.length,
-        "the rule's receipt holds what it recommended",
-      );
-      for (const [name, value] of recommended)
-        assert.ok(
-          explanation.entries.some(
-            (entry) => entry.field === name && entry.value === value,
-          ),
-          `the receipt's explanation gives ${name}`,
-        );
-      const shown = (value) =>
-        value === null
-          ? "null"
-          : value === ""
-            ? "Empty string"
-            : squeezed(value);
-      await page
-        .getByRole("button", { name: node(frozen, ruleRole).label })
-        .first()
-        .click();
-      const inspector = page.locator("section.receipt-detail");
-      await inspector.getByText("Rule explanation").click();
-      const parts = [
-        {
-          what: "the rule, its version and its evaluator",
-          row: ":scope > dl.logic-value-list > div",
-          cell: "dt, dd",
-          expected: [
-            ["Rule", `${pin.id} · Version ${pin.version}`],
-            ["Digest", pin.digest],
-            ["Evaluator", evaluator],
-          ],
-        },
-        {
-          what: "every clause and what it gave, the recommendation among them",
-          row: "ol.logic-clause-list > li",
-          cell: "dt, dd",
-          expected: explanation.entries.map((entry) =>
-            Object.entries(entry).flatMap(([name, value]) => [
-              name,
-              shown(value),
-            ]),
-          ),
-        },
-      ];
-      if (explanation.selected_row)
-        parts.push({
-          what: "the row the rule chose",
-          cell: ".logic-subgroup > p",
-          expected: [
-            [
-              `Selected row ${explanation.selected_row === "otherwise" ? "Otherwise" : explanation.selected_row}`,
-            ],
-          ],
-        });
-      await sameRegion(
-        "the rule explanation in the receipt inspector",
-        inspector.locator("details.logic-receipt"),
-        parts,
-      );
-      await inspector.scrollIntoViewIfNeeded();
-      return Object.fromEntries(recommended);
+      const recommended = ruleRole
+        ? await sameRuleExplanation(
+            page,
+            run,
+            frozenSpec
+              ? node(frozenSpec, ruleRole).label
+              : latest.get(ruleRole.node).label,
+            history,
+          )
+        : null;
+      return { run, review, recommended };
     };
 
     // T2 ---------------------------------------------------------------------------------------
 
+    const created = `${label} draft created. Run its example cases before submitting it.`;
     await step("build", async () => {
-      await view(analyst, "Builder").click();
-      await button(analyst, "New workflow").click();
+      await press(views(analyst), "Builder", { icon: true });
+      await press(analyst, "New workflow");
       const dialog = analyst.getByRole("dialog", { name: "New workflow" });
-      await dialog.getByRole("radio", { name: label, exact: true }).check();
+      await tick(
+        dialog.getByRole("radio", { name: label, exact: true }),
+        label,
+      );
       for (const role of optional)
-        await dialog
-          .getByRole("checkbox", { name: roleLabel(role), exact: true })
-          .check();
-      await dialog
-        .getByRole("textbox", { name: "Workflow name" })
-        .fill(workflowName);
-      await dialog
-        .getByRole("textbox", { name: "Workflow ID" })
-        .fill(workflowId);
-      await button(dialog, "Create draft").click();
+        await tick(
+          dialog.getByRole("checkbox", { name: roleLabel(role), exact: true }),
+          roleLabel(role),
+        );
+      await write(
+        dialog.getByRole("textbox", { name: "Workflow name" }),
+        "Workflow name",
+        workflowName,
+      );
+      await write(
+        dialog.getByRole("textbox", { name: "Workflow ID" }),
+        "Workflow ID",
+        workflowId,
+      );
+      await press(dialog, "Create draft");
       await dialog.waitFor({ state: "hidden" });
       await analyst.waitForURL((url) => url.hash === workflowHash);
       await heading(analyst, `${label} blocks`).waitFor();
-      await text(
-        analyst,
-        "The server found no problems with this draft.",
-      ).waitFor();
+      await text(analyst, noProblems).waitFor();
       const draft = accepted(
         await call(analyst, "GET", `/api/workflows/${workflowId}`),
       );
@@ -1130,26 +1459,29 @@ export async function rehearse({
         blocks.map((role) => role.node).sort(),
       );
       await sameRegion(
-        "the blocks shown to the analyst",
-        analyst.getByRole("list", { name: `${label} blocks`, exact: true }),
+        "the builder shown to the analyst",
+        region(analyst, `${label} blocks`),
         [
           {
-            what: "every block, whether it is required, and what it does",
-            row: ":scope > li",
-            cell: "h4, h4 + *, :scope > p",
+            what: "the workflow's name and description, as the draft holds them",
+            cell: "#type-workflow-name, #type-workflow-description",
+            expected: [
+              [squeezed(draft.spec.name), squeezed(draft.spec.description)],
+            ],
+          },
+          {
+            what: "every block: what it is, whether it is required, what it does and the name the draft gives it",
+            row: "ol.type-blocks > li",
+            cell: "h4, h4 + *, :scope > p, input",
             expected: blocks.map((role) => [
               roleLabel(role),
               role.required ? "Required" : "Optional",
               squeezed(role.detail),
+              squeezed(node(draft.spec, role).label),
             ]),
           },
         ],
-      );
-      assert.equal(
-        await analyst
-          .getByRole("textbox", { name: "Workflow name", exact: true })
-          .inputValue(),
-        workflowName,
+        { messages: [created, noProblems] },
       );
       await shot(analyst, "builder");
       save("draft", {
@@ -1257,7 +1589,7 @@ export async function rehearse({
     await step("uncertified", async (note) => {
       // In the browser the analyst is offered certified types only.
       await open(analyst, workflowHash);
-      await button(analyst, "New workflow").click();
+      await press(analyst, "New workflow");
       const dialog = analyst.getByRole("dialog", { name: "New workflow" });
       await dialog.getByRole("radio", { name: label, exact: true }).waitFor();
       assert.equal(
@@ -1269,7 +1601,7 @@ export async function rehearse({
         "Your role can build certified workflow types only.",
       ).waitFor();
       await shot(analyst, "new-workflow-dialog", false);
-      await button(dialog, "Cancel").click();
+      await press(dialog, "Cancel");
       await dialog.waitFor({ state: "hidden" });
       // A developer, who may, saves one. The analyst can open it and cannot change it.
       const plain = {
@@ -1352,16 +1684,19 @@ export async function rehearse({
       const group = (index) =>
         panel.getByRole("group", { name: `Case ${index + 1}`, exact: true });
       await group(type.cases.length - 1).waitFor();
+      await text(analyst, noProblems).waitFor();
       assert.equal(
         await panel.getByRole("group", { name: /^Case [0-9]+$/ }).count(),
         type.cases.length,
       );
       const confirm = button(panel, confirmWords);
       const submit = button(panel, "Submit for activation");
+      const ranWords = (count) =>
+        `Cases ran: ${count} of ${type.cases.length} passed.`;
       const ran = (count) =>
         panel
           .getByRole("status")
-          .getByText(`Cases ran: ${count} of ${type.cases.length} passed.`)
+          .getByText(ranWords(count))
           .waitFor({ timeout: 90_000 });
       const draft = accepted(
         await call(analyst, "GET", `/api/workflows/${workflowId}`),
@@ -1395,7 +1730,7 @@ export async function rehearse({
       );
       assert.equal(await confirm.isDisabled(), true);
       assert.equal(await submit.isDisabled(), true);
-      await sameSummary("analyst", panel, before.summary);
+      await sameSummary("analyst", panel, before.summary, [noProblems]);
       refused(
         await tryConfirm(before, "0".repeat(64)),
         409,
@@ -1428,13 +1763,14 @@ export async function rehearse({
           panel,
           "Cases changed. Run them again to update results.",
         ).waitFor();
-        await button(panel, "Run cases").click();
+        await press(panel, "Run cases");
       };
       await expect(
         flipped.map(({ index }) => index),
         other,
       );
-      await ran(type.cases.length - flipped.length);
+      const failing = type.cases.length - flipped.length;
+      await ran(failing);
       const blocked = await held();
       assert.deepEqual([blocked.can_confirm, blocked.ready], [false, false]);
       for (const { item } of flipped)
@@ -1444,7 +1780,10 @@ export async function rehearse({
           false,
         );
       // Every row, the failed ones with the reason the Studio gives.
-      await sameCaseEvidence("analyst", panel, blocked.run);
+      await sameCaseEvidence("analyst", panel, blocked.run, [
+        noProblems,
+        ranWords(failing),
+      ]);
       assert.equal(await confirm.isDisabled(), true);
       assert.equal(await submit.isDisabled(), true);
       await sameRegion(
@@ -1457,6 +1796,7 @@ export async function rehearse({
             expected: blocked.blockers.map((item) => [squeezed(item)]),
           },
         ],
+        { whole: true, messages: [noProblems, ranWords(failing)] },
       );
       refused(
         await tryConfirm(blocked, blocked.run.results_digest),
@@ -1492,6 +1832,7 @@ export async function rehearse({
 
       // Every case passes, an approval and a return among them, and nothing is confirmed yet.
       const passing = await held();
+      const passed = [noProblems, ranWords(type.cases.length)];
       assert.equal(passing.run.results.length, type.cases.length);
       assert.ok(passing.run.results.every((result) => result.passed));
       assert.deepEqual(
@@ -1503,8 +1844,8 @@ export async function rehearse({
         ["approved", "returned"],
       );
       assert.deepEqual([passing.can_confirm, passing.ready], [true, false]);
-      await sameCaseEvidence("analyst", panel, passing.run);
-      await sameSummary("analyst", panel, passing.summary);
+      await sameCaseEvidence("analyst", panel, passing.run, passed);
+      await sameSummary("analyst", panel, passing.summary, passed);
       assert.equal(passing.summary.digest, before.summary.digest);
       await text(
         panel,
@@ -1515,7 +1856,7 @@ export async function rehearse({
       assert.deepEqual(await versionsOf(workflowId), []);
       await shot(analyst, "cases-passed");
 
-      await confirm.click();
+      await press(panel, confirmWords);
       await panel.getByText(/^Summary confirmed by analyst at /).waitFor();
       await text(panel, "Ready to submit for activation.").waitFor();
       const ready = await held();
@@ -1541,7 +1882,7 @@ export async function rehearse({
         summary_digest: passing.summary.digest,
         confirmed_at: ready.confirmation.confirmed_at,
       };
-      await submit.click();
+      await press(panel, "Submit for activation");
       await panel
         .getByText(/^Version [0-9]+ submitted for activation\.$/)
         .waitFor();
@@ -1699,7 +2040,13 @@ export async function rehearse({
         await open(developer, `#/workflows/${ids.plain}`);
         const ownView = await openRule(
           developer,
-          developer.getByRole("button", { name: "Custom logic" }).first(),
+          async () => {
+            const opener = developer
+              .getByRole("button", { name: "Custom logic" })
+              .first();
+            await named(opener, "Custom logic");
+            await opener.click();
+          },
           pin.id,
           next.version,
         );
@@ -1708,7 +2055,7 @@ export async function rehearse({
           ownView,
           [
             {
-              what: "the state and what the author is told",
+              what: "the state and what the author is told, which are fixed wording",
               cell: "p",
               expected: [
                 [
@@ -1718,6 +2065,7 @@ export async function rehearse({
               ],
             },
           ],
+          { whole: true, messages: ["Waiting for approval"] },
         );
         assert.equal(await button(ownView, "Approve this version").count(), 0);
         await shot(developer, "author-cannot-approve", false);
@@ -1727,13 +2075,13 @@ export async function rehearse({
         await open(owner, workflowHash);
         const approval = await openRule(
           owner,
-          button(owner, "Browse rules"),
+          () => press(owner, "Browse rules"),
           pin.id,
           next.version,
         );
         await text(approval, "Waiting for approval").waitFor();
-        await button(approval, "Approve this version").click();
-        await button(approval, "Confirm approval").click();
+        await press(approval, "Approve this version");
+        await press(approval, "Confirm approval");
         await approval.getByText(/^Approved by a second person · /).waitFor();
         await shot(owner, "second-person-approves", false);
         await owner.keyboard.press("Escape");
@@ -1794,6 +2142,30 @@ export async function rehearse({
 
     // T2, concluded ----------------------------------------------------------------------------
 
+    /** The version's standing: every fact the release owner is shown about who did what. */
+    const governanceParts = (standing, within = null) => [
+      {
+        what: "the version, its status, who authored and submitted it, and who activated it",
+        within,
+        cell: "dt, dd",
+        expected: [
+          [
+            "Version",
+            String(release.version),
+            "Status",
+            standing.status === "active" ? "Active" : submitted,
+            "Authored by",
+            standing.authors.join(", "),
+            "Submitted by",
+            `${standing.publisher} at ${standing.published_at}`,
+            "Activated by",
+            standing.status === "active"
+              ? `${standing.changed_by} at ${standing.changed_at}`
+              : "Not yet",
+          ],
+        ],
+      },
+    ];
     await step("activate", async (note) => {
       await open(owner, workflowHash);
       const version = releasePanel(owner);
@@ -1841,29 +2213,21 @@ export async function rehearse({
         [standing.status, standing.publisher, standing.changed_by ?? null],
         ["published", "analyst", null],
       );
+      const shown = version.locator(".pricing-release-evidence");
+      await sameRegion(
+        "the version's standing shown to the release owner",
+        shown.locator("dl.pricing-governance"),
+        governanceParts(standing),
+        { whole: true },
+      );
+      await sameCaseEvidence("release owner", version, stored.run, []);
+      await sameSummary("release owner", version, stored.summary, []);
+      // Everything the release owner can read about this release, with nothing left over.
       await sameRegion(
         "the release evidence shown to the release owner",
-        version.locator(".pricing-release-evidence"),
+        shown,
         [
-          {
-            what: "the version, its status, who authored and submitted it, and that nobody has activated it",
-            row: "dl.pricing-governance",
-            cell: "dt, dd",
-            expected: [
-              [
-                "Version",
-                String(release.version),
-                "Status",
-                submitted,
-                "Authored by",
-                standing.authors.join(", "),
-                "Submitted by",
-                `${standing.publisher} at ${standing.published_at}`,
-                "Activated by",
-                "Not yet",
-              ],
-            ],
-          },
+          ...governanceParts(standing, "dl.pricing-governance"),
           {
             what: "when the evidence was recorded and who confirmed the summary",
             cell: ":scope > p.pricing-meta",
@@ -1879,12 +2243,21 @@ export async function rehearse({
             cell: "h4, li",
             expected: [["Access it needs", ...stored.access.map(squeezed)]],
           },
+          {
+            what: "the heading of the case results, which is fixed wording",
+            cell: ":scope > section:nth-of-type(2) > h4",
+            expected: [["Case results"]],
+          },
+          ...caseEvidenceParts(stored.run, '[aria-label="Case results"]'),
+          ...summaryParts(
+            stored.summary,
+            '[aria-label="Plain-language summary"]',
+          ),
         ],
+        { whole: true },
       );
-      await sameCaseEvidence("release owner", version, stored.run);
-      await sameSummary("release owner", version, stored.summary);
       await shot(owner, "evidence");
-      await button(version, "Activate").click();
+      await press(version, "Activate");
       await text(version, "Active").waitFor();
       await version.getByText(/release-owner at /).waitFor();
       await shot(owner, "active");
@@ -1897,28 +2270,9 @@ export async function rehearse({
       );
       await sameRegion(
         "the version's standing shown to the release owner after activation",
-        version.locator(".pricing-release-evidence"),
-        [
-          {
-            what: "the version, its status and who activated it",
-            row: "dl.pricing-governance",
-            cell: "dt, dd",
-            expected: [
-              [
-                "Version",
-                String(release.version),
-                "Status",
-                "Active",
-                "Authored by",
-                now.authors.join(", "),
-                "Submitted by",
-                `${now.publisher} at ${now.published_at}`,
-                "Activated by",
-                `${now.changed_by} at ${now.changed_at}`,
-              ],
-            ],
-          },
-        ],
+        shown.locator("dl.pricing-governance"),
+        governanceParts(now),
+        { whole: true },
       );
       frozen = accepted(
         await call(owner, "GET", `/api/releases/${release.id}/contract`),
@@ -1956,7 +2310,12 @@ export async function rehearse({
         if (field.kind === "choice") {
           const wanted = field.choices.find((choice) => choice.value === value);
           await choose(page, panel, field.label, wanted.label);
-        } else await panel.getByLabel(field.label, { exact: true }).fill(value);
+        } else
+          await write(
+            panel.getByLabel(field.label, { exact: true }),
+            field.label,
+            value,
+          );
       }
     };
     /**
@@ -1966,7 +2325,7 @@ export async function rehearse({
     const submitRequest = async (page, name, item) => {
       await fillRequest(page, item);
       const from = sent.length;
-      await button(requestPanel(page), `Submit ${noun} request`).click();
+      await press(requestPanel(page), `Submit ${noun} request`);
       const status = requestStatus(page);
       await heading(status, "Awaiting review").waitFor({ timeout: 30_000 });
       const posted = sentBy(name, from).filter(
@@ -2021,24 +2380,37 @@ export async function rehearse({
       const draft = draftRole ? await draftOf(review, sentRun) : null;
       await sameReviewerDeadline(sentRun.reviewId);
       await shot(reviewer, "review-packet");
-      await article.getByLabel("Decision reason").fill(reason);
-      await button(article, decided[kind].press).click();
+      await write(
+        article.getByLabel("Decision reason"),
+        "Decision reason",
+        reason,
+      );
+      await press(article, decided[kind].press);
       await heading(article, decided[kind].recorded).waitFor();
       await shot(reviewer, "decision-recorded");
 
       const status = requestStatus(requester);
-      await button(status, "Refresh status").click();
+      await press(status, "Refresh status");
       await heading(status, outcomeWords[kind]).waitFor({ timeout: 30_000 });
       const told = await sameRequestStatus(requester, sentRun);
       assert.equal(told.review.decision.reason, reason);
       await shot(requester, "request-outcome");
 
-      await button(status, "Open run history").click();
+      await press(status, "Open run history");
       await requester
         .locator(".history-row")
         .filter({ hasText: sentRun.runId })
         .waitFor();
-      const { run } = await sameRunPage(requester, sentRun, frozen);
+      await shot(requester, "run-details");
+      if (ruleRole)
+        note(
+          "The step history names the rule's step and not what it recommended, so the recommendation is read from that step's receipt in the inspector under it.",
+        );
+      const { run, recommended } = await sameRunPage(
+        requester,
+        sentRun,
+        frozen,
+      );
       assert.deepEqual(
         [run.status, run.release_id, run.inputs],
         [decided[kind].run, release.id, item.inputs],
@@ -2050,15 +2422,7 @@ export async function rehearse({
             value,
             `the saved ${name} is the case's`,
           );
-      await shot(requester, "run-details");
-      let recommended = null;
-      if (ruleRole) {
-        note(
-          "The step history names the rule's step and not what it recommended, so the recommendation is read from that step's receipt in the inspector under it.",
-        );
-        recommended = await sameRuleExplanation(requester, run);
-        await shot(requester, "run-rule-receipt", false);
-      }
+      if (ruleRole) await shot(requester, "run-rule-receipt", false);
       save("run", {
         run_id: run.id,
         release_id: run.release_id,
@@ -2158,19 +2522,21 @@ export async function rehearse({
       await open(second, workflowHash);
       await fillRequest(second, plan.approval);
       await openPacket(waiting.reviewId);
-      await packet(reviewer)
-        .getByLabel("Decision reason")
-        .fill("Checked the synthetic record.");
+      await write(
+        packet(reviewer).getByLabel("Decision reason"),
+        "Decision reason",
+        "Checked the synthetic record.",
+      );
 
       await open(owner, workflowHash);
       const version = releasePanel(owner);
       await text(version, "Active").waitFor();
-      await button(version, "Suspend version").click();
+      await press(version, "Suspend version");
       await text(
         version,
         "New requests will be refused and waiting requests cannot be decided until the version is restored and activated again.",
       ).waitFor();
-      await button(version, "Suspend now").click();
+      await press(version, "Suspend now");
       await text(version, "Suspended").waitFor();
       await text(version, "Version suspended.").waitFor();
       await shot(owner, "suspended");
@@ -2181,7 +2547,7 @@ export async function rehearse({
         await call(second, "GET", "/api/runs"),
       ).length;
       const fromRequest = sent.length;
-      await button(requestPanel(second), `Submit ${noun} request`).click();
+      await press(requestPanel(second), `Submit ${noun} request`);
       await requestPanel(second)
         .getByRole("alert")
         .getByText("No version is active, so nothing was submitted.")
@@ -2219,7 +2585,7 @@ export async function rehearse({
       // The reviewer, with a reason typed, presses Approve: the status is read first.
       const article = packet(reviewer);
       const fromDecision = sent.length;
-      await button(article, "Approve packet").click();
+      await press(article, "Approve packet");
       await article
         .getByText(suspended("This request cannot be decided"), { exact: true })
         .first()
@@ -2264,7 +2630,7 @@ export async function rehearse({
       );
 
       // The requester whose request waits is told it is on hold, with its deadline still shown.
-      await button(requestStatus(requester), "Refresh status").click();
+      await press(requestStatus(requester), "Refresh status");
       await requestStatus(requester)
         .getByText(suspended("Your request is on hold"), { exact: true })
         .waitFor();
@@ -2299,9 +2665,11 @@ export async function rehearse({
           details,
           "This version is no longer active, so block names from its definition are not shown.",
         ).waitFor();
+        await shot(second, `past-run-${kind}`);
         await sameRunPage(second, runs[kind], null);
         await once();
-        await shot(second, `past-run-${kind}`);
+        if (ruleRole)
+          await shot(second, `past-run-${kind}-rule-receipt`, false);
       }
       save("suspension", {
         release_id: release.id,
@@ -2314,7 +2682,7 @@ export async function rehearse({
 
     await step("restore", async () => {
       const version = releasePanel(owner);
-      await button(version, "Restore version").click();
+      await press(version, "Restore version");
       await text(version, "Version restored.").waitFor();
       await text(version, submitted).waitFor();
       await text(
@@ -2322,19 +2690,21 @@ export async function rehearse({
         "This version was restored. It must be activated again before requests can run.",
       ).waitFor();
       await shot(owner, "restored");
-      await button(version, "Activate").click();
+      await press(version, "Activate");
       await text(version, "Active").waitFor();
       await shot(owner, "active-again");
 
       const article = await openPacket(waiting.reviewId);
       await sameReviewerDeadline(waiting.reviewId);
-      await article
-        .getByLabel("Decision reason")
-        .fill("Checked after the version was restored.");
-      await button(article, "Approve packet").click();
+      await write(
+        article.getByLabel("Decision reason"),
+        "Decision reason",
+        "Checked after the version was restored.",
+      );
+      await press(article, "Approve packet");
       await heading(article, "Approval recorded").waitFor();
       await shot(reviewer, "decided-after-restore");
-      await button(requestStatus(requester), "Refresh status").click();
+      await press(requestStatus(requester), "Refresh status");
       await heading(requestStatus(requester), "Approved").waitFor({
         timeout: 30_000,
       });
@@ -2361,7 +2731,7 @@ export async function rehearse({
     await step("download", async () => {
       await open(developer, workflowHash);
       await heading(developer, workflowName).first().waitFor();
-      await view(developer, "API & SDK").click();
+      await press(views(developer), "API & SDK", { icon: true });
       const integration = region(developer, "Integrate this workflow");
       await choose(
         developer,
@@ -2371,31 +2741,34 @@ export async function rehearse({
       );
       await choose(developer, integration, "Project language", "Python");
       await shot(developer, "integration");
-      const [download] = await Promise.all([
+      const download = button(integration, "Download project");
+      await named(download, "Download project");
+      const [got] = await Promise.all([
         developer.waitForEvent("download"),
-        button(integration, "Download project").click(),
+        download.click(),
       ]);
       try {
         assert.equal(
-          download.suggestedFilename(),
+          got.suggestedFilename(),
           `${workflowId}-v${release.version}-python.zip`,
         );
-        assert.equal(await download.failure(), null);
+        assert.equal(await got.failure(), null);
         const file = `${prefix()}-project.zip`;
         copyFileSync(
-          await download.path(),
+          await got.path(),
           join(evidence, file),
           constants.COPYFILE_EXCL,
         );
         archive = file;
         current.files.push(file);
       } finally {
-        await download.delete();
+        await got.delete();
       }
     });
     stage = "";
   } catch (error) {
     failed = true;
+    difference = error instanceof Fault ? error.difference : null;
     // The message is kept without any access code; a timeout can mention the typed code.
     failure = redact(error?.message ?? error)
       .split("\n")
@@ -2431,6 +2804,8 @@ export async function rehearse({
     })),
     failedAt: failed ? stage : null,
     failure,
+    // What the failing helper saw and what it held, when one of the three helpers failed.
+    difference: difference && JSON.parse(redact(JSON.stringify(difference))),
     diagnostics,
     workflowId,
     archive,
