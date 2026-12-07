@@ -7,9 +7,21 @@ Usage: python scripts/type_demo_rehearsal.py --evidence .demo-tmp/<new directory
 One foreground process. It runs the type's starter from a clean folder, starts the Studio on
 a new synthetic workspace, drives the screens in a headless browser as each role, runs the
 exported worker against the activated version, stops the Studio and confirms the port is
-closed. Everything it knows about the type is read from the type's pack, starter and review
-cases, so any offered type that has a starter of the same name can be rehearsed by its ID.
-The access codes stay in memory.
+closed. The access codes stay in memory, and no step is given the store key.
+
+Supported shape. The type must fit all of this, or the rehearsal refuses to start:
+  1. This Studio offers the type, and the type reserves no workflow ID.
+  2. The SDK ships a starter with the same name as the type's ID.
+  3. The type has exactly one review block and one save block, at most one rule block and
+     at most one AI draft block, and one of its accepted graphs holds every optional block.
+  4. Its example cases include an approval and a return that keep form values, and the
+     request each of them builds does not depend on the time it is built.
+  5. Each of those cases states at least one expected value, and every value it states is a
+     top-level field of the review packet that the review block shows and the save block saves.
+  6. A rule block pins the newest version of its rule that the type ships.
+A type with no rule block or no AI draft block still fits. The steps that need one are then
+reported as not applicable and are never counted as passed.
+The rehearsal has been run for one type only, the default.
 """
 
 import argparse
@@ -23,11 +35,13 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from contextlib import redirect_stdout
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, redirect_stdout
+from dataclasses import dataclass, field
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
 
@@ -36,9 +50,75 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
 SCRATCH = ROOT / ".demo-tmp"
 DEFAULT_TYPE = "supplier-onboarding"
+SUPPORTED_SHAPE = (__doc__ or "").split("\n\n")[-1]
 # The roles the screens sign in as. The start-up helper waits for exactly these.
 ROLES = ("developer", "analyst", "release-owner", "requester", "reviewer")
 SCREENS = "studio-ui/tests/type-rehearsal.browser.mjs"
+# Every step of the journey, in order: its key, its name and what the type must have for it.
+# The whole list must be reported, by number and name, for the rehearsal to pass.
+JOURNEY: tuple[tuple[str, str, str | None], ...] = (
+    ("starter", "The type's starter runs from a clean folder with local wheels only", None),
+    ("build", "An analyst builds a separately named workflow of the type in the browser", None),
+    ("draft_refused", "AI text wired to the saved result is refused", "draft"),
+    ("review_required", "A workflow with its review removed is refused", None),
+    ("uncertified", "An analyst cannot save a workflow that is not a certified type", None),
+    (
+        "rehearse",
+        "The analyst cannot confirm or submit before the gate is met, then rehearses an "
+        "approval and a return, confirms the summary the Studio holds and submits, and has "
+        "no way to activate",
+        None,
+    ),
+    (
+        "rule",
+        "A rule's author lacks the right to approve it, a workflow that uses the unapproved "
+        "version is refused at submission, and a second person then approves it",
+        "rule",
+    ),
+    (
+        "activate",
+        "A different person, the release owner, is shown the stored evidence and activates "
+        "that exact version in the Studio",
+        None,
+    ),
+    (
+        "approved",
+        "A request is approved: the requester submits it and sees its status, a reviewer "
+        "reads the packet and decides, and the run list and run details show the outcome",
+        None,
+    ),
+    (
+        "returned",
+        "A request is returned: the requester submits it and sees its status, a reviewer "
+        "reads the packet and decides, and the run list and run details show the outcome",
+        None,
+    ),
+    (
+        "deadline",
+        "A requester and a reviewer see the whole time by which a request must be decided",
+        None,
+    ),
+    (
+        "draft_labelled",
+        "A reviewer sees the scripted model's text labelled as an AI draft, and the saved "
+        "result leaves it out",
+        "draft",
+    ),
+    (
+        "suspend",
+        "A release owner suspends the active version: a new request is refused, a reviewer "
+        "is refused before deciding and told why, and past runs stay readable",
+        None,
+    ),
+    (
+        "restore",
+        "The release owner restores and activates the version again, and the waiting "
+        "request is decided",
+        None,
+    ),
+    ("download", "A developer downloads the active version's Python project", None),
+    ("worker", "The exported worker receives the approved result once", None),
+)
 _LOOPBACK = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{3,4}")
 _OFFLINE = {
     "UV_LINK_MODE": "copy",
@@ -52,6 +132,149 @@ _OFFLINE = {
 
 from pricing_demo_rehearsal import FixtureStartup, run_command  # noqa: E402
 
+
+class RehearsalError(Exception):
+    """The rehearsal cannot go on, for the reason given."""
+
+
+# The shape of a type the rehearsal supports -----------------------------------------------
+
+
+def _roles(pack: Any, kind: str) -> list[Any]:
+    return [role for role in pack.descriptor.roles if role.kind == kind]
+
+
+def _full_graph(pack: Any) -> Any | None:
+    """The accepted graph that holds every optional block, if the type has one."""
+    wanted = {role.node for role in pack.descriptor.roles}
+    for graph in pack.descriptor.templates():
+        if {node.id for node in graph.nodes} == wanted:
+            return graph
+    return None
+
+
+def _form_cases(pack: Any, action: str) -> list[Any]:
+    return [case for case in pack.cases if case.action == action and case.form is not None]
+
+
+def shape_problems(pack: Any, starters: Any) -> list[str]:
+    """Why this type cannot be rehearsed, one line for each part of the shape it does not fit."""
+    from studio_lab import type_packs
+
+    kind = pack.descriptor
+    problems = []
+    if kind.workflow_id is not None:
+        problems.append(
+            "The type reserves one workflow ID, so no separately named workflow of it can be "
+            "built. Rehearse it with its own script."
+        )
+    if kind.id not in starters:
+        problems.append("The SDK ships no starter with the same name as the type's ID.")
+    reviews, saves = _roles(pack, "review"), _roles(pack, "publish")
+    rules = _roles(pack, "logic")
+    drafts = [role for role in kind.roles if role.ai_draft]
+    if len(reviews) != 1 or len(saves) != 1:
+        problems.append("The type must have exactly one review block and one save block.")
+    if len(rules) > 1 or len(drafts) > 1:
+        problems.append("The type may have at most one rule block and one AI draft block.")
+    graph = _full_graph(pack)
+    if graph is None:
+        problems.append("None of the type's accepted graphs holds every optional block.")
+    approvals, returns = _form_cases(pack, "approve"), _form_cases(pack, "reject")
+    if not approvals or not returns:
+        problems.append(
+            "The type's example cases must include an approval and a return that keep form values."
+        )
+    if problems:
+        return problems
+    assert graph is not None
+    nodes = {node.id: node for node in graph.nodes}
+    shown, saved = nodes[reviews[0].node].bindings, nodes[saves[0].node].bindings
+    observed = {item.name: item for item in pack.observed}
+    chosen = {case.name: case for case in (approvals[0], returns[0], approvals[-1])}
+    for case in chosen.values():
+        try:
+            early = type_packs.build(pack, case, "2026-01-01T00:00:00+00:00")
+            late = type_packs.build(pack, case, "2026-06-01T12:00:00+00:00")
+        except (ValueError, KeyError, TypeError):
+            problems.append(f"The example case {case.name} builds no request.")
+            continue
+        if early != late:
+            problems.append(
+                f"The request the example case {case.name} builds depends on the time it is built."
+            )
+        if not case.expected:
+            problems.append(f"The example case {case.name} states no expected value.")
+        for name in case.expected:
+            path = observed[name].path
+            if len(path) != 1 or path[0] not in shown or path[0] not in saved:
+                problems.append(
+                    f"The expected value {name} of the example case {case.name} is not a "
+                    "top-level field that the review block shows and the save block saves."
+                )
+    if rules:
+        newest = {
+            rule.id: max(other.version for other in pack.rules if other.id == rule.id)
+            for rule in pack.rules
+        }
+        for accepted in kind.templates():
+            pin = next(node.logic for node in accepted.nodes if node.id == rules[0].node)
+            if pin is None or newest.get(pin.id) != pin.version:
+                problems.append(
+                    "A rule block does not pin the newest version of its rule that the type ships."
+                )
+                break
+    return problems
+
+
+def applicable(pack: Any) -> dict[str, bool]:
+    """Which of the optional parts of the journey apply to this type."""
+    return {
+        "draft": any(role.ai_draft for role in pack.descriptor.roles),
+        "rule": bool(_roles(pack, "logic")),
+    }
+
+
+def plan(pack: Any, now: str) -> dict[str, Any]:
+    """What the browser part needs to know beyond what the Studio tells it."""
+    from studio_lab import type_packs
+
+    approvals, returns = _form_cases(pack, "approve"), _form_cases(pack, "reject")
+    graph = _full_graph(pack)
+    assert graph is not None
+    rules = _roles(pack, "logic")
+    shown = next(node for node in graph.nodes if node.id == _roles(pack, "review")[0].node)
+    observed = {item.name: item.path[0] for item in pack.observed}
+
+    def request(case: Any) -> dict[str, Any]:
+        return {
+            "name": case.name,
+            "form": type_packs.form_values(pack, case.form),
+            "inputs": type_packs.build(pack, case, now),
+            "expected": {observed[name]: value for name, value in case.expected.items()},
+        }
+
+    return {
+        "type": pack.descriptor.id,
+        "pin": pack.descriptor.pin().model_dump(mode="json"),
+        "applicable": applicable(pack),
+        "approval": request(approvals[0]),
+        "returned": request(returns[0]),
+        "waiting": request(approvals[-1]),
+        # The packet fields the rule itself produces: its receipt must show each of them.
+        "rule_fields": sorted(
+            name
+            for name, binding in shown.bindings.items()
+            if rules and binding.source == rules[0].node
+        ),
+        "steps": [
+            {"number": number, "key": key, "name": name}
+            for number, (key, name, _) in enumerate(JOURNEY, start=1)
+            if key not in ("starter", "worker")
+        ],
+    }
+
+
 # Steps ------------------------------------------------------------------------------------
 
 
@@ -64,46 +287,249 @@ def evidence_problem(evidence: Path, scratch: Path = SCRATCH) -> str | None:
     return None
 
 
-def collect_steps(
-    first: dict[str, Any], screens: dict[str, Any] | None, last: dict[str, Any] | None
-) -> list[dict[str, Any]]:
-    """Every step that was attempted, in the order it ran."""
-    steps = [first, *((screens or {}).get("steps") or [])]
-    if last is not None:
-        steps.append(last)
-    return [
-        {
-            "number": step["number"],
-            "name": step["name"],
-            "passed": step["passed"] is True,
-            "files": list(step.get("files") or []),
-        }
-        for step in steps
-    ]
-
-
-def failed(steps: list[dict[str, Any]]) -> list[str]:
-    """One line for each reason the rehearsal did not pass."""
-    problems = []
-    if [step["number"] for step in steps] != list(range(1, len(steps) + 1)):
-        problems.append(f"The steps are not numbered 1 to {len(steps)} in order.")
-    problems.extend(
-        f"Step {step['number']} failed: {step['name']}" for step in steps if not step["passed"]
+def _report_passed(path: Path) -> bool:
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(report, dict) and report.get("passed") is True and report.get("problems") == []
     )
+
+
+def journey_problems(
+    steps: list[dict[str, Any]], evidence: Path, applies: dict[str, bool]
+) -> list[str]:
+    """One line for each way the reported steps fall short of the whole journey.
+
+    Every step must be there, under its own number and name, with the files it kept on
+    disk. A step the type has no part for must say so, and no other step may.
+    """
+    problems = []
+    for number, (key, name, needs) in enumerate(JOURNEY, start=1):
+        step = steps[number - 1] if number <= len(steps) else None
+        if not isinstance(step, dict) or (
+            step.get("number"),
+            step.get("key"),
+            step.get("name"),
+        ) != (number, key, name):
+            problems.append(f"Step {number} is missing or out of place: {name}")
+            continue
+        wanted = "not_applicable" if needs and not applies[needs] else "passed"
+        status = step.get("status")
+        if status == "failed":
+            problems.append(f"Step {number} failed: {name}")
+        elif status != wanted:
+            problems.append(f"Step {number} was reported as {status}, not {wanted}: {name}")
+        files = step.get("files")
+        kept = (
+            isinstance(files, list)
+            and bool(files)
+            and all(
+                isinstance(item, str)
+                and Path(item).name == item
+                and (evidence / item).is_file()
+                and (evidence / item).stat().st_size > 0
+                for item in files
+            )
+        )
+        if not kept:
+            problems.append(f"Step {number} kept no evidence that is on disk: {name}")
+        elif status == "passed" and key in ("starter", "worker"):
+            if not _report_passed(evidence / files[0]):
+                problems.append(f"Step {number} has no passing result on disk: {name}")
+    if len(steps) > len(JOURNEY):
+        problems.append("More steps were reported than the journey has.")
     return problems
+
+
+_VERDICT = {"passed": "passed", "not_applicable": "not applicable", "failed": "FAILED"}
 
 
 def step_lines(steps: list[dict[str, Any]]) -> list[str]:
     lines = []
     for step in steps:
-        files = f" ({', '.join(step['files'])})" if step["files"] and step["passed"] else ""
-        verdict = "passed" if step["passed"] else "FAILED"
-        lines.append(f"Step {step['number']} {verdict}: {step['name']}{files}")
+        verdict = _VERDICT.get(str(step.get("status")), "FAILED")
+        files = ", ".join(step.get("files") or [])
+        kept = f" ({files})" if files and verdict != "FAILED" else ""
+        lines.append(f"Step {step.get('number')} {verdict}: {step.get('name')}{kept}")
     return lines
 
 
+def closing_line(steps: list[dict[str, Any]], type_id: str, port: int, evidence: Path) -> str:
+    passed = sum(step["status"] == "passed" for step in steps)
+    skipped = sum(step["status"] == "not_applicable" for step in steps)
+    counted = f"{passed} steps passed"
+    if skipped:
+        counted += f" and {skipped} did not apply"
+    return f"{counted} for the {type_id} type. Loopback port {port} closed. Evidence in {evidence}."
+
+
 def write_steps(evidence: Path, steps: list[dict[str, Any]]) -> None:
-    (evidence / "steps.json").write_text(json.dumps(steps, indent=2) + "\n", encoding="utf-8")
+    summary = {
+        "passed": sum(step.get("status") == "passed" for step in steps),
+        "not_applicable": sum(step.get("status") == "not_applicable" for step in steps),
+        "failed": sum(step.get("status") not in ("passed", "not_applicable") for step in steps),
+        "steps": steps,
+    }
+    (evidence / "steps.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+
+def read_summary(output: str) -> dict[str, Any]:
+    """The browser part's last line: an object that lists the steps it attempted."""
+    try:
+        summary = json.loads(output.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise RehearsalError("The browser part gave no summary.") from None
+    if (
+        not isinstance(summary, dict)
+        or not isinstance(summary.get("steps"), list)
+        or not all(isinstance(step, dict) for step in summary["steps"])
+    ):
+        raise RehearsalError("The browser part gave no summary.")
+    return summary
+
+
+# One part: (name, command, send the access codes, time limit) -> (exit code, output) or None.
+RunStep = Callable[[str, list[str], bool, float], tuple[int, str] | None]
+
+
+def _step(key: str, status: str, files: list[str]) -> dict[str, Any]:
+    number, name = next(
+        (number, name) for number, (other, name, _) in enumerate(JOURNEY, start=1) if other == key
+    )
+    return {"number": number, "key": key, "name": name, "status": status, "files": files}
+
+
+def drive(
+    run_step: RunStep, evidence: Path, part: list[str], origin: str, plan_file: Path
+) -> list[dict[str, Any]]:
+    """Run the three parts in order and return every step that was attempted.
+
+    The journey stops at the first part that fails. Whether what was attempted is the whole
+    journey is judged afterwards, by `journey_problems`.
+    """
+    report = evidence / "step01-starter.json"
+    first = run_step(
+        "step01-starter", [*part, "--part", "starter", "--report", str(report)], False, 240
+    )
+    if first is None:
+        return []
+    kept = [report.name] if report.is_file() else ["step01-starter.log"]
+    steps = [_step("starter", "passed" if first[0] == 0 else "failed", kept)]
+    if first[0]:
+        return steps
+    screens = run_step(
+        "screens",
+        ["node", SCREENS, origin, "--plan", str(plan_file), "--evidence", str(evidence)],
+        True,
+        900,
+    )
+    if screens is None:
+        return steps
+    summary = read_summary(screens[1])
+    steps += [
+        {
+            "number": step.get("number"),
+            "key": step.get("key"),
+            "name": step.get("name"),
+            "status": step.get("status"),
+            "files": step.get("files"),
+        }
+        for step in summary["steps"]
+    ]
+    if screens[0] or summary.get("failedAt"):
+        raise RehearsalError(
+            f"The browser part stopped at: {summary.get('failedAt')} ({summary.get('failure')})",
+            steps,
+        )
+    number = len(JOURNEY)
+    if len(steps) != number - 1 or not summary.get("workflowId") or not summary.get("archive"):
+        return steps
+    report = evidence / f"step{number:02d}-worker.json"
+    last = run_step(
+        f"step{number:02d}-worker",
+        [
+            *part,
+            "--part",
+            "worker",
+            "--origin",
+            origin,
+            "--workflow",
+            str(summary["workflowId"]),
+            "--archive",
+            str(evidence / str(summary["archive"])),
+            "--report",
+            str(report),
+        ],
+        True,
+        240,
+    )
+    if last is None:
+        return steps
+    kept = [report.name] if report.is_file() else [f"step{number:02d}-worker.log"]
+    return [*steps, _step("worker", "passed" if last[0] == 0 else "failed", kept)]
+
+
+@dataclass
+class Outcome:
+    """What the driver thread leaves for the foreground caller to judge."""
+
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    completed: bool = False
+
+
+def run_driver(work: Callable[[], list[dict[str, Any]]], outcome: Outcome) -> None:
+    """Run the journey. Whatever stops it becomes an error the foreground caller reports."""
+    try:
+        outcome.steps = work()
+        outcome.completed = True
+    except RehearsalError as error:
+        outcome.errors.append(str(error.args[0]))
+        if len(error.args) > 1:
+            outcome.steps = error.args[1]
+    except Exception as error:
+        outcome.errors.append(f"The driver stopped on {type(error).__name__}: {error}")
+
+
+def verdict(outcome: Outcome, evidence: Path, applies: dict[str, bool]) -> list[str]:
+    """Every reason the rehearsal did not pass. An empty list is the only success."""
+    problems = [*outcome.errors, *journey_problems(outcome.steps, evidence, applies)]
+    if not outcome.completed and not problems:
+        problems.append("The rehearsal did not run to its end.")
+    return problems
+
+
+def port_open(port: int) -> bool:
+    with socket.socket() as probe:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+@contextmanager
+def owned(
+    scratch: Path, port: int, problems: list[str], is_open: Callable[[int], bool] = port_open
+) -> Iterator[Path]:
+    """A folder for the installed projects, which the rehearsal owns.
+
+    On every way out, an error and an interrupt included, the folder is removed and the
+    port is checked. Anything left behind is added to `problems`.
+    """
+    scratch.mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="type-rehearsal-", dir=scratch))
+    try:
+        yield work
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        if work.exists():
+            problems.append(f"The rehearsal's own folder could not be removed: {work}")
+        if is_open(port):
+            problems.append("The rehearsal port is still open")
+
+
+def child_secrets() -> list[str]:
+    """Values that must never reach a kept log, beyond the access codes."""
+    return [value for value in (os.environ.get("EVA_STORE_MAC_KEY"),) if value]
 
 
 # The starter ------------------------------------------------------------------------------
@@ -120,9 +546,16 @@ def starter_commands(type_id: str) -> list[str]:
 
 
 def missing_from_quickstart(page: str, commands: list[str]) -> list[str]:
-    """The commands a type's quickstart page does not show as written."""
-    shown = {line.strip() for line in page.splitlines()}
+    """The commands a type's quickstart page does not show as written, in this order."""
+    shown = iter(line.strip() for line in page.splitlines())
     return [command for command in commands if command not in shown]
+
+
+def pin_problem(installed: dict[str, Any] | None, wanted: dict[str, Any]) -> str | None:
+    """Why the scaffolded bundle is not a workflow of the type that was asked for, or None."""
+    if installed != wanted:
+        return "The scaffolded bundle is not pinned to the type that was asked for."
+    return None
 
 
 def starter_problems(report: dict[str, Any], suite: dict[str, Any]) -> list[str]:
@@ -136,19 +569,21 @@ def starter_problems(report: dict[str, Any], suite: dict[str, Any]) -> list[str]
     if report.get("forbidden_attempts") != 0:
         problems.append("The starter attempted a forbidden call.")
     names = [case["name"] for case in cases]
+    ran = [row["name"] for row in report.get("cases", [])]
+    reviewed = [row["name"] for row in report.get("review_cases", [])]
+    if len(set(ran)) != len(ran) or len(set(reviewed)) != len(reviewed):
+        problems.append("The starter's report repeats a case.")
     requests = {row["name"]: row for row in report.get("cases", [])}
     reviews = {row["name"]: row for row in report.get("review_cases", [])}
-    if (
-        sorted(requests) != sorted(names)
-        or sorted(reviews) != sorted(names)
-        or len(report.get("review_cases", [])) != len(names)
-    ):
+    if sorted(ran) != sorted(names) or sorted(reviewed) != sorted(names):
         problems.append("The starter ran other cases than its own.")
     for case in cases:
         name, exercise = case["name"], case["exercise"]
         request, review = requests.get(name), reviews.get(name)
         if request is not None and request.get("status") != "awaiting_review":
             problems.append(f"Request {name} did not pause for review.")
+        if request is not None and request.get("passed") is not True:
+            problems.append(f"Request {name} did not pass.")
         if review is None:
             continue
         if review.get("exercise") != exercise:
@@ -188,8 +623,14 @@ def _environment(directory: Path) -> dict[str, str]:
     }
 
 
-def run_starter(type_id: str, artifacts: Path, wheelhouse: Path, report_path: Path) -> None:
+def run_starter(
+    type_id: str, artifacts: Path, wheelhouse: Path, report_path: Path, work: Path
+) -> None:
     """Scaffold the type's starter in a clean folder from local wheels only, and run it."""
+    from eva_workflow_sdk import WorkflowBundle
+
+    from studio_lab import type_packs
+
     built = [
         _single(artifacts, f"{package}-*-py3-none-any.whl")
         for package in ("eva_workflow_sdk", "eva_workflow_dev")
@@ -199,62 +640,72 @@ def run_starter(type_id: str, artifacts: Path, wheelhouse: Path, report_path: Pa
     problems = []
     if page.is_file():
         problems += [
-            f"The quickstart page does not show: {command}"
+            f"The quickstart page does not show, in order: {command}"
             for command in missing_from_quickstart(page.read_text(encoding="utf-8"), commands)
         ]
-    SCRATCH.mkdir(exist_ok=True)
-    with TemporaryDirectory(prefix="type-starter-", dir=SCRATCH) as directory:
-        workspace = Path(directory)
-        vendor = workspace / "vendor"
-        vendor.mkdir()
-        for wheel in [*_wheels(wheelhouse), *built]:
-            shutil.copyfile(wheel, vendor / wheel.name)
-        environment = _environment(workspace)
-        tool = workspace / ".venv/bin/eva-workflow"
+    # The folder is inside the one the rehearsal owns, which removes it on every way out.
+    workspace = Path(tempfile.mkdtemp(prefix="starter-", dir=work))
+    vendor = workspace / "vendor"
+    vendor.mkdir()
+    for wheel in [*_wheels(wheelhouse), *built]:
+        shutil.copyfile(wheel, vendor / wheel.name)
+    environment = _environment(workspace)
+    tool = workspace / ".venv/bin/eva-workflow"
 
-        def run(arguments: list[str], cwd: Path) -> str:
-            done = subprocess.run(
-                arguments, cwd=cwd, env=environment, text=True, capture_output=True, timeout=120
-            )
-            if done.returncode:
-                detail = (done.stdout + done.stderr).strip()
-                raise SystemExit(f"{' '.join(arguments[:3])} exited {done.returncode}: {detail}")
-            return done.stdout
-
-        run(["uv", "venv", "--offline", "--python", "3.12", ".venv"], workspace)
-        install = ["uv", "pip", "install", "--offline", "--no-index", "--find-links", "vendor"]
-        run(
-            [*install, "--python", ".venv/bin/python", *(str(vendor / w.name) for w in built)],
-            workspace,
+    def run(arguments: list[str], cwd: Path) -> str:
+        done = subprocess.run(
+            arguments, cwd=cwd, env=environment, text=True, capture_output=True, timeout=120
         )
-        # The commands are run as the quickstart writes them, with the installed tool.
-        folder = workspace
-        answers = []
-        for command in commands:
-            words = shlex.split(command)
-            if words[0] == "cd":
-                folder = folder / words[1]
-            else:
-                answers.append(json.loads(run([str(tool), *words[1:]], folder)))
-        initialized, validated, tested = answers
-        suite = json.loads((folder / "review-cases.json").read_text(encoding="utf-8"))
-        if not initialized.get("created") or initialized.get("template") != type_id:
-            problems.append("The installed tool did not scaffold this type's starter.")
-        if validated.get("valid") is not True or validated.get("executed") is not False:
-            problems.append("The scaffolded bundle did not validate offline.")
-        problems += starter_problems(tested, suite)
-        report = {
-            "type": type_id,
-            "commands": commands,
-            "quickstart_page": str(page.relative_to(ROOT)) if page.is_file() else None,
-            "wheels": [wheel.name for wheel in built],
-            "initialized": initialized,
-            "validated": validated,
-            "review_cases": suite["cases"],
-            "report": tested,
-            "problems": problems,
-            "passed": not problems,
-        }
+        if done.returncode:
+            detail = (done.stdout + done.stderr).strip()
+            raise SystemExit(f"{' '.join(arguments[:3])} exited {done.returncode}: {detail}")
+        return done.stdout
+
+    run(["uv", "venv", "--offline", "--python", "3.12", ".venv"], workspace)
+    install = ["uv", "pip", "install", "--offline", "--no-index", "--find-links", "vendor"]
+    run(
+        [*install, "--python", ".venv/bin/python", *(str(vendor / w.name) for w in built)],
+        workspace,
+    )
+    # The commands are run as the quickstart writes them, with the installed tool.
+    folder = workspace
+    answers = []
+    for command in commands:
+        words = shlex.split(command)
+        if words[0] == "cd":
+            folder = folder / words[1]
+        else:
+            answers.append(json.loads(run([str(tool), *words[1:]], folder)))
+    initialized, validated, tested = answers
+    suite = json.loads((folder / "review-cases.json").read_text(encoding="utf-8"))
+    bundle = WorkflowBundle.load((folder / "workflow.bundle.json").read_bytes())
+    held = bundle.content.workflow.certified_type
+    installed = held.model_dump(mode="json") if held is not None else None
+    wanted = type_packs.get(type_id).descriptor.pin().model_dump(mode="json")
+    if not initialized.get("created") or initialized.get("template") != type_id:
+        problems.append("The installed tool did not scaffold this type's starter.")
+    wrong = pin_problem(installed, wanted)
+    if wrong:
+        problems.append(wrong)
+    if validated.get("valid") is not True or validated.get("executed") is not False:
+        problems.append("The scaffolded bundle did not validate offline.")
+    if validated.get("digest") != bundle.digest:
+        problems.append("The bundle that was validated is not the one that was scaffolded.")
+    problems += starter_problems(tested, suite)
+    report = {
+        "type": type_id,
+        "commands": commands,
+        "quickstart_page": str(page.relative_to(ROOT)) if page.is_file() else None,
+        "wheels": [wheel.name for wheel in built],
+        "initialized": initialized,
+        "validated": validated,
+        "bundle_pin": installed,
+        "type_pin": wanted,
+        "review_cases": suite["cases"],
+        "report": tested,
+        "problems": problems,
+        "passed": not problems,
+    }
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if problems:
         raise SystemExit("; ".join(problems))
@@ -264,12 +715,18 @@ def run_starter(type_id: str, artifacts: Path, wheelhouse: Path, report_path: Pa
 
 _WORKER_EXPECTED: dict[str, Any] = {
     "paused_for_review": True,
+    "intent_rows_before_approval": 1,
+    "effect_rows_before_approval": 0,
     "consumed_before_approval": False,
     "independent_reviewer": True,
     "state": "completed",
     "approved": True,
+    "studio_run_approved": True,
+    "effect_rows_after_approval": 1,
+    "effect_keyed_to_approved_run": True,
     "consumed_once": True,
     "repeat_consumed": [False, False, False],
+    "effect_rows_after_repeats": 1,
     "same_run": True,
     "local_intents": 1,
     "runs_admitted": 1,
@@ -285,6 +742,14 @@ def worker_problems(report: dict[str, Any]) -> list[str]:
     return [key for key, wanted in _WORKER_EXPECTED.items() if report.get(key) != wanted]
 
 
+def stored_rows(database: Path) -> tuple[int, list[str]]:
+    """What the worker's own store holds: its intents, and the run of each recorded effect."""
+    with sqlite3.connect(database) as store:
+        intents = store.execute("SELECT COUNT(*) FROM intents").fetchone()[0]
+        effects = [row[0] for row in store.execute("SELECT run_id FROM effects ORDER BY run_id")]
+    return intents, effects
+
+
 def run_worker(
     origin: str,
     workflow_id: str,
@@ -292,6 +757,7 @@ def run_worker(
     artifacts: Path,
     wheelhouse: Path,
     report_path: Path,
+    work: Path,
 ) -> None:
     """Install the downloaded project in a clean folder and let it receive one approved result."""
     from eva_workflow_sdk import Client, DecisionRequest
@@ -329,140 +795,154 @@ def run_worker(
     if f"-{lock['generator_version']}-" not in sdk.name:
         raise SystemExit("The built SDK wheel does not match the exported project.")
 
-    SCRATCH.mkdir(exist_ok=True)
-    with TemporaryDirectory(prefix="type-export-", dir=SCRATCH) as directory:
-        scratch = Path(directory)
-        project = scratch / "project"
-        files = extract_archive(archive, project)
-        if files != served["files"]:
-            raise SystemExit("The downloaded archive differs from the active release's project.")
-        vendor = project / "vendor"
-        vendor.mkdir()
-        for wheel in [*dependencies, sdk]:
-            shutil.copyfile(wheel, vendor / wheel.name)
-        environment = _environment(scratch)
-        python = scratch / "env/bin/python"
+    # The folder is inside the one the rehearsal owns, which removes it on every way out.
+    scratch = Path(tempfile.mkdtemp(prefix="export-", dir=work))
+    project = scratch / "project"
+    files = extract_archive(archive, project)
+    if files != served["files"]:
+        raise SystemExit("The downloaded archive differs from the active release's project.")
+    vendor = project / "vendor"
+    vendor.mkdir()
+    for wheel in [*dependencies, sdk]:
+        shutil.copyfile(wheel, vendor / wheel.name)
+    environment = _environment(scratch)
+    python = scratch / "env/bin/python"
+    database = project / "worker.sqlite"
 
-        def run(label: str, arguments: list[str], stdin: str = "") -> str:
-            # Child output can echo request content, so a failure reports its label only.
-            done = subprocess.run(
-                arguments,
-                cwd=project,
-                env=environment,
-                input=stdin,
-                text=True,
-                capture_output=True,
-                timeout=120,
-            )
-            if done.returncode:
-                raise SystemExit(f"{label} failed with exit {done.returncode}; output withheld.")
-            return done.stdout
-
-        def worker(action: str, *arguments: str) -> dict[str, Any]:
-            command = [str(python), "worker.py", "--origin", origin, "--database", "worker.sqlite"]
-            answer = run(f"worker.py {action}", [*command, action, *arguments], developer + "\n")
-            return dict(json.loads(answer))
-
-        key = f"export-{uuid4().hex}"
-
-        def settled(action: str, expected: str) -> dict[str, Any]:
-            deadline = time.monotonic() + 30
-            while True:
-                result = worker(action, "--key", key)
-                if result["state"] == expected or time.monotonic() > deadline:
-                    return result
-                time.sleep(0.5)
-
-        run(
-            "create environment", ["uv", "venv", "--python", sys.executable, str(python.parents[1])]
+    def run(label: str, arguments: list[str], stdin: str = "") -> str:
+        # Child output can echo request content, so a failure reports its label only.
+        done = subprocess.run(
+            arguments,
+            cwd=project,
+            env=environment,
+            input=stdin,
+            text=True,
+            capture_output=True,
+            timeout=120,
         )
-        install = ["uv", "pip", "install", "--no-index", "--python", str(python)]
-        run("install local wheels", [*install, "-r", "requirements.txt"])
-        run("generated unit tests", [str(python), "-m", "unittest", "test_worker"])
+        if done.returncode:
+            raise SystemExit(f"{label} failed with exit {done.returncode}; output withheld.")
+        return done.stdout
 
-        # The project's own example request, sent by the project's own worker.
-        submitted = worker("submit", "--key", key, "--input", "example-input.json")
-        if submitted["state"] == "waiting":
-            submitted = {**submitted, **settled("inspect", "awaiting_review")}
-        if submitted["state"] != "awaiting_review" or not submitted.get("review_id"):
-            raise SystemExit(f"The request did not pause for review: {submitted['state']}.")
-        early = worker("consume", "--key", key)["effect_recorded"]
+    def worker(action: str, *arguments: str) -> dict[str, Any]:
+        command = [str(python), "worker.py", "--origin", origin, "--database", database.name]
+        answer = run(f"worker.py {action}", [*command, action, *arguments], developer + "\n")
+        return dict(json.loads(answer))
 
-        # The decision is made through the API: the browser has closed by this step.
-        with Client.loopback(origin) as client:
-            client.sign_in_fixture(reviewer)
-            record = client.get_review(str(submitted["review_id"]))
-            drafts = {
-                name: record.packet.fields[name]
-                for name, source in record.packet.origins.items()
-                if source == "ai_draft"
-            }
-            decided = client.decide_review(
-                record.packet.id,
-                DecisionRequest(
-                    packet_digest=record.packet_digest,
-                    decision="approve",
-                    reason="Checked the synthetic request.",
-                    idempotency_key=f"decide-{key[7:]}",
-                ),
-            )
-        assert decided.decision is not None
-        independent = decided.decision.reviewer != decided.packet.submitter
+    key = f"export-{uuid4().hex}"
 
-        consumed = settled("consume", "completed")
-        repeats = [
-            worker("consume", "--key", key),
-            worker("replay", "--key", key),
-            worker("submit", "--key", key, "--input", "example-input.json"),
-        ]
-        with sqlite3.connect(project / "worker.sqlite") as database:
-            effects = database.execute("SELECT COUNT(*) FROM effects").fetchone()[0]
-            intents = database.execute("SELECT COUNT(*) FROM intents").fetchone()[0]
-            row = database.execute("SELECT fields FROM effects").fetchone()
-            saved = json.loads(row[0]) if row else {}
-        with Client.loopback(origin) as client:
-            client.sign_in_fixture(developer)
-            admitted = {run["id"] for run in client.history()} - runs_before
-            result = client.get_run(str(consumed["run_id"])).result
-        text = json.dumps(saved)
-        leaked = [
-            path.name
-            for path in project.iterdir()
-            if path.is_file() and any(code.encode() in path.read_bytes() for code in codes.values())
-        ]
-        report: dict[str, Any] = {
-            "workflow_id": workflow_id,
-            "release_id": release_id,
-            "version": lock["release_version"],
-            "sdk_wheel": sdk.name,
-            "source": "archive downloaded in the browser",
-            "files": sorted(files),
-            "example_input": json.loads(files["example-input.json"]),
-            "paused_for_review": True,
-            "consumed_before_approval": early,
-            "independent_reviewer": independent,
-            "state": consumed["state"],
-            "approved": consumed["approved"],
-            "consumed_once": consumed["effect_recorded"] is True and effects == 1,
-            "repeat_consumed": [item["effect_recorded"] for item in repeats],
-            "same_run": all(item["run_id"] == consumed["run_id"] for item in repeats),
-            "local_intents": intents,
-            "runs_admitted": len(admitted),
-            "result_matches_studio": result is not None and saved == result.fields,
-            "saved_fields": saved,
-            "ai_draft_shown_to_reviewer": sorted(drafts),
-            "ai_fields_saved": sorted(
-                name
-                for name, value in drafts.items()
-                if name in saved or (isinstance(value, str) and value and value in text)
-            ),
-            "files_holding_a_code": leaked,
-            "addresses_not_local": sorted(external_hosts(files)),
+    def settled(action: str, expected: str) -> dict[str, Any]:
+        deadline = time.monotonic() + 30
+        while True:
+            result = worker(action, "--key", key)
+            if result["state"] == expected or time.monotonic() > deadline:
+                return result
+            time.sleep(0.5)
+
+    run("create environment", ["uv", "venv", "--python", sys.executable, str(python.parents[1])])
+    install = ["uv", "pip", "install", "--no-index", "--python", str(python)]
+    run("install local wheels", [*install, "-r", "requirements.txt"])
+    run("generated unit tests", [str(python), "-m", "unittest", "test_worker"])
+
+    # The project's own example request, sent by the project's own worker.
+    submitted = worker("submit", "--key", key, "--input", "example-input.json")
+    if submitted["state"] == "waiting":
+        submitted = {**submitted, **settled("inspect", "awaiting_review")}
+    if submitted["state"] != "awaiting_review" or not submitted.get("review_id"):
+        raise SystemExit(f"The request did not pause for review: {submitted['state']}.")
+    early = worker("consume", "--key", key)["effect_recorded"]
+    # What the worker says is not taken on trust: its own store is read at each point.
+    intents_before, effects_before = stored_rows(database)
+
+    # The decision is made through the SDK: the browser has closed by this step.
+    with Client.loopback(origin) as client:
+        client.sign_in_fixture(reviewer)
+        record = client.get_review(str(submitted["review_id"]))
+        drafts = {
+            name: record.packet.fields[name]
+            for name, source in record.packet.origins.items()
+            if source == "ai_draft"
         }
-        problems = worker_problems(report)
-        if admitted != {consumed["run_id"]} and "runs_admitted" not in problems:
-            problems.append("runs_admitted")
-        report.update(problems=problems, passed=not problems)
+        decided = client.decide_review(
+            record.packet.id,
+            DecisionRequest(
+                packet_digest=record.packet_digest,
+                decision="approve",
+                reason="Checked the synthetic request.",
+                idempotency_key=f"decide-{key[7:]}",
+            ),
+        )
+    assert decided.decision is not None
+    independent = decided.decision.reviewer != decided.packet.submitter
+
+    consumed = settled("consume", "completed")
+    _, effects_after = stored_rows(database)
+    repeats = [
+        worker("consume", "--key", key),
+        worker("replay", "--key", key),
+        worker("submit", "--key", key, "--input", "example-input.json"),
+    ]
+    intents, effects_repeated = stored_rows(database)
+    with sqlite3.connect(database) as store:
+        row = store.execute("SELECT fields FROM effects").fetchone()
+        saved = json.loads(row[0]) if row else {}
+    with Client.loopback(origin) as client:
+        client.sign_in_fixture(developer)
+        admitted = {run["id"] for run in client.history()} - runs_before
+        approved_run = client.get_run(str(consumed["run_id"]))
+    result = approved_run.result
+    text = json.dumps(saved)
+    leaked = [
+        path.name
+        for path in project.iterdir()
+        if path.is_file() and any(code.encode() in path.read_bytes() for code in codes.values())
+    ]
+    report: dict[str, Any] = {
+        "workflow_id": workflow_id,
+        "release_id": release_id,
+        "version": lock["release_version"],
+        "sdk_wheel": sdk.name,
+        "source": "archive downloaded in the browser",
+        "files": sorted(files),
+        "example_input": json.loads(files["example-input.json"]),
+        "run_id": consumed["run_id"],
+        "paused_for_review": submitted["state"] == "awaiting_review",
+        "intent_rows_before_approval": intents_before,
+        "effect_rows_before_approval": len(effects_before),
+        "consumed_before_approval": early,
+        "independent_reviewer": independent,
+        "state": consumed["state"],
+        "approved": consumed["approved"],
+        "studio_run_approved": (
+            approved_run.status == "completed"
+            and result is not None
+            and result.review == "approved"
+            and approved_run.release_id == release_id
+        ),
+        "effect_rows_after_approval": len(effects_after),
+        "effect_keyed_to_approved_run": effects_after == [consumed["run_id"]]
+        and effects_repeated == [consumed["run_id"]],
+        "consumed_once": consumed["effect_recorded"] is True,
+        "repeat_consumed": [item["effect_recorded"] for item in repeats],
+        "effect_rows_after_repeats": len(effects_repeated),
+        "same_run": all(item["run_id"] == consumed["run_id"] for item in repeats),
+        "local_intents": intents,
+        "runs_admitted": len(admitted),
+        "result_matches_studio": result is not None and saved == result.fields,
+        "saved_fields": saved,
+        "ai_draft_shown_to_reviewer": sorted(drafts),
+        "ai_fields_saved": sorted(
+            name
+            for name, value in drafts.items()
+            if name in saved or (isinstance(value, str) and value and value in text)
+        ),
+        "files_holding_a_code": leaked,
+        "addresses_not_local": sorted(external_hosts(files)),
+    }
+    problems = worker_problems(report)
+    if admitted != {consumed["run_id"]} and "runs_admitted" not in problems:
+        problems.append("runs_admitted")
+    report.update(problems=problems, passed=not problems)
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if problems:
         raise SystemExit("The exported worker check failed: " + ", ".join(problems))
@@ -484,18 +964,18 @@ def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     from studio_lab import type_packs
     from studio_lab.server import run_server
 
-    offered = {pack.descriptor.id: pack.descriptor for pack in type_packs.packs()}
-    if args.type in offered and offered[args.type].workflow_id is not None:
-        parser.error(
-            "This type reserves one workflow ID, so no separately named workflow of it can be "
-            "built. Rehearse it with its own script."
-        )
+    offered = {pack.descriptor.id: pack for pack in type_packs.packs()}
     if args.type not in offered:
         parser.error(
             f"This Studio offers no such type. Choose one of: {', '.join(sorted(offered))}."
         )
-    if args.type not in starter.TEMPLATES:
-        parser.error("This type has no starter of the same name, so it cannot be rehearsed.")
+    pack = offered[args.type]
+    unfit = shape_problems(pack, starter.TEMPLATES)
+    if unfit:
+        parser.error(
+            "This type does not have the shape the rehearsal supports, so nothing was run.\n- "
+            + "\n- ".join(unfit)
+        )
     if args.evidence is None or args.artifacts is None or args.wheelhouse is None:
         parser.error("Give --evidence, --artifacts and --wheelhouse.")
     evidence: Path = args.evidence.resolve()
@@ -508,13 +988,18 @@ def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind(("127.0.0.1", args.port))
     evidence.mkdir(exist_ok=False, parents=True)
+    applies = applicable(pack)
+    plan_file = evidence / "plan.json"
+    plan_file.write_text(
+        json.dumps(plan(pack, "2026-01-01T00:00:00+00:00"), indent=2) + "\n", encoding="utf-8"
+    )
 
     startup = FixtureStartup()
     stopped = threading.Event()
     finished = threading.Event()
     cancelled: int | None = None
-    errors: list[str] = []
-    steps: list[dict[str, Any]] = []
+    outcome = Outcome()
+    left_behind: list[str] = []
     origin = f"http://127.0.0.1:{args.port}"
     wheels = [
         "--artifacts",
@@ -522,113 +1007,6 @@ def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         "--wheelhouse",
         str(args.wheelhouse.resolve()),
     ]
-    part = [sys.executable, str(Path(__file__).resolve()), "--type", args.type, *wheels]
-
-    def run_step(
-        name: str, command: list[str], *, with_codes: bool = False, timeout: float = 240
-    ) -> tuple[int, str] | None:
-        """Run one part, keep its output without the access codes, and say how it ended."""
-        try:
-            result = run_command(
-                command,
-                json.dumps(startup.codes) if with_codes else "",
-                stopped,
-                timeout=timeout,
-            )
-        except RuntimeError as error:
-            result = (1, str(error))
-        except (OSError, subprocess.SubprocessError):
-            result = (1, f"{name} could not run or stop its subprocess")
-        if result is None or stopped.is_set():
-            return None
-        returncode, output = result
-        for code in startup.codes.values():
-            output = output.replace(code, "[redacted]")
-        (evidence / f"{name}.log").write_text(output, encoding="utf-8")
-        return returncode, output
-
-    def exercise() -> None:
-        try:
-            if not startup.ready.wait(timeout=30):
-                raise RuntimeError("Studio did not finish fixture startup")
-            report = evidence / "step01-starter.json"
-            first = run_step(
-                "step01-starter", [*part, "--part", "starter", "--report", str(report)]
-            )
-            if first is None:
-                return
-            starter_step = {
-                "number": 1,
-                "name": "The type's starter runs from a clean folder with local wheels only",
-                "passed": first[0] == 0,
-                "files": [report.name] if report.is_file() else ["step01-starter.log"],
-            }
-            steps[:] = collect_steps(starter_step, None, None)
-            if first[0]:
-                return
-            screens = run_step(
-                "screens",
-                [
-                    "node",
-                    SCREENS,
-                    origin,
-                    "--type",
-                    args.type,
-                    "--evidence",
-                    str(evidence),
-                    "--first-step",
-                    "2",
-                ],
-                with_codes=True,
-                timeout=900,
-            )
-            if screens is None:
-                return
-            try:
-                summary = json.loads(screens[1].strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                raise RuntimeError("The browser part gave no summary") from None
-            steps[:] = collect_steps(starter_step, summary, None)
-            if screens[0] or summary.get("failedAt") or failed(steps):
-                errors.append(
-                    f"The browser part stopped at: {summary.get('failedAt')} "
-                    f"({summary.get('failure')})"
-                )
-                return
-            number = len(steps) + 1
-            report = evidence / f"step{number:02d}-worker.json"
-            last = run_step(
-                f"step{number:02d}-worker",
-                [
-                    *part,
-                    "--part",
-                    "worker",
-                    "--origin",
-                    origin,
-                    "--workflow",
-                    str(summary["workflowId"]),
-                    "--archive",
-                    str(evidence / str(summary["archive"])),
-                    "--report",
-                    str(report),
-                ],
-                with_codes=True,
-            )
-            if last is None:
-                return
-            worker_step = {
-                "number": number,
-                "name": "The exported worker receives the approved result once",
-                "passed": last[0] == 0,
-                "files": [report.name] if report.is_file() else [f"step{number:02d}-worker.log"],
-            }
-            steps[:] = collect_steps(starter_step, summary, worker_step)
-        except (OSError, RuntimeError, KeyError) as error:
-            errors.append(str(error))
-        finally:
-            finished.set()
-            if not stopped.is_set():
-                os.kill(os.getpid(), signal.SIGINT)
 
     def interrupt(signum: int, _frame: object) -> None:
         nonlocal cancelled
@@ -639,42 +1017,80 @@ def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         stopped.set()
         raise KeyboardInterrupt
 
-    driver = threading.Thread(target=exercise, name="type-rehearsal-driver")
-    previous = {s: signal.signal(s, interrupt) for s in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        driver.start()
-        # The access codes stay in memory: the Studio's start-up lines are not printed.
-        with redirect_stdout(startup):
-            run_server(args.port, ROOT / "studio-ui/dist", None, demo=True, new_database=True)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        stopped.set()
-        startup.ready.set()
-        if driver.ident is not None:
-            driver.join()
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
-    with socket.socket() as probe:
-        if probe.connect_ex(("127.0.0.1", args.port)) == 0:
-            errors.append("The rehearsal port is still open")
-    write_steps(evidence, steps)
-    print("\n".join(step_lines(steps)))
-    errors = [*failed(steps), *errors]
-    if errors:
-        raise SystemExit(", ".join(errors))
+    with owned(SCRATCH, args.port, left_behind) as work:
+        part = [sys.executable, str(Path(__file__).resolve()), "--type", args.type, *wheels]
+        part += ["--work", str(work)]
+
+        def run_step(
+            name: str, command: list[str], with_codes: bool, timeout: float
+        ) -> tuple[int, str] | None:
+            """Run one part, keep its output without any secret, and say how it ended."""
+            try:
+                result = run_command(
+                    command,
+                    json.dumps(startup.codes) if with_codes else "",
+                    stopped,
+                    timeout=timeout,
+                )
+            except RuntimeError as error:
+                result = (1, str(error))
+            except (OSError, subprocess.SubprocessError):
+                result = (1, f"{name} could not run or stop its subprocess")
+            if result is None or stopped.is_set():
+                return None
+            returncode, output = result
+            for secret in (*startup.codes.values(), *child_secrets()):
+                output = output.replace(secret, "[redacted]")
+            (evidence / f"{name}.log").write_text(output, encoding="utf-8")
+            return returncode, output
+
+        def journey() -> list[dict[str, Any]]:
+            if not startup.ready.wait(timeout=30):
+                raise RehearsalError("Studio did not finish fixture startup")
+            return drive(run_step, evidence, part, origin, plan_file)
+
+        def exercise() -> None:
+            try:
+                run_driver(journey, outcome)
+            finally:
+                finished.set()
+                if not stopped.is_set():
+                    os.kill(os.getpid(), signal.SIGINT)
+
+        driver = threading.Thread(target=exercise, name="type-rehearsal-driver")
+        previous = {s: signal.signal(s, interrupt) for s in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            driver.start()
+            # The access codes stay in memory: the Studio's start-up lines are not printed.
+            with redirect_stdout(startup):
+                run_server(args.port, ROOT / "studio-ui/dist", None, demo=True, new_database=True)
+        except KeyboardInterrupt:
+            pass
+        except Exception as error:
+            outcome.errors.append(f"The Studio stopped on {type(error).__name__}: {error}")
+        finally:
+            stopped.set()
+            startup.ready.set()
+            if driver.ident is not None:
+                driver.join()
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
+    write_steps(evidence, outcome.steps)
+    print("\n".join(step_lines(outcome.steps)))
+    problems = [*verdict(outcome, evidence, applies), *left_behind]
     if cancelled is not None:
-        raise SystemExit(128 + cancelled)
-    if not steps or not finished.is_set():
-        raise SystemExit("Studio stopped before completing the rehearsal.")
-    print(
-        f"{len(steps)} steps passed for the {args.type} type. "
-        f"Loopback port {args.port} closed. Evidence in {evidence}."
-    )
+        problems.append(f"Interrupted by signal {cancelled} before the rehearsal finished")
+    if problems:
+        raise SystemExit(", ".join(problems))
+    print(closing_line(outcome.steps, args.type, args.port, evidence))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").splitlines()[0],
+        epilog=SUPPORTED_SHAPE,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--type", default=DEFAULT_TYPE, help="ID of the certified type to rehearse")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--evidence", type=Path, help="A new directory under .demo-tmp")
@@ -683,11 +1099,15 @@ def main() -> None:
     # The rehearsal runs its two installed-project parts as steps of its own.
     for name in ("--part", "--origin", "--workflow"):
         parser.add_argument(name, help=argparse.SUPPRESS)
-    for name in ("--archive", "--report"):
+    for name in ("--archive", "--report", "--work"):
         parser.add_argument(name, type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.part and args.work is None:
+        parser.error("The parts are run by the rehearsal itself.")
     if args.part == "starter":
-        run_starter(args.type, args.artifacts.resolve(), args.wheelhouse.resolve(), args.report)
+        run_starter(
+            args.type, args.artifacts.resolve(), args.wheelhouse.resolve(), args.report, args.work
+        )
     elif args.part == "worker":
         run_worker(
             args.origin,
@@ -696,6 +1116,7 @@ def main() -> None:
             args.artifacts.resolve(),
             args.wheelhouse.resolve(),
             args.report,
+            args.work,
         )
     else:
         rehearse(args, parser)
