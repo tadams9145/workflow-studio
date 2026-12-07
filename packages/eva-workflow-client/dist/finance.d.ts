@@ -11,13 +11,16 @@ export declare class FinanceClient {
         expectedGeneration: number;
         requestKey: string;
         reason?: string;
+        recovery?: boolean;
     }): Promise<JsonRecord>;
     private verifyClaim;
     consume(runId: string, options: {
         requestKey: string;
+        recovery?: boolean;
     }): Promise<JsonRecord>;
     appendEvent(acrId: string, event: JsonRecord, options: {
         requestKey: string;
+        recovery?: boolean;
     }): Promise<JsonRecord>;
     events(acrId: string, options?: {
         cursor?: string;
@@ -26,5 +29,6 @@ export declare class FinanceClient {
     assign(acrId: string, assignee: string, options: {
         expectedGeneration: number;
         requestKey: string;
+        recovery?: boolean;
     }): Promise<JsonRecord>;
 }

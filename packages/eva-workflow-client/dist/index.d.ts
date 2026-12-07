@@ -32,13 +32,17 @@ export declare class Client {
     }, { instrumentation }?: ClientOptions);
     close(): void;
     /** Internal namespace transport used by FinanceClient; no automatic retry. */
-    financeRequest(method: string, path: string, body?: unknown): Promise<unknown>;
+    financeRequest(method: string, path: string, body?: unknown, { recovery }?: {
+        recovery?: boolean;
+    }): Promise<unknown>;
     private call;
     private updateSession;
     signInFixture(accessCode: string): Promise<void>;
     reviews(): Promise<ReviewRecord[]>;
     getReview(reviewId: string, signal?: AbortSignal): Promise<ReviewRecord>;
-    decideReview(reviewId: string, request: DecisionRequest): Promise<ReviewRecord>;
+    decideReview(reviewId: string, request: DecisionRequest, { recovery }?: {
+        recovery?: boolean;
+    }): Promise<ReviewRecord>;
     connect(): Promise<void>;
     catalog(): Promise<CatalogItem[]>;
     register(operation: Operation): Promise<OperationRecord>;
@@ -76,12 +80,16 @@ export declare class Client {
     }>;
     qualifyLogicImport(draft: Draft, acknowledgements?: Record<string, LogicAcknowledgement>, caseReasons?: Record<string, Record<string, string>>): Promise<LogicFrozen[]>;
     publish(workflowId: string, expectedRevision: number): Promise<Release>;
-    run(releaseId: string, inputs: Record<string, JsonValue>, requestKey: string): Promise<Run>;
+    run(releaseId: string, inputs: Record<string, JsonValue>, requestKey: string, { recovery }?: {
+        recovery?: boolean;
+    }): Promise<Run>;
     getRunChildren(runId: string, signal?: AbortSignal): Promise<ChildRun[]>;
     inspectServiceIntent(runId: string, nodeId: string, signal?: AbortSignal): Promise<ServiceIntent>;
     reconcileServiceIntent(runId: string, nodeId: string): Promise<ServiceIntent>;
     getReleaseContract(releaseId: string): Promise<ReleaseContract>;
-    submitRun(releaseId: string, inputs: Record<string, JsonValue>, requestKey: string): Promise<Run>;
+    submitRun(releaseId: string, inputs: Record<string, JsonValue>, requestKey: string, { recovery }?: {
+        recovery?: boolean;
+    }): Promise<Run>;
     waitForRun(runId: string, timeoutMs?: number, intervalMs?: number): Promise<Run>;
     watchRun(runId: string, options?: WatchRunOptions): AsyncGenerator<Run, void, void>;
     private startRun;

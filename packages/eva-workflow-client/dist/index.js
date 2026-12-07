@@ -3,7 +3,7 @@ export { StudioWaitTimeout } from "./observation.js";
 export { createLoopbackTransport } from "./transport.js";
 import { canonicalJson, compactWireJson, parseWireJson, sha256, wireFloat, } from "./canonical.js";
 import { modelReceipt } from "./dependency-contract.js";
-import { invalidRequest, responseError, StudioRequestError } from "./errors.js";
+import { invalidRequest, markRecovery, responseError, StudioRequestError, } from "./errors.js";
 import { observe, settled, StudioWaitTimeout, watchSnapshots, } from "./observation.js";
 import { walkEvidence } from "./trace.js";
 import { jsonData, reviewTime, runStatus } from "./wire.js";
@@ -466,12 +466,19 @@ export class Client {
         }
     }
     /** Internal namespace transport used by FinanceClient; no automatic retry. */
-    async financeRequest(method, path, body) {
+    async financeRequest(method, path, body, { recovery } = {}) {
         if (!/^(GET|POST|PUT)$/.test(method) ||
             !/^\/(policy|cases|runs)(?:[/?]|$)/.test(path) ||
             path.includes(".."))
             throw invalidRequest("Invalid Finance request.");
-        return this.call("/finance" + path, method, body);
+        try {
+            return await this.call("/finance" + path, method, body);
+        }
+        catch (error) {
+            if (error instanceof StudioRequestError)
+                markRecovery(error, recovery);
+            throw error;
+        }
     }
     async call(path, method = "GET", body, signal, parse = parseWireJson) {
         if (this.closed)
@@ -610,7 +617,7 @@ export class Client {
             return value;
         });
     }
-    async decideReview(reviewId, request) {
+    async decideReview(reviewId, request, { recovery } = {}) {
         requestId(reviewId, /^rev_[a-f0-9]{24}$/);
         try {
             jsonData(request);
@@ -643,8 +650,10 @@ export class Client {
             return value;
         }
         catch (error) {
-            if (error instanceof StudioRequestError)
+            if (error instanceof StudioRequestError) {
                 error.requestKey = request.idempotency_key;
+                markRecovery(error, recovery);
+            }
             throw error;
         }
     }
@@ -1069,8 +1078,8 @@ export class Client {
         text(result.created_at);
         return result;
     }
-    async run(releaseId, inputs, requestKey) {
-        return this.startRun(releaseId, inputs, requestKey, false);
+    async run(releaseId, inputs, requestKey, { recovery } = {}) {
+        return this.startRun(releaseId, inputs, requestKey, false, recovery);
     }
     async getRunChildren(runId, signal) {
         requestId(runId, /^run_[a-f0-9]{24}$/);
@@ -1093,8 +1102,8 @@ export class Client {
             throw invalidRequest("Invalid Studio release identifier.");
         return readResponse(async () => checkReleaseContract(await this.call(`/releases/${releaseId}/contract`, "GET", undefined, undefined, parseReleaseDocument), releaseId));
     }
-    async submitRun(releaseId, inputs, requestKey) {
-        return this.startRun(releaseId, inputs, requestKey, true);
+    async submitRun(releaseId, inputs, requestKey, { recovery } = {}) {
+        return this.startRun(releaseId, inputs, requestKey, true, recovery);
     }
     async waitForRun(runId, timeoutMs = 30000, intervalMs = 200) {
         for await (const run of this.watchRun(runId, {
@@ -1110,7 +1119,7 @@ export class Client {
         requestId(runId, /^run_[a-f0-9]{24}$/);
         yield* watchSnapshots(runId, (signal) => this.inspect(runId, signal), options);
     }
-    async startRun(releaseId, inputs, requestKey, durable) {
+    async startRun(releaseId, inputs, requestKey, durable, recovery = false) {
         requestId(releaseId, /^rel_[a-f0-9]{24}$/);
         requestId(requestKey, /^[A-Za-z0-9_-]{8,80}$/);
         try {
@@ -1139,6 +1148,7 @@ export class Client {
                     ? error
                     : new StudioRequestError("Invalid Studio run response.");
                 safe.requestKey = requestKey;
+                markRecovery(safe, recovery);
                 throw safe;
             }
         }, (run) => ({ runId: run.id, status: run.status }));

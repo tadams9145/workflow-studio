@@ -12,6 +12,7 @@ export declare class StudioObservationAborted extends Error {
     runId: string;
     constructor(runId: string);
 }
+export declare function markRecovery(error: StudioRequestError, recovery?: boolean): void;
 export declare const refusalStatusCodes: Readonly<Record<number, readonly string[]>>;
 export declare function invalidRequest(message: string, field?: string): StudioRequestError;
 export declare function responseError(status: number, detail: unknown, readOnly: boolean, knownFields: ReadonlySet<string>, knownNodes: ReadonlySet<string>): StudioRequestError;

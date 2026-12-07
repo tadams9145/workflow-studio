@@ -24,6 +24,10 @@ export class StudioObservationAborted extends Error {
         this.name = "StudioObservationAborted";
     }
 }
+export function markRecovery(error, recovery) {
+    if (recovery && error.outcome === "rejected")
+        error.outcome = "unknown";
+}
 const statusCodes = {
     401: ["session_expired"],
     403: [

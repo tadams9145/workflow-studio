@@ -225,7 +225,7 @@ export function bindWorkflow(client, source) {
     return Object.freeze({
         validateInputs,
         async submit(inputs, options) {
-            const requestKey = options?.requestKey;
+            const { requestKey, recovery } = options ?? {};
             if (!matches(requestKey, requestKeyPattern))
                 throw invalidRequest("Invalid Studio request key.");
             let snapshot;
@@ -238,7 +238,7 @@ export function bindWorkflow(client, source) {
                     throw error;
                 throw new StudioRequestError(error.message, error.statusCode, requestKey, error.code, "not_sent", error.field, error.nodeId);
             }
-            const run = await client.submitRun(release.id, snapshot, requestKey);
+            const run = await client.submitRun(release.id, snapshot, requestKey, { recovery });
             try {
                 await verifyRun(run, run.id);
             }

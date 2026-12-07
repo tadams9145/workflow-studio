@@ -18,14 +18,14 @@ export class FinanceClient {
     constructor(client) {
         this.client = client;
     }
-    async request(method, path, validate, body, verify) {
+    async request(method, path, validate, body, verify, recovery) {
         const key = body?.request_key;
         if (body !== undefined)
             identifier(key, /^[A-Za-z0-9_-]{8,80}$/);
         const requestKey = typeof key === "string" ? key : undefined;
         let raw;
         try {
-            raw = await this.client.financeRequest(method, path, body);
+            raw = await this.client.financeRequest(method, path, body, { recovery });
         }
         catch (error) {
             if (!(error instanceof StudioRequestError))
@@ -72,7 +72,7 @@ export class FinanceClient {
         }, (value) => value.acr_id === acrId &&
             (value.generation === expectedGeneration ||
                 value.generation === expectedGeneration + 1) &&
-            canonicalJson(value.dossier) === docket);
+            canonicalJson(value.dossier) === docket, options.recovery);
     }
     async verifyClaim(value) {
         if (!isRecord(value.fields) ||
@@ -103,12 +103,12 @@ export class FinanceClient {
     }
     consume(runId, options) {
         identifier(runId, /^run_[a-f0-9]{24}$/);
-        return this.request("POST", `/runs/${runId}/consume`, claim, { request_key: options.requestKey }, (value) => value.run_id === runId && this.verifyClaim(value));
+        return this.request("POST", `/runs/${runId}/consume`, claim, { request_key: options.requestKey }, (value) => value.run_id === runId && this.verifyClaim(value), options.recovery);
     }
     appendEvent(acrId, event, options) {
         identifier(acrId);
         const body = { ...event, request_key: options.requestKey };
-        return this.request("POST", `/cases/${acrId}/events`, downstreamSnapshot, body, (value) => ["revision", "sequence", "status", "source_time"].every((field) => value[field] === body[field]));
+        return this.request("POST", `/cases/${acrId}/events`, downstreamSnapshot, body, (value) => ["revision", "sequence", "status", "source_time"].every((field) => value[field] === body[field]), options.recovery);
     }
     events(acrId, options = {}) {
         identifier(acrId);
@@ -132,6 +132,6 @@ export class FinanceClient {
         }, (value) => value.acr_id === acrId &&
             value.generation === expectedGeneration &&
             isRecord(value.assignment) &&
-            value.assignment.assignee === assignee);
+            value.assignment.assignee === assignee, options.recovery);
     }
 }

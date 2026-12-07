@@ -46,6 +46,7 @@ export type BoundWorkflow<Inputs, Outputs> = {
     validateInputs(inputs: unknown): Inputs;
     submit(inputs: Inputs, options: {
         requestKey: string;
+        recovery?: boolean;
     }): Promise<WorkflowRunHandle<Outputs>>;
     reopen(runId: string): WorkflowRunHandle<Outputs>;
 };
