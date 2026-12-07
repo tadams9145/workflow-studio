@@ -446,6 +446,10 @@ function StudioApp() {
     if (endedSwitch.current.address !== window.location.href)
       window.history.replaceState(null, "", endedSwitch.current.address);
   }
+  // What the reopened switch dialog says about the switch before this reload. Kept apart from
+  // the page's other messages, so a later failure cannot replace it; it lasts until the dialog
+  // is closed or another switch is confirmed.
+  const [switchNote, setSwitchNote] = useState("");
   // True once this page has read its session; the identity label is shown only then.
   const [sessionKnown, setSessionKnown] = useState(false);
   // The server's refusal of the last draft started from a certified type.
@@ -939,7 +943,7 @@ function StudioApp() {
       const notice = switchNotice(endedSwitch.current?.outcome ?? null, session.fixture_sign_in);
       if (endedSwitch.current) endedSwitch.current = { ...endedSwitch.current, outcome: null };
       if (notice) {
-        setError(notice);
+        setSwitchNote(notice);
         setIdentityOpen(true);
       }
       if (!session.permissions.includes("read")) {
@@ -1920,6 +1924,7 @@ function StudioApp() {
           if (!busy) {
             setIdentityOpen(open);
             if (!open) {
+              setSwitchNote("");
               setAccessCode("");
               setShowAccessCode(false);
             }
@@ -1944,6 +1949,7 @@ function StudioApp() {
             noValidate
             onSubmit={(event) => {
               event.preventDefault();
+              setSwitchNote("");
               if (accessCode.length < 16) {
                 setError("Enter a current fixture access code.");
                 accessRef.current?.focus();
@@ -2004,6 +2010,11 @@ function StudioApp() {
                 </Button>
               </div>
             </Field>
+            {switchNote && (
+              <p role="alert" className="review-error">
+                {switchNote}
+              </p>
+            )}
             {error && (
               <p role="alert" className="review-error">
                 {error}
