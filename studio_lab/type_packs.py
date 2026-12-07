@@ -244,14 +244,22 @@ def _registry() -> tuple[tuple[TypePack, ...], dict[TypePin, TypePack]]:
         except Exception as error:
             raise PackFault(
                 f"The module packs.{module.name} could not be loaded ({type(error).__name__})."
-            ) from error
+            ) from None
         pack = getattr(loaded, "PACK", None)
         if not isinstance(pack, TypePack):
             raise PackFault(f"The module packs.{module.name} must define PACK as a type pack.")
         try:
             check(pack)
-        except ValueError as error:
-            raise PackFault(str(error)) from None
+        except Exception as error:
+            # check() names the pack in each refusal it makes. Anything else came from the
+            # pack's own code, so name the pack and the kind of failure, never its details.
+            named = isinstance(error, ValueError) and f"The {pack.descriptor.id} " in str(error)
+            raise PackFault(
+                str(error)
+                if named
+                else f"The {pack.descriptor.id} pack in packs.{module.name} failed its check "
+                f"({type(error).__name__})."
+            ) from None
         found.append((module.name, pack))
     by_id: dict[str, str] = {}
     by_workflow: dict[str, str] = {}

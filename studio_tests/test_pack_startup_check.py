@@ -76,6 +76,37 @@ def test_a_pack_module_that_cannot_be_imported_is_named(ship):
     _fault("The module packs.faulty could not be loaded (ImportError).")
 
 
+def test_a_load_fault_carries_no_traceback_of_its_own(ship):
+    ship({"faulty": RuntimeError("synthetic failure inside the module")})
+    with pytest.raises(type_packs.PackFault) as refused:
+        type_packs.validate()
+    assert str(refused.value) == "The module packs.faulty could not be loaded (RuntimeError)."
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+def test_a_pack_whose_own_code_fails_during_its_check_is_named(ship):
+    def build_input(form: Any, now: str) -> dict[str, Any]:
+        raise RuntimeError("synthetic failure inside the pack")
+
+    pack = replace(sample_type.PACK, build_input=build_input)
+    ship({"ticket": SimpleNamespace(PACK=pack)})
+    with pytest.raises(type_packs.PackFault) as refused:
+        type_packs.validate()
+    assert str(refused.value) == (
+        "The ticket-review pack in packs.ticket failed its check (RuntimeError)."
+    )
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+def test_an_unnamed_value_error_from_a_pack_is_named(ship, monkeypatch):
+    def check(pack: Any) -> None:
+        raise ValueError("synthetic failure without a name")
+
+    monkeypatch.setattr(type_packs, "check", check)
+    ship({"ticket": sample_type})
+    _fault("The ticket-review pack in packs.ticket failed its check (ValueError).")
+
+
 def test_a_pack_that_does_not_fit_its_type_is_named(ship):
     pack = replace(sample_type.PACK, cases=sample_type.PACK.cases[:2])
     ship({"ticket": SimpleNamespace(PACK=pack)})
