@@ -32,8 +32,10 @@ import { SendStopped, type SignIn } from "./held-work";
 import {
   caseEditGeneration,
   heldCaseEdits,
+  HeldWork,
   holdCaseEdits,
   releaseCaseEdits,
+  useHeld,
   type HeldCaseEdits,
   type HeldSlot,
 } from "./held-work";
@@ -338,6 +340,9 @@ export function TypeCases({
     },
     [],
   );
+  // Without a place to hold edits across views, there is nothing to watch.
+  const [none] = useState(() => new HeldWork().slot<HeldCaseEdits<TypeCase>>("", "cases"));
+  const heldNow = useHeld(held ?? none);
 
   useEffect(() => {
     const current = ++sequence.current;
@@ -453,6 +458,25 @@ export function TypeCases({
       const reread = await readCases(chain.api, workflowId, revision);
       if (live()) accept(reread);
     });
+
+  // The edits shown here are no longer held: the rehearsal that ran them, started before the
+  // person left this view and came back, has answered. Its results are read and shown.
+  useEffect(() => {
+    if (!held || !dirty || !state || heldNow?.revision === revision) return;
+    const current = ++sequence.current;
+    const chain = bind();
+    readCases(chain.api, workflowId, revision)
+      .then((next) => {
+        if (current === sequence.current && chain.holds() && !heldCaseEdits(held, revision))
+          accept(next);
+      })
+      .catch((failure: unknown) => {
+        if (current !== sequence.current || !chain.holds() || failure instanceof SendStopped) return;
+        setError(refusal(failure).message);
+      });
+    // Only a change of what is held starts a read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heldNow]);
 
   /** Sets aside the unrun edits and shows the cases as the server holds them. */
   const discard = () => {
