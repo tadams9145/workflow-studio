@@ -1537,6 +1537,39 @@ try {
     await page.context().close();
   });
 
+  await part("3: the locked form shows the values the request sends", async () => {
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.role === "requester" && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill(" 65 ");
+    await button(panel(), "Submit ticket review request").click();
+    await held.seen;
+    assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).inputValue(), "65");
+    held.release();
+    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+    assert.equal(requestsPosted(from)[0].sent.form.age_minutes, "65");
+    await page.context().close();
+  });
+
+  await part("3: a failed lookup from Refresh status is not shown beside an accepted run", async () => {
+    const { page, panel } = await requestPage();
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("66");
+    await button(panel(), "Submit ticket review request").click();
+    const status = page.getByRole("region", { name: "Ticket review request status" });
+    await status.waitFor({ timeout: 30000 });
+    // Rewritten here: the lookup that Refresh status makes fails.
+    const refreshed = holdNext((item) => item.role === "requester" && lookup(item));
+    await button(status, "Refresh status").click();
+    const record = await refreshed.seen;
+    const from = answers.length;
+    refreshed.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await answered((item) => item === record, from);
+    await page.waitForTimeout(1000);
+    await status.waitFor();
+    assert.equal(await page.getByText("Unable to check the active ticket review version.").count(), 0);
+    await page.context().close();
+  });
+
   // ---- An identity switch stops the page and ends in a reload ----
 
   const isSwitch = (item) => item.method === "POST" && item.path === "/api/session/identity";

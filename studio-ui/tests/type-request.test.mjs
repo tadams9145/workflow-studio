@@ -187,3 +187,19 @@ test("only an answer that is a run counts as accepted", () => {
   for (const answer of [null, undefined, "accepted", 202, [], {}, { id: 7, status: "queued" }, { id: "run_1" }, { status: "queued" }])
     assert.equal(ui.acceptedRun(answer), null, JSON.stringify(answer));
 });
+
+test("the values held for a request are the ones it sends", () => {
+  assert.deepEqual(ui.askedValues(fields, { age_minutes: " 63 ", severity: "critical", amount: "" }), {
+    age_minutes: "63",
+    severity: "critical",
+    amount: "",
+  });
+  const intent = ui.createTypeIntent("rel_1", fields, ui.askedValues(fields, { age_minutes: " 63 " }), "key-0000001");
+  assert.deepEqual(ui.valuesFromBody(fields, intent.body), ui.askedValues(fields, { age_minutes: " 63 " }));
+});
+
+test("a lookup error is shown only while the request form is", () => {
+  assert.equal(ui.showLookupError(true, false, "Unable."), "Unable.");
+  assert.equal(ui.showLookupError(true, true, "Unable."), "", "not beside an accepted run");
+  assert.equal(ui.showLookupError(false, false, "Unable."), "", "not without the right to request");
+});

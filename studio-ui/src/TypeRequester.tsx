@@ -10,8 +10,10 @@ import {
   formDefaults,
   requestActions,
   acceptedRun,
+  askedValues,
   LOST_ACKNOWLEDGEMENT,
   requestFailure,
+  showLookupError,
   submitTypeIntent,
   valuesForNewRequest,
   valuesFromBody,
@@ -206,7 +208,8 @@ export function TypeRequester({
     // The attempt is held from this moment, before anything is looked up or sent, and every
     // request it makes belongs to the sign-in it began in.
     const chain = bind();
-    const asked = values;
+    // Held, and shown, exactly as it will be sent.
+    const asked = askedValues(type.form, values);
     const key = crypto.randomUUID();
     const id = startAttempt(slot, asked, key);
     if (id === null) return;
@@ -329,7 +332,7 @@ export function TypeRequester({
           A release owner must activate a {noun} version before you can submit.
         </p>
       )}
-      {canSubmit && lookupError && (
+      {showLookupError(canSubmit, !!run, lookupError) && (
         <p className="review-error" role="alert">
           {lookupError}
         </p>

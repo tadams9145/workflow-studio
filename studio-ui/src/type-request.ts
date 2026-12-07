@@ -122,3 +122,13 @@ export function acceptedRun(answer: unknown): Run | null {
   const { id, status } = answer as { id?: unknown; status?: unknown };
   return typeof id === "string" && id && typeof status === "string" ? (answer as Run) : null;
 }
+
+/** The values a request is asked for with: exactly the ones it will send, trimmed. */
+export function askedValues(fields: readonly FormField[], values: FormValues): FormValues {
+  return requestBody(fields, values, "").form;
+}
+
+/** The active-version error is shown only while the request form itself is. */
+export function showLookupError(canSubmit: boolean, answered: boolean, error: string): string {
+  return canSubmit && !answered ? error : "";
+}
