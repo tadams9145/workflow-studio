@@ -1316,11 +1316,15 @@ try {
 
   const requestsPosted = (from) =>
     answers.slice(from).filter((item) => item.method === "POST" && /\/requests$/.test(item.path));
-  /** Starts an identity switch without waiting for its outcome. */
+  /**
+   * Starts an identity switch without waiting for its outcome. The moment it is confirmed is
+   * marked in the request log: from there on only the switch may leave the page.
+   */
   const startSwitch = async (page, code) => {
     await button(page, "Switch fixture identity").click();
     const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
     await dialog.getByLabel("Fixture access code").fill(code);
+    requestLog.push({ page: page.id, confirmed: true });
     await button(dialog, "Use fixture identity").click();
     return dialog;
   };
@@ -1624,11 +1628,18 @@ try {
             .waitFor({ timeout: 30000 });
         await page.waitForTimeout(1500);
         const log = requestLog.slice(startedAt).filter((entry) => entry.page === page.id);
+        const confirmedAt = log.findIndex((entry) => entry.confirmed);
         const switchAt = log.indexOf(switchEntry);
         const reloadAt = log.findIndex((entry, index) => index > switchAt && entry.navigation);
-        assert.ok(switchAt >= 0 && reloadAt > switchAt, "the switch was sent, then the page reloaded");
+        assert.ok(confirmedAt >= 0 && switchAt > confirmedAt, "the switch was confirmed, then sent");
+        assert.ok(reloadAt > switchAt, "the page reloaded after the switch");
+        // Every request of any kind, the API's or not, from the moment the switch was confirmed
+        // until the page reloaded.
         assert.deepEqual(
-          log.slice(switchAt + 1, reloadAt).map((entry) => `${entry.method} ${entry.path}`),
+          log
+            .slice(confirmedAt + 1, reloadAt)
+            .filter((entry) => entry !== switchEntry)
+            .map((entry) => `${entry.method} ${entry.path}`),
           [],
           "nothing but the switch left the page once it began",
         );
