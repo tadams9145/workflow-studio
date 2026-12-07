@@ -58,10 +58,14 @@ from the New workflow dialog, runs its example cases, confirms the summary and
 submits. The release owner activates the version. A requester fills the request
 form and a reviewer decides in the review inbox. The steps below give the same
 journey through the local HTTP API, for scripts; use each role's signed-in
-session for the corresponding requests. In the scripted rehearsal only this
-needed the API: connecting blocks differently, removing a required block or
-changing the rule version a block pins, none of which the builder offers, and
-showing the Studio's own refusal behind a control the screen had disabled.
+session for the corresponding requests. The scripted rehearsal also uses the
+API. Through it the rehearsal creates a draft of no certified type as the
+developer; saves, tests and publishes a new rule version; reads the stored
+evidence it compares the screens with; and shows the Studio's own refusal
+behind a control the screen has disabled. The exported worker's request is
+approved through the SDK. Several of the changes the rehearsal tries have no
+control on the screens at all: connecting blocks differently, removing a
+required block, and changing the rule version a block pins.
 
 1. As the analyst, find Supplier onboarding review in
    `GET /api/workflow-types`. Read its form and starter cases at
