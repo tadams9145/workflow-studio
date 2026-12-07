@@ -118,15 +118,17 @@ for a run, or the original packet, decision body, and key for a review.
 Inspect existing records first and explicitly replay the identical write if
 needed. Diagnostics use SDK-owned messages and bounded identifiers.
 
-A first submission refused by the server, including `release_inactive`, is
-reported as `rejected` when the refusal establishes that the request was not
-recorded. Refusals that already leave admission uncertain, such as
-`certified_type_unavailable`, still report `unknown`. A submission marked as a
-recovery of an uncertain send that is refused before the saved result is
-recovered reports `unknown` and preserves the refusal's code, status, and
-message. A recovery with `idempotency_conflict` stays unknown because the key
-is stored with a different request body and the intended submission remains
-unresolved.
+The SDK uses a fixed list of refusal codes and the caller's recovery flag to
+classify the outcome. On a send without the flag, a refusal on that list, such
+as `release_inactive`, reports `rejected`. A `rejected` outcome means nothing
+was recorded only when that call was the first use of its key. The SDK cannot
+tell whether a key was used before and relies on the caller to mark a recovery.
+Refusals that already leave admission uncertain, such as
+`certified_type_unavailable`, still report `unknown`. A refused recovery
+reports `unknown` and preserves the refusal's code, status, and message. A
+recovery with `idempotency_conflict` stays unknown because the key is already
+held by another request, caller or child call, and the intended submission
+remains unresolved.
 
 After a lost answer, inspect run history. If you still need to recover the
 admission, resend the saved release, inputs, and key.
@@ -139,6 +141,21 @@ Use the same keyword argument with `await studio.submit_run(...)` or
 `workflow.submit(inputs, request_key=request_key, recovery=True)`. If recovery
 reports `unknown`, keep the key, avoid starting a fresh request, and check run
 history or retry the same submission later.
+Python's `run` and `start_run` require an explicit request key when
+`recovery=True`.
+
+For a decision or a Finance write, when a recovery reports `unknown`, act on
+the refusal's code and read the review or the case to learn what happened.
+Do not keep retrying a refusal that cannot clear.
+
+An exported worker whose request is refused for a reason that never clears
+reports unknown on every replay, and the worker has no command to give up its
+key.
+
+The human-review consumer starters resend a kept key without the recovery flag,
+so a refused resend reads as definite.
+
+There is no call that looks up what happened to a key.
 
 ## Pin a client to a published release
 
