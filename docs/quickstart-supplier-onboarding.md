@@ -53,9 +53,15 @@ The developer supplies the sample operations and the rule. The release owner
 approves them under a separate identity during demo setup. A new revision of the
 rule would need its own approval.
 
-The supplier journey below is available through the local HTTP API. The browser
-on this revision still uses pricing-specific screens for the certified workflow
-journey. Use each role's signed-in session for the corresponding requests.
+The Studio's typed screens now serve this type. An analyst starts the workflow
+from the New workflow dialog, runs its example cases, confirms the summary and
+submits. The release owner activates the version. A requester fills the request
+form and a reviewer decides in the review inbox. The steps below give the same
+journey through the local HTTP API, for scripts; use each role's signed-in
+session for the corresponding requests. In the scripted rehearsal only this
+needed the API: connecting blocks differently, removing a required block or
+changing the rule version a block pins, none of which the builder offers, and
+showing the Studio's own refusal behind a control the screen had disabled.
 
 1. As the analyst, find Supplier onboarding review in
    `GET /api/workflow-types`. Read its form and starter cases at
