@@ -99,6 +99,10 @@ with an SDK client signed in to read that run. The example checks the release
 and writes one row to a local SQLite inbox only if the reviewer approved the
 request, the documents are complete, and the route does not call for return.
 It returns `recorded` on the first write and `already_recorded` on a retry.
+A run still in progress returns `pending`. If the reviewer returns it, the
+consumer returns `returned`. If the reviewer approves a request with missing
+documents, the consumer returns `missing_documents` and writes no row.
+The example writes no supplier records or purchase orders.
 
 If an SDK submission loses its answer, check run history and keep the original
 release, inputs, and key. If the admission still needs recovery, use
@@ -106,10 +110,6 @@ release, inputs, and key. If the admission still needs recovery, use
 A first refusal such as `release_inactive` reports `rejected`. A refusal
 during recovery reports `unknown`. Keep the original key, avoid starting a
 fresh request, and check run history or retry with the same key later.
-A run still in progress returns `pending`. If the reviewer returns it, the
-consumer returns `returned`. If the reviewer approves a request with missing
-documents, the consumer returns `missing_documents` and writes no row.
-The example writes no supplier records or purchase orders.
 
 [`build_bundle.py`](../examples/supplier_onboarding/build_bundle.py) builds the
 starter from the same pack Studio offers. The registry, spend threshold, and AI
