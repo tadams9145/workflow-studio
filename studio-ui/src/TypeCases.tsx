@@ -342,8 +342,9 @@ export function TypeCases({
   useEffect(() => {
     const current = ++sequence.current;
     const chain = bind();
-    // The read belongs to this panel and this revision only: closing the panel ends it, so a
-    // late answer never touches what another panel or another revision holds.
+    // The read belongs to this panel and this revision only. A panel is made afresh for each
+    // revision, and a late answer to a closed panel changes nothing: its state is gone, and it
+    // only looks up the edits held for its own revision, never dropping any.
     const live = () => current === sequence.current && chain.holds();
     setState(null);
     setError("");
@@ -363,10 +364,6 @@ export function TypeCases({
         if (readRefused(failure)) setUnreadable(true);
         else setError(refusal(failure).message);
       });
-    return () => {
-      // Closing the panel ends its read.
-      sequence.current += 1;
-    };
     // Read once for each revision; the slot is looked at when the answer arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bind, workflowId, revision]);
