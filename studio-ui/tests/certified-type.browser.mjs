@@ -159,8 +159,10 @@ async function signIn(signedIn, drop = () => false, { sessionDelay = 0 } = {}) {
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) {
       // Each time the page asks for a whole new document, as on a reload. A change of the
-      // address's hash alone asks for nothing.
+      // address's hash alone asks for nothing. Every other request outside the API, a script,
+      // a style or the API reference's own document, is logged too, as it is sent.
       if (request.isNavigationRequest()) requestLog.push({ page: id, navigation: true, url: url.href });
+      else requestLog.push({ page: id, asset: true, method: request.method(), path: url.pathname });
       const asset = url.pathname === "/" ? "/index.html" : url.pathname;
       return route.fulfill({
         path: fromHere(`../dist${asset}`),
@@ -931,7 +933,7 @@ try {
     await page.context().close();
   });
 
-  await part("a restored request whose retry is refused starts anew from its own values", async () => {
+  await part("a restored request whose retry is refused stays the same request", async () => {
     const page = await signIn("requester");
     await page.goto(`${origin}/#/workflows/ticket-desk`);
     const panel = () =>
@@ -956,10 +958,12 @@ try {
       body: { code: "rule_unapproved", message: "A rule this workflow uses is not approved." },
     }));
     await panel().getByRole("alert").getByText("A rule this workflow uses is not approved.").waitFor({ timeout: 30000 });
-    await button(panel(), "Start a new request").click();
+    // The first send may have been accepted, so the refusal of its retry settles nothing.
+    assert.equal(await button(panel(), "Start a new request").count(), 0);
+    await button(panel(), "Retry same request").waitFor();
     const age = panel().getByRole("textbox", { name: "Age in minutes" });
     assert.equal(await age.inputValue(), "73");
-    assert.equal(await age.isEditable(), true);
+    assert.equal(await age.isDisabled(), true);
     await page.context().close();
   });
 
@@ -1310,58 +1314,6 @@ try {
     await page.context().close();
   });
 
-  await part("a request whose version is being looked up is never sent once its person has left", async () => {
-    const { page, panel } = await requestPage();
-    const from = answers.length;
-    const held = holdNext((item) => item.role === "requester" && lookup(item));
-    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("52");
-    await button(panel(), "Submit ticket review request").click();
-    await held.seen;
-    // Another person, who may also make requests, signs in on the same page.
-    await switchTo(page, "developer");
-    held.release();
-    await page.waitForTimeout(1500);
-    assert.equal(answers.slice(from).filter(requestSent("52")).length, 0, "nothing was sent");
-    await openDesk(page);
-    await assertEmptyForm(panel);
-    // The first person signs back in: nothing of theirs is held, and still nothing was sent.
-    await switchTo(page, "requester");
-    await openDesk(page);
-    await assertEmptyForm(panel);
-    assert.equal(answers.slice(from).filter((item) => item.method === "POST" && /\/requests$/.test(item.path)).length, 0);
-    await page.context().close();
-  });
-
-  for (const [ending, age, rewrite] of [
-    ["accepted", "53", undefined],
-    // Rewritten here: the Studio recorded the request, and its answer is lost on the way.
-    ["lost", "54", () => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } })],
-  ])
-    await part(`a sent request answered (${ending}) after its person left shows nothing to the next`, async () => {
-      const { page, panel } = await requestPage();
-      const from = answers.length;
-      const held = holdNext(requestSent(age));
-      await panel().getByRole("textbox", { name: "Age in minutes" }).fill(age);
-      await button(panel(), "Submit ticket review request").click();
-      const sent = await held.seen;
-      await switchTo(page, "developer");
-      const switched = answers.length;
-      held.release(rewrite);
-      await page.waitForTimeout(1500);
-      await openDesk(page);
-      await assertEmptyForm(panel);
-      assert.equal(await page.getByRole("region", { name: "Ticket review request status" }).count(), 0);
-      // Nothing more was sent for the first person after they left. The held request itself is
-      // logged when its answer is released, so it is not counted here.
-      const later = answers.slice(switched).filter((item) => item !== sent);
-      assert.equal(later.filter((item) => item.method === "POST" && /\/requests$/.test(item.path)).length, 0);
-      const runId = sent.body?.id;
-      if (runId)
-        assert.equal(later.filter((item) => item.path === `/api/runs/${runId}`).length, 0, "the run is not read for them");
-      assert.equal(answers.slice(from).filter(requestSent(age)).length, 1);
-      await page.context().close();
-    });
-
   const requestsPosted = (from) =>
     answers.slice(from).filter((item) => item.method === "POST" && /\/requests$/.test(item.path));
   /** Starts an identity switch without waiting for its outcome. */
@@ -1424,30 +1376,15 @@ try {
     const posted = requestsPosted(from);
     assert.equal(posted.length, 1);
     assert.equal(posted[0].sent.form.age_minutes, "56");
-    await page.context().close();
-  });
-
-  await part("2a: a lookup started by one person sends nothing more once another signs in", async () => {
-    const { page, panel } = await requestPage();
-    const from = answers.length;
-    const held = holdNext((item) => item.role === "requester" && lookup(item));
-    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("58");
-    await button(panel(), "Submit ticket review request").click();
-    const heldRecord = await held.seen;
-    const theirs = heldRecord.csrf;
-    await switchTo(page, "developer");
-    const switched = answers.length;
-    held.release(withoutStatus);
-    await answered((item) => item === heldRecord, switched);
-    await page.waitForTimeout(1500);
-    const later = answers.slice(switched).filter((item) => item !== heldRecord);
-    assert.deepEqual(later.filter(governanceRead).map((item) => item.path), [], "no governance read");
-    assert.equal(requestsPosted(from).length, 0, "nothing was sent");
-    assert.deepEqual(
-      later.filter((item) => item.csrf === theirs).map((item) => `${item.method} ${item.path}`),
-      [],
-      "no request carried the first person's token after they left",
-    );
+    // The form comes back while the next lookup has not answered: the older failure is not
+    // shown there either, because it was never the latest lookup's answer.
+    const next = holdNext((item) => item.role === "requester" && lookup(item));
+    await button(status, "Start a new request").click();
+    await next.seen;
+    await panel().getByRole("textbox", { name: "Age in minutes" }).waitFor();
+    await page.waitForTimeout(500);
+    assert.equal(await page.getByText("Unable to check the active ticket review version.").count(), 0);
+    next.release();
     await page.context().close();
   });
 
@@ -1513,27 +1450,84 @@ try {
     await page.context().close();
   });
 
-  await part("2: a success answer that is not a run leaves the request unknown, retried with its key", async () => {
+  for (const [what, age, rewrite] of [
+    ["no run at all", "64", () => ({ status: 202, body: null })],
+    // A run's shape, with a status no run has.
+    ["a status no run has", "67", (answer) => ({ status: 202, body: { ...answer.body, status: "accepted_soon" } })],
+    ["an id that is only spaces", "68", (answer) => ({ status: 202, body: { ...answer.body, id: "   " } })],
+  ])
+    await part(`2: a success answer that is not a run (${what}) leaves the request unknown, retried with its key`, async () => {
+      const { page, panel } = await requestPage();
+      const from = answers.length;
+      const held = holdNext(requestSent(age));
+      await panel().getByRole("textbox", { name: "Age in minutes" }).fill(age);
+      await button(panel(), "Submit ticket review request").click();
+      await held.seen;
+      // Rewritten here: the Studio recorded the request, and the page is given 202 with an
+      // answer that is not a run.
+      held.release(rewrite);
+      await panel()
+        .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+        .waitFor({ timeout: 30000 });
+      assert.equal(await page.getByRole("region", { name: "Ticket review request status" }).count(), 0);
+      assert.equal(await button(panel(), "Submit ticket review request").count(), 0);
+      assert.equal(await button(panel(), "Start a new request").count(), 0);
+      assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).isDisabled(), true);
+      await button(panel(), "Retry same request").click();
+      await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+      const posted = requestsPosted(from);
+      assert.equal(posted.length, 2);
+      assert.deepEqual(posted[1].sent, posted[0].sent);
+      assert.equal(posted[1].sent.idempotency_key, posted[0].sent.idempotency_key);
+      assert.equal(posted[1].body.id, posted[0].original.id, "the retry answered with the run first started");
+      await page.context().close();
+    });
+
+  await part("2: a refused retry leaves the request unknown; a later retry finds the one run", async () => {
     const { page, panel } = await requestPage();
     const from = answers.length;
-    const held = holdNext(requestSent("64"));
-    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("64");
+    const age = "69";
+    const runsBefore = new Set((await studio("requester", "GET", "/api/runs")).body.map((item) => item.id));
+    const lost = holdNext(requestSent(age));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill(age);
     await button(panel(), "Submit ticket review request").click();
-    await held.seen;
-    // Rewritten here: the Studio recorded the request, but the page is given 202 with no run.
-    held.release(() => ({ status: 202, body: null }));
+    await lost.seen;
+    // Rewritten here: the Studio recorded the request and started its run; the answer is lost.
+    lost.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await button(panel(), "Retry same request").waitFor({ timeout: 30000 });
+    // Written here: the retry is refused for permission before the Studio looks the key up, as
+    // it would be while the person's submit permission is withdrawn.
+    instead.push({
+      used: false,
+      test: (item) => item.method === "POST" && /\/requests$/.test(item.path) && item.sent?.form?.age_minutes === age,
+      answer: { status: 403, body: { code: "permission_denied", message: "This identity may not submit requests." } },
+    });
+    await button(panel(), "Retry same request").click();
+    // The refusal's own words, as the page gives them for this code.
     await panel()
-      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+      .getByRole("alert")
+      .getByText("Your role cannot do this. The server checks current permissions.")
       .waitFor({ timeout: 30000 });
+    // Still the same request, kept with its key: only a retry is offered.
+    assert.equal(await button(panel(), "Start a new request").count(), 0);
     assert.equal(await button(panel(), "Submit ticket review request").count(), 0);
     assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).isDisabled(), true);
+    // The permission is back: the same request finds the run its first send started.
     await button(panel(), "Retry same request").click();
-    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
-    const posted = requestsPosted(from);
-    assert.equal(posted.length, 2);
-    assert.deepEqual(posted[1].sent, posted[0].sent);
-    assert.equal(posted[1].sent.idempotency_key, posted[0].sent.idempotency_key);
-    assert.equal(posted[1].body.id, posted[0].original.id, "the retry answered with the run first started");
+    const status = page.getByRole("region", { name: "Ticket review request status" });
+    await status.waitFor({ timeout: 30000 });
+    const sends = answers.slice(from).filter(requestSent(age));
+    assert.equal(sends.length, 3);
+    assert.ok(sends.every((item) => item.sent.idempotency_key === sends[0].sent.idempotency_key));
+    const runId = sends[0].original.id;
+    assert.equal(sends[2].body.id, runId);
+    await status.getByText(`Run ${runId}`).waitFor();
+    const runs = await studio("requester", "GET", "/api/runs");
+    assert.deepEqual(
+      runs.body.filter((item) => !runsBefore.has(item.id)).map((item) => item.id),
+      [runId],
+      "exactly one run",
+    );
     await page.context().close();
   });
 
@@ -1638,7 +1632,7 @@ try {
           [],
           "nothing but the switch left the page once it began",
         );
-        const after = log.slice(reloadAt + 1).filter((entry) => !entry.navigation);
+        const after = log.slice(reloadAt + 1).filter((entry) => !entry.navigation && !entry.asset);
         assert.ok(after.some(isSessionRead), "the reloaded page read its session");
         const later = after.filter((entry) => !isSessionRead(entry));
         // An empty recording proves nothing, so it fails.
@@ -1670,14 +1664,6 @@ try {
   };
 
   await switchDuring({
-    name: "a typed request",
-    role: "requester",
-    held: (item) => item.method === "POST" && /\/requests$/.test(item.path) && item.sent?.form?.age_minutes === "71",
-    trigger: (page) => askFor(page, "71"),
-    outcome: "accepted",
-    releaseFirst: true,
-  });
-  await switchDuring({
     name: "a status poll",
     role: "requester",
     held: (item) => item.method === "GET" && /^\/api\/runs\/run_[a-z0-9]+$/.test(item.path),
@@ -1692,17 +1678,6 @@ try {
     trigger: openDraft,
     outcome: "unreadable",
     releaseFirst: true,
-  });
-  await switchDuring({
-    name: "a rehearsal",
-    role: "analyst",
-    held: (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
-    trigger: async (page) => {
-      await openDraft(page);
-      await button(page, "Run cases").click();
-    },
-    outcome: "network",
-    releaseFirst: false,
   });
   await switchDuring({
     name: "a builder validation",
@@ -1766,6 +1741,223 @@ try {
     releaseFirst: true,
   });
 
+  // ---- An identity switch does not begin while the person holds work a reload would lose ----
+
+  const WAITING =
+    "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch.";
+  const EDITS = "Your example case changes have not been run. Run or discard them before you switch.";
+  /**
+   * Confirms a switch with `code` and checks that it did not begin: the dialog stays open and
+   * says `told`, nothing at all leaves the page, and the page does not reload. Closes the dialog.
+   */
+  const switchRefusedWhileHeld = async (page, code, told) => {
+    const startedAt = requestLog.length;
+    const dialog = await startSwitch(page, code);
+    await dialog.getByRole("alert").getByText(told, { exact: true }).waitFor({ timeout: 30000 });
+    await page.waitForTimeout(1500);
+    assert.equal(await dialog.isVisible(), true, "the dialog stays open");
+    // The gate stays open, so reads the page was already making go on; the switch itself is
+    // never sent, and the page does not reload.
+    assert.deepEqual(
+      requestLog
+        .slice(startedAt)
+        .filter((entry) => entry.page === page.id && (entry.navigation || isSwitch(entry)))
+        .map((entry) => (entry.navigation ? "reload" : `${entry.method} ${entry.path}`)),
+      [],
+      "the switch was not sent and the page did not reload",
+    );
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+  };
+  /** Confirms a switch to `role` and waits until the reloaded page shows them. */
+  const switchAndReload = async (page, role) => {
+    const startedAt = requestLog.length;
+    await startSwitch(page, `synthetic-${role}-switch`);
+    await page.locator(".identity-label").getByText(role, { exact: true }).waitFor({ timeout: 30000 });
+    const log = requestLog.slice(startedAt).filter((entry) => entry.page === page.id);
+    const switchAt = log.findIndex(isSwitch);
+    assert.ok(switchAt >= 0, "the switch was sent");
+    assert.ok(log.slice(switchAt + 1).some((entry) => entry.navigation), "the page reloaded");
+  };
+  const runsNow = async () =>
+    new Set((await studio("requester", "GET", "/api/runs")).body.map((item) => item.id));
+
+  for (const [what, code] of [
+    ["a wrong code", "synthetic-nobody-at-all"],
+    ["a correct code", "synthetic-developer-switch"],
+  ])
+    await part(`1: a switch with ${what} does not begin while a typed request has no answer`, async () => {
+      const before = await runsNow();
+      const { page, panel } = await requestPage();
+      const from = answers.length;
+      const age = what === "a wrong code" ? "74" : "75";
+      const held = holdNext((item) => item.page === page.id && requestSent(age)(item));
+      await panel().getByRole("textbox", { name: "Age in minutes" }).fill(age);
+      await button(panel(), "Submit ticket review request").click();
+      await held.seen;
+      await switchRefusedWhileHeld(page, code, WAITING);
+      // The same form, still waiting for the same request; no second submit is offered.
+      await panel().getByText("Submitting the request for review…").waitFor();
+      assert.equal(await panel().getByRole("button", { name: "Submit ticket review request", disabled: false }).count(), 0);
+      assert.equal(await panel().getByRole("textbox", { name: "Age in minutes" }).inputValue(), age);
+      held.release();
+      const status = page.getByRole("region", { name: "Ticket review request status" });
+      await status.waitFor({ timeout: 30000 });
+      assert.equal(requestsPosted(from).length, 1, "one request in all");
+      const after = [...(await runsNow())].filter((id) => !before.has(id));
+      assert.equal(after.length, 1, "exactly one run");
+      // Answered: nothing is held now, so the switch begins and the page reloads.
+      if (what === "a correct code") await switchAndReload(page, "developer");
+      await page.context().close();
+    });
+
+  await part("1: a switch does not begin while a typed request's outcome is unknown, or while its version is looked up", async () => {
+    const before = await runsNow();
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    // From the moment Submit is pressed, before the request itself is sent.
+    const lookingUp = holdNext((item) => item.page === page.id && lookup(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("76");
+    await button(panel(), "Submit ticket review request").click();
+    await lookingUp.seen;
+    await switchRefusedWhileHeld(page, "synthetic-developer-switch", WAITING);
+    // The request is sent once its version is known; its answer is lost on the way.
+    const lost = holdNext((item) => item.page === page.id && requestSent("76")(item));
+    lookingUp.release();
+    await lost.seen;
+    // Rewritten here: the Studio recorded the request, and its answer is lost.
+    lost.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await button(panel(), "Retry same request").waitFor({ timeout: 30000 });
+    await switchRefusedWhileHeld(page, "synthetic-developer-switch", WAITING);
+    await button(panel(), "Retry same request").click();
+    await page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+    assert.equal(requestsPosted(from).length, 2);
+    assert.equal([...(await runsNow())].filter((id) => !before.has(id)).length, 1, "exactly one run");
+    await switchAndReload(page, "developer");
+    await page.context().close();
+  });
+
+  const casePanel = (page) =>
+    page.locator("section", { has: page.getByRole("heading", { name: "Example cases", exact: true }) });
+  const firstCaseAge = (page) =>
+    casePanel(page).getByRole("group", { name: "Case 1", exact: true }).getByRole("textbox", { name: "Age in minutes" });
+
+  await part("1: a switch does not begin while case edits are unrun; discarding them lets it", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await firstCaseAge(page).waitFor({ timeout: 30000 });
+    const was = await firstCaseAge(page).inputValue();
+    await firstCaseAge(page).fill("86");
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor();
+    await switchRefusedWhileHeld(page, "synthetic-developer-switch", EDITS);
+    // Still there after the refusal, on this view and after another.
+    assert.equal(await firstCaseAge(page).inputValue(), "86");
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await firstCaseAge(page).waitFor({ timeout: 30000 });
+    assert.equal(await firstCaseAge(page).inputValue(), "86");
+    await switchRefusedWhileHeld(page, "synthetic-developer-switch", EDITS);
+    await button(casePanel(page), "Discard case changes").click();
+    assert.equal(await firstCaseAge(page).inputValue(), was);
+    assert.equal(await casePanel(page).getByText("Cases changed. Run them again to update results.").count(), 0);
+    await switchAndReload(page, "developer");
+    await page.context().close();
+  });
+
+  await part("1: a switch does not begin while a rehearsal has no answer", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await button(casePanel(page), "Run cases").waitFor({ timeout: 30000 });
+    // The cases as saved, with no edits: only the rehearsal itself is held.
+    const rehearsal = holdNext(
+      (item) => item.page === page.id && item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
+    );
+    await button(casePanel(page), "Run cases").click();
+    await rehearsal.seen;
+    await switchRefusedWhileHeld(page, "synthetic-developer-switch", WAITING);
+    rehearsal.release();
+    await casePanel(page).getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
+    await switchAndReload(page, "developer");
+    await page.context().close();
+  });
+
+  await part("1: a switch with nothing held begins at once and reloads the page", async () => {
+    const { page, panel } = await requestPage();
+    // A form that is only open, with a value typed and not submitted, holds nothing.
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("77");
+    await switchAndReload(page, "developer");
+    assert.equal(new URL(page.url()).hash, "#/reviews");
+    await page.context().close();
+  });
+
+  await part("7: a rehearsal answered after the person left and came back shows its results", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await firstCaseAge(page).waitFor({ timeout: 30000 });
+    const was = await firstCaseAge(page).inputValue();
+    await firstCaseAge(page).fill(was === "0" ? "1" : "0");
+    const rehearsal = holdNext(
+      (item) => item.page === page.id && item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
+    );
+    await button(casePanel(page), "Run cases").click();
+    await rehearsal.seen;
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await firstCaseAge(page).waitFor({ timeout: 30000 });
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor();
+    rehearsal.release();
+    // The rehearsal ran exactly these edits: once it answers, its results are shown here.
+    await casePanel(page)
+      .getByText("Cases changed. Run them again to update results.")
+      .waitFor({ state: "detached", timeout: 30000 });
+    await page.getByRole("region", { name: "Case results" }).waitFor({ timeout: 30000 });
+    // Put the case back as it was.
+    await firstCaseAge(page).fill(was);
+    await button(casePanel(page), "Run cases").click();
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    await page.context().close();
+  });
+
+  for (const [why, rewrite] of [
+    ["a server failure", () => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } })],
+    ["no answer", "network"],
+  ])
+    await part(`5: a switch that ends in ${why} reopens the dialog after the reload and says so`, async () => {
+      const page = await signIn("analyst");
+      await page.goto(`${origin}/#/workflows/ticket-desk`);
+      await page.locator(".identity-label").getByText("analyst", { exact: true }).waitFor({ timeout: 30000 });
+      const mine = (item) => item.page === page.id && isSwitch(item);
+      const sw = rewrite === "network" ? holdBefore(mine) : holdNext(mine);
+      await startSwitch(page, "synthetic-developer-switch");
+      await sw.seen;
+      sw.release(rewrite);
+      const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+      await dialog
+        .getByText("The switch could not be confirmed; the header shows who is signed in now.", { exact: true })
+        .waitFor({ timeout: 30000 });
+      // The header shows who the session says is signed in now.
+      const session = answers.filter((item) => item.page === page.id && item.method === "GET" && item.path === "/api/session").at(-1);
+      await page.locator(".identity-label").getByText(session.body.subject === "anonymous" ? "anonymous" : session.role, { exact: true }).waitFor();
+      assert.equal(new URL(page.url()).search, "", "the mark is gone from the address");
+      await page.context().close();
+    });
+
+  await part("4: a typed mark in the address opens no fixture dialog under hosted sign-in", async () => {
+    // Rewritten here: the session says sign-in is hosted, so fixture sign-in is not offered.
+    const page = await signIn("analyst");
+    const hosted = holdNext((item) => item.page === page.id && item.method === "GET" && item.path === "/api/session");
+    const opening = page.goto(`${origin}/?identity=refused#/reviews`);
+    await hosted.seen;
+    hosted.release((answer) => ({ body: { ...answer.body, fixture_sign_in: false, sign_in_mode: "entra" } }));
+    await opening;
+    await page.locator(".identity-label").waitFor({ timeout: 30000 });
+    await page.waitForTimeout(1000);
+    assert.equal(await page.getByRole("dialog", { name: "Switch synthetic identity" }).count(), 0);
+    assert.equal(await page.getByText("Enter a current fixture access code.").count(), 0);
+    assert.equal(new URL(page.url()).search, "", "the mark is gone from the address");
+    await page.context().close();
+  });
+
   await part("1: the identity label is shown only once the session has been read", async () => {
     for (const [role, label] of [["analyst", "analyst"], ["anonymous", "anonymous"]]) {
       const page = await signIn(role);
@@ -1821,30 +2013,71 @@ try {
       ["refused", "synthetic-nobody-at-all", "analyst"],
     ]) {
       const page = await signIn("analyst");
+      // Every screen each document of this page shows, from before its first paint: an observer
+      // installed before any of the page's own scripts runs is told of every change to the
+      // document and reports the screen it now shows. Reports outlive the reload.
+      const screens = [];
+      let watching = false;
+      let started = 0;
+      let arrived;
+      const reloadedShows = new Promise((resolve) => (arrived = resolve));
+      let firstDocument = null;
+      await page.exposeBinding("__screen", (_source, { doc, screen, label }) => {
+        if (!watching) {
+          firstDocument = doc;
+          return;
+        }
+        const last = screens.at(-1);
+        if (!last || last.doc !== doc || last.screen !== screen || last.label !== label)
+          screens.push({ doc, screen, label, at: Date.now() - started });
+        if (doc !== firstDocument && screen === "workspace" && label === expected) arrived();
+      });
+      await page.addInitScript(() => {
+        const doc = String(performance.timeOrigin);
+        const report = () => {
+          const heading = document.querySelector("main.loading-page h1")?.textContent ?? "";
+          const label = document.querySelector(".identity-label")?.textContent ?? "";
+          const screen =
+            heading === "Sign in to Workflow Studio"
+              ? "sign-in"
+              : heading === "Opening your workspace"
+                ? "opening"
+                : heading
+                  ? `other: ${heading}`
+                  : label
+                    ? "workspace"
+                    : "blank";
+          window.__screen({ doc, screen, label });
+        };
+        new MutationObserver(report).observe(document, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+        });
+        report();
+      });
       await page.goto(`${origin}/#/workflows/ticket-desk`);
       await page.locator(".identity-label").getByText("analyst", { exact: true }).waitFor({ timeout: 30000 });
-      // Watches, every 20 ms in the page itself, for the sign-in page and for the loading page.
-      const watch = async () =>
-        page.evaluate(() => {
-          window.__seen = window.__seen ?? [];
-          const tick = () => {
-            const text = document.body.innerText;
-            if (text.includes("Sign in to Workflow Studio")) window.__seen.push("sign-in");
-            if (text.includes("Opening your workspace")) window.__seen.push("opening");
-          };
-          setInterval(tick, 20);
-        });
-      const started = Date.now();
+      await page.waitForTimeout(300);
+      watching = true;
+      started = Date.now();
       await startSwitch(page, code);
-      // The reloaded page is a new document; watch it as soon as it exists.
-      await page.waitForEvent("domcontentloaded", { timeout: 30000 });
-      await watch().catch(() => undefined);
-      await page.locator(".identity-label").getByText(expected, { exact: true }).waitFor({ timeout: 30000 });
+      await within(reloadedShows, 30000, "the reloaded page to show who is signed in");
       const shown = Date.now() - started;
       await page.waitForTimeout(300);
-      const seen = await page.evaluate(() => [...new Set(window.__seen ?? [])]);
-      console.log(`reload after a switch ${outcome}: ${shown} ms to the label, screens seen ${JSON.stringify(seen)}`);
-      assert.equal(seen.includes("sign-in"), false, `${outcome}: no sign-in page flashes`);
+      const reloaded = screens.filter((item) => item.doc !== firstDocument);
+      const seen = reloaded.map((item) => `${item.screen}${item.label ? ` (${item.label})` : ""} +${item.at} ms`);
+      const left = reloaded[0]?.at;
+      console.log(
+        `reload after a switch ${outcome}: ${shown} ms from the click to the label; old screen until +${left} ms; then ${JSON.stringify(seen)}`,
+      );
+      assert.equal(screens.some((item) => item.screen === "sign-in"), false, `${outcome}: no sign-in page flashes`);
+      assert.deepEqual(
+        [...new Set(reloaded.map((item) => item.screen))].filter((screen) => !["blank", "opening", "workspace"].includes(screen)),
+        [],
+        `${outcome}: only the loading page comes between`,
+      );
       if (outcome === "refused")
         await page.getByRole("dialog", { name: "Switch synthetic identity" }).getByText("Enter a current fixture access code.").waitFor();
       await page.context().close();
