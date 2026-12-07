@@ -228,8 +228,85 @@ def check(pack: TypePack) -> None:
                 if choices and value not in choices:
                     raise ValueError("A case expects a value the workflow cannot report.")
             check_payload(list(kind.templates()[0].inputs), build(pack, case, _CHECKED_AT))
-        except (ValueError, KeyError, TypeError):
+        except ValueError:
             raise ValueError(f"The {kind.id} pack's example cases do not fit its type.") from None
+        except (KeyError, TypeError) as error:
+            # A lookup or type failure, possibly in the pack's own code: say which.
+            raise ValueError(
+                f"The {kind.id} pack's example cases do not fit its type ({_error_type(error)})."
+            ) from None
+
+
+def _error_type(error: BaseException) -> str:
+    """The name of an exception's type, without running anything the exception defines."""
+    try:
+        name = type.__getattribute__(type(error), "__name__")
+    except Exception:
+        return "an exception"
+    return name if isinstance(name, str) else "an exception"
+
+
+def _type_id(pack: Any) -> str | None:
+    """A pack's certified type ID when it can be read safely, else None."""
+    try:
+        kind = object.__getattribute__(pack, "descriptor")
+        value = kind.__dict__.get("id")
+    except Exception:
+        return None
+    return value if type(value) is str else None
+
+
+def _named(error: BaseException, kind: str | None) -> str | None:
+    """The message of a refusal check() made for this pack, which already names it."""
+    if kind is None or type(error) is not ValueError:
+        return None
+    try:
+        message = str(error.args[0]) if len(error.args) == 1 else ""
+    except Exception:
+        return None
+    return message if message.startswith(f"The {kind} ") else None
+
+
+def _fault(
+    module: str | None, pack: Any, error: BaseException, *, loading: bool = False
+) -> PackFault:
+    """A fault for one pack module that names it, and its type when that can be read."""
+    if isinstance(error, PackFault):
+        return error
+    what = _error_type(error)
+    if module is None:
+        return PackFault(f"The shipped certified types could not be compared ({what}).")
+    if loading:
+        return PackFault(f"The module packs.{module} could not be loaded ({what}).")
+    kind = _type_id(pack)
+    named = _named(error, kind)
+    if named is not None:
+        return PackFault(named)
+    if kind is None:
+        return PackFault(f"The module packs.{module} failed its check ({what}).")
+    return PackFault(f"The {kind} pack in packs.{module} failed its check ({what}).")
+
+
+def _load(package: Any, module: str) -> TypePack:
+    """Import one pack module and check its pack; any failure is a fault naming it."""
+    pack: Any = None
+    try:
+        loaded = import_module(f"{package.__name__}.{module}")
+    except Exception as error:
+        raise _fault(module, None, error, loading=True) from None
+    try:
+        pack = getattr(loaded, "PACK", None)
+        if not isinstance(pack, TypePack):
+            raise PackFault(f"The module packs.{module} must define PACK as a type pack.")
+        check(pack)
+        # The registry reads these for every pack; read them here so a failure is named.
+        kind = pack.descriptor
+        kind.pin()
+        for operation in pack.operations:
+            digest(operation)
+    except Exception as error:
+        raise _fault(module, pack, error) from None
+    return pack
 
 
 @cache
@@ -239,72 +316,64 @@ def _registry() -> tuple[tuple[TypePack, ...], dict[TypePin, TypePack]]:
 
     found: list[tuple[str, TypePack]] = []
     for module in sorted(iter_modules(package.__path__), key=lambda item: item.name):
-        try:
-            loaded = import_module(f"{package.__name__}.{module.name}")
-        except Exception as error:
-            raise PackFault(
-                f"The module packs.{module.name} could not be loaded ({type(error).__name__})."
-            ) from None
-        pack = getattr(loaded, "PACK", None)
-        if not isinstance(pack, TypePack):
-            raise PackFault(f"The module packs.{module.name} must define PACK as a type pack.")
-        try:
-            check(pack)
-        except Exception as error:
-            # check() names the pack in each refusal it makes. Anything else came from the
-            # pack's own code, so name the pack and the kind of failure, never its details.
-            named = isinstance(error, ValueError) and f"The {pack.descriptor.id} " in str(error)
-            raise PackFault(
-                str(error)
-                if named
-                else f"The {pack.descriptor.id} pack in packs.{module.name} failed its check "
-                f"({type(error).__name__})."
-            ) from None
-        found.append((module.name, pack))
-    by_id: dict[str, str] = {}
-    by_workflow: dict[str, str] = {}
-    for name, pack in found:
-        kind = pack.descriptor
-        if kind.id in by_id:
-            raise PackFault(
-                f"The modules packs.{by_id[kind.id]} and packs.{name} both define the "
-                f"certified type {kind.id}."
-            )
-        by_id[kind.id] = name
-        if kind.workflow_id is not None:
-            if kind.workflow_id in by_workflow:
+        found.append((module.name, _load(package, module.name)))
+    current: tuple[str | None, Any] = (None, None)
+    try:
+        by_id: dict[str, str] = {}
+        by_workflow: dict[str, str] = {}
+        for name, pack in found:
+            current = (name, pack)
+            kind = pack.descriptor
+            if kind.id in by_id:
                 raise PackFault(
-                    f"The {by_workflow[kind.workflow_id]} and {kind.id} types both reserve "
-                    f"the workflow ID {kind.workflow_id}."
+                    f"The modules packs.{by_id[kind.id]} and packs.{name} both define the "
+                    f"certified type {kind.id}."
                 )
-            by_workflow[kind.workflow_id] = kind.id
-    shipped = {kind.workflow_id: kind.pin() for kind in builtin()}
-    for _name, pack in found:
-        kind = pack.descriptor
-        if kind.workflow_id is not None and shipped.get(kind.workflow_id) != kind.pin():
-            raise PackFault(
-                f"The {kind.id} type differs from the copy the SDK ships, so run "
-                "scripts/build_certified_types.py to regenerate that copy."
-            )
-    documents: dict[Any, tuple[str, str]] = {}
-    for _name, pack in found:
-        kind = pack.descriptor
-        for operation in pack.operations:
-            first, seen = documents.setdefault(operation.id, (kind.id, digest(operation)))
-            if seen != digest(operation):
+            by_id[kind.id] = name
+            if kind.workflow_id is not None:
+                if kind.workflow_id in by_workflow:
+                    raise PackFault(
+                        f"The {by_workflow[kind.workflow_id]} and {kind.id} types both reserve "
+                        f"the workflow ID {kind.workflow_id}."
+                    )
+                by_workflow[kind.workflow_id] = kind.id
+        current = (None, None)
+        shipped = {kind.workflow_id: kind.pin() for kind in builtin()}
+        for name, pack in found:
+            current = (name, pack)
+            kind = pack.descriptor
+            if kind.workflow_id is not None and shipped.get(kind.workflow_id) != kind.pin():
                 raise PackFault(
-                    f"The {first} and {kind.id} types define the operation {operation.id} "
-                    "differently."
+                    f"The {kind.id} type differs from the copy the SDK ships, so run "
+                    "scripts/build_certified_types.py to regenerate that copy."
                 )
-        for rule in pack.rules:
-            first, seen = documents.setdefault((rule.id, rule.version), (kind.id, rule.digest))
-            if seen != rule.digest:
-                raise PackFault(
-                    f"The {first} and {kind.id} types define version {rule.version} of the "
-                    f"rule {rule.id} differently."
-                )
-    offered = tuple(pack for _name, pack in found)
-    return offered, {pack.descriptor.pin(): pack for pack in offered}
+        documents: dict[Any, tuple[str, str]] = {}
+        for name, pack in found:
+            current = (name, pack)
+            kind = pack.descriptor
+            for operation in pack.operations:
+                first, seen = documents.setdefault(operation.id, (kind.id, digest(operation)))
+                if seen != digest(operation):
+                    raise PackFault(
+                        f"The {first} and {kind.id} types define the operation {operation.id} "
+                        "differently."
+                    )
+            for rule in pack.rules:
+                key = (rule.id, rule.version)
+                first, seen = documents.setdefault(key, (kind.id, rule.digest))
+                if seen != rule.digest:
+                    raise PackFault(
+                        f"The {first} and {kind.id} types define version {rule.version} of the "
+                        f"rule {rule.id} differently."
+                    )
+        offered = tuple(pack for _name, pack in found)
+        pins: dict[TypePin, TypePack] = {}
+        for name, pack in found:
+            current = (name, pack)
+            pins[pack.descriptor.pin()] = pack
+    except Exception as error:
+        raise _fault(current[0], current[1], error) from None
+    return offered, pins
 
 
 def validate() -> None:

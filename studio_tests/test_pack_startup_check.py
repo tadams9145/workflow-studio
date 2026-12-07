@@ -107,6 +107,57 @@ def test_an_unnamed_value_error_from_a_pack_is_named(ship, monkeypatch):
     _fault("The ticket-review pack in packs.ticket failed its check (ValueError).")
 
 
+class _RaisingModule:
+    @property
+    def PACK(self) -> Any:  # noqa: N802 (the attribute every pack module defines)
+        raise RuntimeError("synthetic failure reading PACK")
+
+
+class _PinFails(CertifiedType):
+    def pin(self) -> Any:
+        raise RuntimeError("synthetic failure building the pin")
+
+
+def _quiet(message: str) -> None:
+    with pytest.raises(type_packs.PackFault) as refused:
+        type_packs.validate()
+    assert str(refused.value) == message
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+def test_reading_pack_from_a_module_that_raises_is_named(ship):
+    ship({"faulty": _RaisingModule()})
+    _quiet("The module packs.faulty failed its check (RuntimeError).")
+
+
+def test_a_pack_with_no_descriptor_is_named_by_its_module(ship):
+    ship({"faulty": SimpleNamespace(PACK=replace(sample_type.PACK, descriptor=None))})
+    _quiet("The module packs.faulty failed its check (AttributeError).")
+
+
+def test_a_descriptor_whose_pin_raises_is_named(ship):
+    descriptor = _PinFails.model_validate(sample_type.TYPE.document())
+    ship({"ticket": SimpleNamespace(PACK=replace(sample_type.PACK, descriptor=descriptor))})
+    _quiet("The ticket-review pack in packs.ticket failed its check (RuntimeError).")
+
+
+def test_a_type_error_from_the_pack_s_own_code_gives_its_type(ship):
+    def build_input(form: Any, now: str) -> dict[str, Any]:
+        raise TypeError("synthetic type failure inside the pack")
+
+    ship({"ticket": SimpleNamespace(PACK=replace(sample_type.PACK, build_input=build_input))})
+    _quiet("The ticket-review pack's example cases do not fit its type (TypeError).")
+
+
+def test_a_failure_while_comparing_the_packs_is_a_fault(ship, monkeypatch):
+    def builtin() -> Any:
+        raise RuntimeError("synthetic failure listing the shipped types")
+
+    monkeypatch.setattr(type_packs, "builtin", builtin)
+    ship({"ticket": sample_type})
+    _quiet("The shipped certified types could not be compared (RuntimeError).")
+
+
 def test_a_pack_that_does_not_fit_its_type_is_named(ship):
     pack = replace(sample_type.PACK, cases=sample_type.PACK.cases[:2])
     ship({"ticket": SimpleNamespace(PACK=pack)})
