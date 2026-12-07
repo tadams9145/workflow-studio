@@ -30,6 +30,7 @@ import {
 import { cannotOpen, readRefused, refusal } from "./type-refusals";
 import { SendStopped, type SignIn } from "./held-work";
 import {
+  carryCaseEdits,
   caseEditGeneration,
   heldCaseEdits,
   HeldWork,
@@ -356,13 +357,9 @@ export function TypeCases({
     readCases(chain.api, workflowId, revision)
       .then((next) => {
         if (!live()) return;
-        // Edits held for an earlier revision can no longer be shown or run anywhere, so they
-        // are let go; edits for a later revision are never touched by this read.
-        const earlier = held?.get();
-        if (held && earlier && earlier.revision < revision)
-          releaseCaseEdits(held, earlier.generation, earlier.revision);
-        // Edits made before the person left this view come back, still to be run.
-        const kept = held && heldCaseEdits(held, revision);
+        // Edits made before the person left this view come back, still to be run; edits made
+        // to an earlier revision, before the draft was saved again, are carried to this one.
+        const kept = held && carryCaseEdits(held, revision);
         if (kept) {
           setState(next);
           setCases(kept);

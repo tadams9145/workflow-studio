@@ -360,3 +360,29 @@ test("a form takes a settled answer out of held work only while no identity dial
   ])
     assert.equal(ui.takesAnswer(open, false), false, open?.state ?? "nothing");
 });
+
+test("edits held for an earlier revision are carried to the newer one as new edits", () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:analyst", ui.casesSlot("ticket-desk"));
+  const edited = [{ name: "a", form: { age_minutes: "86" } }];
+  ui.holdCaseEdits(slot, 2, edited);
+  const before = ui.caseEditGeneration(slot);
+  // Read for revision 3: the edits are now held for it, under a new generation.
+  assert.deepEqual(ui.carryCaseEdits(slot, 3), edited);
+  assert.equal(slot.get().revision, 3);
+  assert.notEqual(ui.caseEditGeneration(slot), before);
+  // An action started from the earlier generation cannot clear them.
+  assert.equal(ui.releaseCaseEdits(slot, before, 2), false);
+  assert.deepEqual(ui.heldCaseEdits(slot, 3), edited);
+  assert.deepEqual(memory.holding(), { waiting: false, answered: false, edits: true });
+  // A read for the same revision gives them back unchanged; one for an earlier revision gets
+  // nothing and leaves them alone.
+  const now = ui.caseEditGeneration(slot);
+  assert.deepEqual(ui.carryCaseEdits(slot, 3), edited);
+  assert.equal(ui.caseEditGeneration(slot), now);
+  assert.equal(ui.carryCaseEdits(slot, 2), undefined);
+  assert.equal(slot.get().revision, 3);
+  // Nothing held: nothing to carry.
+  slot.drop();
+  assert.equal(ui.carryCaseEdits(slot, 4), undefined);
+});

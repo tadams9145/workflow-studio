@@ -383,6 +383,23 @@ export function releaseCaseEdits<C>(
 }
 
 /**
+ * The edits to show for this revision. Edits held for an earlier revision, made before the
+ * draft was saved again, are carried to this one: held again for it under a new generation,
+ * as if just made here, so an action started from the earlier ones cannot clear them. A
+ * workflow's type, and so the shape of its cases, cannot change between revisions. Edits held
+ * for a later revision are neither given nor touched.
+ */
+export function carryCaseEdits<C>(
+  slot: HeldSlot<HeldCaseEdits<C>>,
+  revision: number,
+): C[] | undefined {
+  const held = slot.get();
+  if (!held || held.revision > revision) return undefined;
+  if (held.revision < revision) holdCaseEdits(slot, revision, held.cases);
+  return held.cases;
+}
+
+/**
  * The edits held for this revision. Edits held for any other revision are neither given nor
  * dropped: a read for one revision never decides what happens to another's.
  */
