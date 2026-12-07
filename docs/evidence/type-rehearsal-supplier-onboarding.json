@@ -1,0 +1,205 @@
+{
+  "passed": 16,
+  "not_applicable": 0,
+  "failed": 0,
+  "steps": [
+    {
+      "number": 1,
+      "key": "starter",
+      "name": "The type's starter runs from a clean folder with local wheels only",
+      "status": "passed",
+      "files": [
+        "step01-starter.json"
+      ]
+    },
+    {
+      "number": 2,
+      "key": "build",
+      "name": "An analyst builds a separately named workflow of the type in the browser",
+      "status": "passed",
+      "files": [
+        "step02-result.json",
+        "step02-builder.png",
+        "step02-draft.json"
+      ]
+    },
+    {
+      "number": 3,
+      "key": "draft_refused",
+      "name": "AI text wired to the saved result is refused",
+      "status": "passed",
+      "files": [
+        "step03-result.json",
+        "step03-draft-saved.png",
+        "step03-refused-draft.json"
+      ]
+    },
+    {
+      "number": 4,
+      "key": "review_required",
+      "name": "A workflow with its review removed is refused",
+      "status": "passed",
+      "files": [
+        "step04-result.json",
+        "step04-no-review.png",
+        "step04-refused-draft.json"
+      ]
+    },
+    {
+      "number": 5,
+      "key": "uncertified",
+      "name": "An analyst cannot save a workflow that is not a certified type",
+      "status": "passed",
+      "files": [
+        "step05-result.json",
+        "step05-new-workflow-dialog.png",
+        "step05-read-only.png"
+      ]
+    },
+    {
+      "number": 6,
+      "key": "rehearse",
+      "name": "The analyst cannot confirm or submit before the gate is met, then rehearses an approval and a return, confirms the summary the Studio holds and submits, and has no way to activate",
+      "status": "passed",
+      "files": [
+        "step06-result.json",
+        "step06-cases-failing.png",
+        "step06-cases-passed.png",
+        "step06-submitted.png",
+        "step06-gate.json",
+        "step06-submitted-version.json"
+      ]
+    },
+    {
+      "number": 7,
+      "key": "rule",
+      "name": "A rule's author lacks the right to approve it, a workflow that uses the unapproved version is refused at submission, and a second person then approves it",
+      "status": "passed",
+      "files": [
+        "step07-result.json",
+        "step07-author-cannot-approve.png",
+        "step07-second-person-approves.png",
+        "step07-rule-approval.json"
+      ]
+    },
+    {
+      "number": 8,
+      "key": "activate",
+      "name": "A different person, the release owner, is shown the stored evidence and activates that exact version in the Studio",
+      "status": "passed",
+      "files": [
+        "step08-result.json",
+        "step08-evidence.png",
+        "step08-active.png",
+        "step08-activated-version.json"
+      ]
+    },
+    {
+      "number": 9,
+      "key": "approved",
+      "name": "A request is approved: the requester submits it and sees its status, a reviewer reads the packet and decides, and the run list and run details show the outcome",
+      "status": "passed",
+      "files": [
+        "step09-result.json",
+        "step09-request-awaiting-review.png",
+        "step09-review-packet.png",
+        "step09-decision-recorded.png",
+        "step09-request-outcome.png",
+        "step09-run-details.png",
+        "step09-run-rule-receipt.png",
+        "step09-run.json"
+      ]
+    },
+    {
+      "number": 10,
+      "key": "returned",
+      "name": "A request is returned: the requester submits it and sees its status, a reviewer reads the packet and decides, and the run list and run details show the outcome",
+      "status": "passed",
+      "files": [
+        "step10-result.json",
+        "step10-request-awaiting-review.png",
+        "step10-review-packet.png",
+        "step10-decision-recorded.png",
+        "step10-request-outcome.png",
+        "step10-run-details.png",
+        "step10-run-rule-receipt.png",
+        "step10-run.json"
+      ]
+    },
+    {
+      "number": 11,
+      "key": "deadline",
+      "name": "A requester and a reviewer see the whole time by which a request must be decided",
+      "status": "passed",
+      "files": [
+        "step11-result.json",
+        "step11-requester-deadline.png",
+        "step11-reviewer-deadline.png",
+        "step11-deadline.json"
+      ]
+    },
+    {
+      "number": 12,
+      "key": "draft_labelled",
+      "name": "A reviewer sees the scripted model's text labelled as an AI draft, and the saved result leaves it out",
+      "status": "passed",
+      "files": [
+        "step12-result.json",
+        "step12-draft-in-packet.png",
+        "step12-draft-left-out.png",
+        "step12-draft.json"
+      ]
+    },
+    {
+      "number": 13,
+      "key": "suspend",
+      "name": "A release owner suspends the active version: a new request is refused, a reviewer is refused before deciding and told why, and past runs stay readable",
+      "status": "passed",
+      "files": [
+        "step13-result.json",
+        "step13-suspended.png",
+        "step13-new-request-refused.png",
+        "step13-reviewer-refused.png",
+        "step13-request-on-hold.png",
+        "step13-past-run-approved.png",
+        "step13-past-run-approved-rule-receipt.png",
+        "step13-past-run-returned.png",
+        "step13-past-run-returned-rule-receipt.png",
+        "step13-suspension.json"
+      ]
+    },
+    {
+      "number": 14,
+      "key": "restore",
+      "name": "The release owner restores and activates the version again, and the waiting request is decided",
+      "status": "passed",
+      "files": [
+        "step14-result.json",
+        "step14-restored.png",
+        "step14-active-again.png",
+        "step14-decided-after-restore.png",
+        "step14-approved-after-restore.png"
+      ]
+    },
+    {
+      "number": 15,
+      "key": "download",
+      "name": "A developer downloads the active version's Python project",
+      "status": "passed",
+      "files": [
+        "step15-result.json",
+        "step15-integration.png",
+        "step15-project.zip"
+      ]
+    },
+    {
+      "number": 16,
+      "key": "worker",
+      "name": "The exported worker receives the approved result once",
+      "status": "passed",
+      "files": [
+        "step16-worker.json"
+      ]
+    }
+  ]
+}

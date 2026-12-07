@@ -46,7 +46,21 @@ Lane 3B added a rehearsal for a certified type of a stated shape and updated thi
 
 Lane 3B did not run the full gate. Its Ruff check and format check of the four Python files it touched found nothing.
 
-> **To be filled in by the lead after the final gate:** Python tests passed and skipped, and warnings; Studio JavaScript and client test counts; mypy source files; Ruff lint and format findings; the commit the gate ran on.
+The lead ran the full gate on `main` at `66b4c0d` on 7 December 2026, after lane 3B merged. Every part passed:
+
+| Final gate on `66b4c0d` | Result |
+| --- | ---: |
+| Python tests | 3,177 passed, 2 skipped, 22 warnings |
+| Studio JavaScript unit tests | 213 passed |
+| TypeScript client tests | 968 passed |
+| Headless browser checks | 13 of 13 passed |
+| mypy | 60 source files, no issues |
+| Ruff | 17 lint and 7 format findings, the same as the baseline |
+| Generated files | no drift in the certified types or the parity table; the client build equals the checked-in build |
+| Offline dependency check | passed |
+| Demo walk-through, six roles | 68 screenshots; no console error, page error or failed request |
+
+The two skipped tests need a pinned copy of a frontend audit tool that is not on this machine. The commits after `66b4c0d` add only these results and the two retained summaries named below.
 
 ## Acceptance checks
 
@@ -89,9 +103,9 @@ The workspace offers six identities. The type rehearsal signs in five roles in s
 
 The breakage check, `scripts/type_rehearsal_breakage_check.py` with `studio-ui/tests/type-rehearsal-breakage.browser.mjs`, tests the rehearsal itself. It runs the type rehearsal once as it is, which must pass, and once for each of thirty-five breakages. A breakage changes what the pages of one role show, by a script put into the page or by rewriting an answer on its way to the page. The Studio and the rehearsal's own reads of it are not changed. The rehearsal's own command line has no argument and reads no environment variable that turns a breakage on. Each breakage declares the step that must fail and the difference the rehearsal must report: always the region or control and the kind of difference, and, where the fault has them, the row, the cell and the values or the words a value must hold. A hidden region, for example, declares only its region and that it was not visible. A breakage is counted as caught only when its own report names something it changed (an empty line does not count), the named step fails and no other, the rehearsal reports the declared difference, and the run leaves no open port, no folder of its own and no secret in a kept file. A failure in the right region for another reason is not credited. The breakages are: the builder's block names replaced (`block-names-unnamed`); the analyst's summary hidden (`summary-replaced`) and its list items hidden under visible headings (`summary-items-hidden`); in the analyst's case evidence the outcome wrong, the reviewer action swapped, a failed row's reason removed and a second, false runner added; an alert on the analyst's cases saying the model decides; the release owner's summary hidden, the reviewer action swapped in the release owner's case evidence, a second, false author added, and an alert saying the evidence belongs to another release; in the reviewer's packet a field removed, the AI draft blank, the draft without its label, and an alert saying Already approved; the inbox row's submitter wrong; the packet header's state and expiry wrong; the deadline's date wrong on the requester's status, on the inbox row and in the packet, as three separate breakages; the decision buttons' captions reversed; a request field's caption changed; the run list's outcome and time wrong; the run summary's outcome and time wrong; the step history's review badge wrong; the saved result's values replaced; the rule explanation hidden; the requester not shown the reason for a return; an alert beside the on-hold sentence saying the request was cancelled; and, for a suspended version's run, the saved result's values replaced and the rule explanation hidden. In lane 3B all thirty-six runs were as they must be.
 
-> **To be filled in by the lead after the final gate:** the breakage check's result, its evidence path and the commit it ran on.
+In the lead's final gate on `66b4c0d` all 36 runs were as they must be, in 842 seconds: the unbroken rehearsal passed its 16 steps, and each of the 35 breakages failed at its named step with its declared difference and left nothing behind. The table is retained as [`evidence/type-rehearsal-breakage-table.json`](evidence/type-rehearsal-breakage-table.json). Each run's own evidence stayed on the lead's machine under `.demo-tmp/remediation/final-wave3/breakage`, which is not tracked.
 
-> **To be filled in by the lead after the final gate:** the pricing rehearsal's step count and evidence path; the type rehearsal's step count and evidence path; the commit both ran on.
+In the lead's final gate on `66b4c0d` the pricing rehearsal passed its seven steps and the type rehearsal passed its 16 steps for supplier onboarding, with none not applicable. Both closed loopback port 8790, and no kept file or log held the store key or an access code. The type rehearsal's list of steps and kept files is retained as [`evidence/type-rehearsal-supplier-onboarding.json`](evidence/type-rehearsal-supplier-onboarding.json). The screenshots, logs and downloaded projects of both rehearsals stayed on the lead's machine under `.demo-tmp/remediation/final-wave3`, which is not tracked. [`evidence/pricing-local-rehearsal.json`](evidence/pricing-local-rehearsal.json) is the earlier pricing record and was not regenerated.
 
 ## Product principles and independent review
 
