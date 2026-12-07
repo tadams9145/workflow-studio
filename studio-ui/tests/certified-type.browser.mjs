@@ -432,8 +432,9 @@ try {
     await caseGroup(1).waitFor({ timeout: 30000 });
     const age = () => caseGroup(1).getByRole("textbox", { name: "Age in minutes" });
     await age().fill("81");
-    const rehearsal = holdNext(
-      (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
+    // Held before the Studio has run or saved anything.
+    const rehearsal = holdBefore(
+      (item) => item.page === analyst.id && item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
     );
     await button(cases, "Run cases").click();
     await rehearsal.seen;
@@ -441,14 +442,25 @@ try {
     await goTo(analyst, "Builder");
     await caseGroup(1).waitFor({ timeout: 30000 });
     assert.equal(await age().inputValue(), "81");
-    // One rehearsal at a time: the reopened panel shows it running and offers nothing more.
+    // One rehearsal at a time: the reopened panel offers nothing that changes the cases.
     const running = cases.getByRole("button", { name: "Running cases…", exact: true });
     await running.waitFor({ timeout: 30000 });
-    assert.equal(await running.isDisabled(), true);
-    assert.equal(await age().isDisabled(), true);
-    assert.equal(await button(cases, "Discard case changes").isDisabled(), true);
-    assert.equal(await button(cases, "Add case").isDisabled(), true);
-    // The rehearsal answers: its results are shown here, without leaving again.
+    const controls = {
+      run: running,
+      add: button(cases, "Add case"),
+      discard: button(cases, "Discard case changes"),
+      confirm: button(cases, "I have read the summary and it does what I meant"),
+      submit: button(cases, "Submit for activation"),
+    };
+    for (const [name, control] of Object.entries(controls)) {
+      assert.equal(await control.count(), 1, `${name} is shown`);
+      assert.equal(await control.isDisabled(), true, `${name} is disabled`);
+    }
+    const fields = cases.locator(".pricing-case input, .pricing-case button[role=combobox], .pricing-case button");
+    assert.ok((await fields.count()) > 0);
+    for (const field of await fields.all()) assert.equal(await field.isDisabled(), true, "every case field is disabled");
+    // The rehearsal now reaches the Studio, which runs and saves it; its answer goes to the
+    // closed panel. This one reads the results and shows them, without leaving again.
     const from = answers.length;
     rehearsal.release();
     await answered((item) => item.path === "/api/workflows/ticket-desk/cases/test", from);
@@ -1842,6 +1854,81 @@ try {
       await page.context().close();
     });
 
+  const statusRegion = (page) => page.getByRole("region", { name: "Ticket review request status" });
+  const deskPanel = (page) =>
+    page.locator("section", { has: page.getByRole("heading", { name: "Ticket review request", exact: true }) });
+
+  await part("1: an acceptance that arrives while New workflow is open is still shown on return", async () => {
+    const before = await runsNow();
+    const page = await signIn("developer");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await deskPanel(page).getByRole("button", { name: "Submit ticket review request", disabled: false }).waitFor({ timeout: 30000 });
+    const from = answers.length;
+    const held = holdNext((item) => item.page === page.id && requestSent("91")(item));
+    await deskPanel(page).getByRole("textbox", { name: "Age in minutes" }).fill("91");
+    await button(deskPanel(page), "Submit ticket review request").click();
+    const first = await held.seen;
+    // New workflow is opened before the answer arrives, and a blank draft created after.
+    await button(page, "New workflow").click();
+    const dialog = page.getByRole("dialog", { name: "New workflow" });
+    await dialog.getByRole("radio", { name: "Blank workflow" }).check();
+    const id = `side-flow-${Date.now().toString(36)}`;
+    await dialog.getByLabel("Workflow name").fill("Side flow");
+    await dialog.getByLabel("Workflow ID").fill(id);
+    const arrivedAt = answers.length;
+    held.release();
+    await answered((item) => item === first || (item.page === page.id && requestSent("91")(item)), arrivedAt);
+    await page.waitForTimeout(800);
+    await button(dialog, "Create draft").click();
+    await dialog.waitFor({ state: "hidden", timeout: 30000 });
+    // Back to the original workflow: the same request's status, not a fresh form.
+    await page.evaluate(() => {
+      window.location.hash = "#/workflows/ticket-desk";
+    });
+    const status = statusRegion(page);
+    await status.waitFor({ timeout: 30000 });
+    await status.getByText(`Run ${first.body.id}`).waitFor();
+    assert.equal(await button(deskPanel(page), "Submit ticket review request").count(), 0);
+    assert.equal(requestsPosted(from).length, 1, "one request in all");
+    assert.deepEqual([...(await runsNow())].filter((run) => !before.has(run)), [first.body.id], "exactly one run");
+    await page.context().close();
+  });
+
+  await part("1: an acceptance that arrives while Run history is open is still shown on return; a new request has a new key", async () => {
+    const before = await runsNow();
+    const { page, panel } = await requestPage();
+    const from = answers.length;
+    const held = holdNext((item) => item.page === page.id && requestSent("92")(item));
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("92");
+    await button(panel(), "Submit ticket review request").click();
+    const first = await held.seen;
+    await goTo(page, "Run history");
+    await panel().waitFor({ state: "detached" });
+    const arrivedAt = answers.length;
+    held.release();
+    await answered((item) => item === first, arrivedAt);
+    await goTo(page, "Builder");
+    const status = statusRegion(page);
+    await status.waitFor({ timeout: 30000 });
+    await status.getByText(`Run ${first.body.id}`).waitFor();
+    assert.equal(await button(panel(), "Submit ticket review request").count(), 0);
+    // And again after another visit: still held, still shown.
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await status.getByText(`Run ${first.body.id}`).waitFor({ timeout: 30000 });
+    assert.deepEqual([...(await runsNow())].filter((run) => !before.has(run)), [first.body.id], "exactly one run");
+    // A new request starts from a fresh form and is sent with a new key.
+    await button(status, "Start a new request").click();
+    await panel().getByRole("button", { name: "Submit ticket review request", disabled: false }).waitFor({ timeout: 30000 });
+    await panel().getByRole("textbox", { name: "Age in minutes" }).fill("93");
+    await button(panel(), "Submit ticket review request").click();
+    await status.waitFor({ timeout: 30000 });
+    const posted = requestsPosted(from);
+    assert.equal(posted.length, 2);
+    assert.notEqual(posted[1].sent.idempotency_key, posted[0].sent.idempotency_key);
+    await page.context().close();
+  });
+
   await part("1: a switch does not begin while a typed request's outcome is unknown, or while its version is looked up", async () => {
     const before = await runsNow();
     const { page, panel } = await requestPage();
@@ -1946,6 +2033,83 @@ try {
     await firstCaseAge(page).fill(was);
     await button(casePanel(page), "Run cases").click();
     await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    await page.context().close();
+  });
+
+  await part("2: no read answered after the panel changed is written over it, and the last run saves what is shown", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const group = (number) => casePanel(page).getByRole("group", { name: `Case ${number}`, exact: true });
+    const name = () => group(1).getByRole("textbox", { name: "Name" });
+    const age2 = () => group(2).getByRole("textbox", { name: "Age in minutes" });
+    await name().waitFor({ timeout: 30000 });
+    const original = { name: await name().inputValue(), age2: await age2().inputValue() };
+    await name().fill("first-rename");
+    const rehearsal = holdBefore(rehearsalSent(page));
+    await button(casePanel(page), "Run cases").click();
+    await rehearsal.seen;
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await casePanel(page).getByRole("button", { name: "Running cases…", exact: true }).waitFor({ timeout: 30000 });
+    // The read the reopened panel makes once the rehearsal answers is held.
+    const reread = holdBefore(
+      (item) => item.page === page.id && item.method === "GET" && item.path === "/api/workflows/ticket-desk/cases",
+    );
+    rehearsal.release();
+    await reread.seen;
+    await page.waitForTimeout(800);
+    // Until it answers, the panel stays as it was while the rehearsal ran.
+    assert.equal(await casePanel(page).getByRole("button", { name: "Running cases…", exact: true }).isDisabled(), true);
+    assert.equal(await name().isDisabled(), true);
+    assert.equal(await button(casePanel(page), "Add case").isDisabled(), true);
+    reread.release();
+    await button(casePanel(page), "Run cases").waitFor({ timeout: 30000 });
+    assert.equal(await name().isDisabled(), false);
+    assert.equal(await name().inputValue(), "first-rename");
+    // A second rename is run; nothing older is written over it.
+    await name().fill("second-rename");
+    let from = answers.length;
+    await button(casePanel(page), "Run cases").click();
+    await answered(rehearsalSent(page), from, 60000);
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    await page.waitForTimeout(1000);
+    assert.equal(await name().inputValue(), "second-rename");
+    // Only Case 2 is edited, the draft saved, and the cases run: the run saves the second name.
+    await age2().fill("71");
+    await page.getByRole("textbox", { name: "Description (optional)" }).fill(`Saved after two renames ${Date.now()}.`);
+    await button(page, "Save draft").click();
+    await page.getByText("Draft saved in Studio.").waitFor({ timeout: 30000 });
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ timeout: 30000 });
+    assert.equal(await name().inputValue(), "second-rename");
+    from = answers.length;
+    await button(casePanel(page), "Run cases").click();
+    const last = await answered(rehearsalSent(page), from, 60000);
+    assert.equal(last.sent.cases[0].name, "second-rename");
+    assert.equal(last.sent.cases[1].form.age_minutes, "71");
+    // Put the cases back as they were.
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    await name().fill(original.name);
+    await age2().fill(original.age2);
+    await button(casePanel(page), "Run cases").click();
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    await page.context().close();
+  });
+
+  await part("3: a short code does not clear what the dialog says about the previous switch", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await page.locator(".identity-label").getByText("analyst", { exact: true }).waitFor({ timeout: 30000 });
+    const sw = holdBefore((item) => item.page === page.id && isSwitch(item));
+    await startSwitch(page, "synthetic-developer-switch");
+    await sw.seen;
+    sw.release("network");
+    const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+    const notice = dialog.getByText("The switch could not be confirmed; the header shows who is signed in now.", { exact: true });
+    await notice.waitFor({ timeout: 30000 });
+    await dialog.getByLabel("Fixture access code").fill("short");
+    await button(dialog, "Use fixture identity").click();
+    await dialog.getByText("Enter a current fixture access code.", { exact: true }).waitFor({ timeout: 30000 });
+    assert.equal(await notice.count(), 1, "the notice stays");
     await page.context().close();
   });
 
