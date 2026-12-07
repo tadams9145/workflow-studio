@@ -34,21 +34,60 @@ export const pageGate = new RequestGate();
 const OUTCOME = "identity";
 
 /**
- * The address to reload after a switch: the review inbox, as after any switch, carrying in the
- * address alone whether the switch was refused, so the reloaded page can say so once.
+ * How a switch ended: accepted; refused, when the Studio answered with a refusal; or
+ * unconfirmed, when no answer came, or the Studio failed, so who is signed in now is whatever
+ * the session read after the reload says.
  */
-export function addressAfterSwitch(current: string, refused: boolean): string {
+export type SwitchOutcome = "accepted" | "refused" | "unconfirmed";
+
+/** How a switch ended, from what the switch request threw, or null when it did not throw. */
+export function switchOutcome(failure: unknown): SwitchOutcome {
+  if (failure === null) return "accepted";
+  const status =
+    failure && typeof failure === "object"
+      ? (failure as { statusCode?: unknown }).statusCode
+      : undefined;
+  return typeof status === "number" && status >= 400 && status < 500 ? "refused" : "unconfirmed";
+}
+
+/**
+ * The address to reload after a switch: the review inbox, as after any switch, carrying in the
+ * address alone a switch that was refused or could not be confirmed, so the reloaded page can
+ * say so once.
+ */
+export function addressAfterSwitch(current: string, outcome: SwitchOutcome): string {
   const url = new URL(current);
   url.searchParams.delete(OUTCOME);
-  if (refused) url.searchParams.set(OUTCOME, "refused");
+  if (outcome !== "accepted") url.searchParams.set(OUTCOME, outcome);
   url.hash = "#/reviews";
   return url.toString();
 }
 
-/** Whether the page was reloaded after a refused switch, and its address without that mark. */
-export function readSwitchOutcome(current: string): { refused: boolean; address: string } {
+/** How the switch before this reload ended, if it was not accepted, and the address without the mark. */
+export function readSwitchOutcome(current: string): {
+  outcome: Exclude<SwitchOutcome, "accepted"> | null;
+  address: string;
+} {
   const url = new URL(current);
-  const refused = url.searchParams.get(OUTCOME) === "refused";
+  const mark = url.searchParams.get(OUTCOME);
   url.searchParams.delete(OUTCOME);
-  return { refused, address: url.toString() };
+  return {
+    outcome: mark === "refused" || mark === "unconfirmed" ? mark : null,
+    address: url.toString(),
+  };
+}
+
+/**
+ * What the reopened switch dialog says after the reload. Only where the session offers fixture
+ * sign-in: with hosted sign-in there is no such dialog, whatever the address says.
+ */
+export function switchNotice(
+  outcome: Exclude<SwitchOutcome, "accepted"> | null,
+  fixtureSignIn: boolean,
+): string {
+  if (!fixtureSignIn) return "";
+  if (outcome === "refused") return "Enter a current fixture access code.";
+  if (outcome === "unconfirmed")
+    return "The switch could not be confirmed; the header shows who is signed in now.";
+  return "";
 }

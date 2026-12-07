@@ -43,7 +43,13 @@ import {
 import type { TypedRelease } from "./PricingRelease";
 import { refusal, type Refusal } from "./type-refusals";
 import { casesSlot, HeldWork, heldBeforeSwitch, requestSlot } from "./held-work";
-import { addressAfterSwitch, pageGate, readSwitchOutcome } from "./request-gate";
+import {
+  addressAfterSwitch,
+  pageGate,
+  readSwitchOutcome,
+  switchNotice,
+  switchOutcome,
+} from "./request-gate";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -432,13 +438,13 @@ function StudioApp() {
   // Work a person must not lose by visiting another view: requests whose outcome is unknown
   // and unrun case edits. Memory only, for the signed-in identity only.
   const heldWork = useRef(new HeldWork()).current;
-  // Whether the page was reloaded after a refused identity switch; read once, and removed from
-  // the address before anything else reads it.
-  const refusedSwitch = useRef<boolean | null>(null);
-  if (refusedSwitch.current === null) {
-    const outcome = readSwitchOutcome(window.location.href);
-    refusedSwitch.current = outcome.refused;
-    if (outcome.refused) window.history.replaceState(null, "", outcome.address);
+  // How the identity switch before this reload ended, when it was refused or could not be
+  // confirmed; read once, and removed from the address before anything else reads it.
+  const endedSwitch = useRef<ReturnType<typeof readSwitchOutcome> | null>(null);
+  if (endedSwitch.current === null) {
+    endedSwitch.current = readSwitchOutcome(window.location.href);
+    if (endedSwitch.current.address !== window.location.href)
+      window.history.replaceState(null, "", endedSwitch.current.address);
   }
   // True once this page has read its session; the identity label is shown only then.
   const [sessionKnown, setSessionKnown] = useState(false);
@@ -928,10 +934,12 @@ function StudioApp() {
       csrf.current = session.csrf;
       setIdentity({ ...session, sign_in_mode: session.sign_in_mode ?? "local", roles: session.roles ?? [] });
       setSessionKnown(true);
-      if (refusedSwitch.current) {
-        // The switch before the reload was refused: say so where it was asked for, once.
-        refusedSwitch.current = false;
-        setError("Enter a current fixture access code.");
+      // The switch before the reload was refused or could not be confirmed: say so where it
+      // was asked for, once, and only where fixture sign-in is offered.
+      const notice = switchNotice(endedSwitch.current?.outcome ?? null, session.fixture_sign_in);
+      if (endedSwitch.current) endedSwitch.current = { ...endedSwitch.current, outcome: null };
+      if (notice) {
+        setError(notice);
         setIdentityOpen(true);
       }
       if (!session.permissions.includes("read")) {
@@ -1956,20 +1964,19 @@ function StudioApp() {
                 // sees is whoever the server's session says is signed in. Nothing the previous
                 // person started is still running, and nothing held in memory survives.
                 pageGate.close();
-                let refused = false;
+                let failure: unknown = null;
                 try {
                   await pageGate.exempt(() =>
                     request("/session/identity", "POST", { access_code: accessCode }),
                   );
-                } catch (failure) {
-                  // Answered with a refusal: the person is told so after the reload.
-                  const status = (failure as { statusCode?: unknown }).statusCode;
-                  refused = typeof status === "number" && status >= 400 && status < 500;
+                } catch (thrown) {
+                  failure = thrown ?? "unknown";
                 }
+                // Refused, or not confirmed: the person is told so after the reload.
                 window.history.replaceState(
                   null,
                   "",
-                  addressAfterSwitch(window.location.href, refused),
+                  addressAfterSwitch(window.location.href, switchOutcome(failure)),
                 );
                 window.location.reload();
               });

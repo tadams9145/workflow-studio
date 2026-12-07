@@ -62,14 +62,54 @@ test("the switch request itself passes the closed gate", async () => {
   assert.equal(gate.closed, true);
 });
 
-test("the refusal of a switch is carried across the reload once, in the address only", () => {
-  const url = "http://127.0.0.1:1/?identity=refused#/reviews";
-  const read = ui.readSwitchOutcome(url);
-  assert.deepEqual(read, { refused: true, address: "http://127.0.0.1:1/#/reviews" });
-  assert.deepEqual(ui.readSwitchOutcome("http://127.0.0.1:1/?x=1#/runs"), {
-    refused: false,
+test("how a switch ended is carried across the reload once, in the address only", () => {
+  assert.deepEqual(ui.readSwitchOutcome("http://127.0.0.1:1/?identity=refused#/reviews"), {
+    outcome: "refused",
+    address: "http://127.0.0.1:1/#/reviews",
+  });
+  assert.deepEqual(ui.readSwitchOutcome("http://127.0.0.1:1/?identity=unconfirmed#/reviews"), {
+    outcome: "unconfirmed",
+    address: "http://127.0.0.1:1/#/reviews",
+  });
+  // A mark the page never writes is removed and means nothing.
+  assert.deepEqual(ui.readSwitchOutcome("http://127.0.0.1:1/?identity=accepted&x=1#/runs"), {
+    outcome: null,
     address: "http://127.0.0.1:1/?x=1#/runs",
   });
-  assert.equal(ui.addressAfterSwitch("http://127.0.0.1:1/#/workflows/a", true), "http://127.0.0.1:1/?identity=refused#/reviews");
-  assert.equal(ui.addressAfterSwitch("http://127.0.0.1:1/?identity=refused#/runs", false), "http://127.0.0.1:1/#/reviews");
+  assert.deepEqual(ui.readSwitchOutcome("http://127.0.0.1:1/?x=1#/runs"), {
+    outcome: null,
+    address: "http://127.0.0.1:1/?x=1#/runs",
+  });
+  assert.equal(
+    ui.addressAfterSwitch("http://127.0.0.1:1/#/workflows/a", "refused"),
+    "http://127.0.0.1:1/?identity=refused#/reviews",
+  );
+  assert.equal(
+    ui.addressAfterSwitch("http://127.0.0.1:1/?identity=refused#/runs", "unconfirmed"),
+    "http://127.0.0.1:1/?identity=unconfirmed#/reviews",
+  );
+  assert.equal(
+    ui.addressAfterSwitch("http://127.0.0.1:1/?identity=refused#/runs", "accepted"),
+    "http://127.0.0.1:1/#/reviews",
+  );
+});
+
+test("a switch refused in words is refused; one with no answer, or a server failure, is unconfirmed", () => {
+  assert.equal(ui.switchOutcome(null), "accepted");
+  for (const status of [400, 401, 403, 404, 409, 422, 429])
+    assert.equal(ui.switchOutcome({ statusCode: status }), "refused", String(status));
+  for (const failure of [{ statusCode: 500 }, { statusCode: 502 }, { statusCode: 503 }, new Error("Studio is unavailable."), new Error("timed out"), "x"])
+    assert.equal(ui.switchOutcome(failure), "unconfirmed", JSON.stringify(failure));
+});
+
+test("after the reload the dialog says how the switch ended, only where fixture sign-in is offered", () => {
+  assert.equal(ui.switchNotice("refused", true), "Enter a current fixture access code.");
+  assert.equal(
+    ui.switchNotice("unconfirmed", true),
+    "The switch could not be confirmed; the header shows who is signed in now.",
+  );
+  assert.equal(ui.switchNotice(null, true), "");
+  // With hosted sign-in there is no fixture dialog to open, whatever the address says.
+  assert.equal(ui.switchNotice("refused", false), "");
+  assert.equal(ui.switchNotice("unconfirmed", false), "");
 });
