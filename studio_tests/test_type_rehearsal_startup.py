@@ -1,10 +1,14 @@
 """The rehearsal for a certified type starts with its roles, refuses a type it cannot rehearse,
 gives its steps no secret, and passes only when the whole journey is reported with evidence."""
 
+import io
 import json
 import os
+import struct
 import subprocess
 import threading
+import zipfile
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,7 +59,26 @@ FORBIDDEN = {
     "PWDEBUG": "1",
     "NODE_OPTIONS": "--trace-warnings",
 }
-PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic picture"
+
+
+def _chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+# A real picture, one white dot: a header with its size, picture data and an end.
+PNG = (
+    b"\x89PNG\r\n\x1a\n"
+    + _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+    + _chunk(b"IDAT", zlib.compress(b"\x00\xff"))
+    + _chunk(b"IEND", b"")
+)
+
+
+def _archive() -> bytes:
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as bundle:
+        bundle.writestr("worker.py", "print('synthetic')")
+    return held.getvalue()
 
 
 def _line(role: str) -> str:
@@ -92,6 +115,74 @@ def _starters():
     return starter.TEMPLATES
 
 
+# Every file each step keeps, written out: the test does not take the inventory it checks
+# from the script. A name in brackets is kept only by a type that has a rule block.
+RUN_FILES = [
+    "result.json",
+    "request-awaiting-review.png",
+    "review-packet.png",
+    "decision-recorded.png",
+    "request-outcome.png",
+    "run-details.png",
+    "[run-rule-receipt.png]",
+    "run.json",
+]
+FILES = {
+    "starter": ["starter.json"],
+    "build": ["result.json", "builder.png", "draft.json"],
+    "draft_refused": ["result.json", "draft-saved.png", "refused-draft.json"],
+    "review_required": ["result.json", "no-review.png", "refused-draft.json"],
+    "uncertified": ["result.json", "new-workflow-dialog.png", "read-only.png"],
+    "rehearse": [
+        "result.json",
+        "cases-failing.png",
+        "cases-passed.png",
+        "submitted.png",
+        "gate.json",
+        "submitted-version.json",
+    ],
+    "rule": [
+        "result.json",
+        "author-cannot-approve.png",
+        "second-person-approves.png",
+        "rule-approval.json",
+    ],
+    "activate": ["result.json", "evidence.png", "active.png", "activated-version.json"],
+    "approved": RUN_FILES,
+    "returned": RUN_FILES,
+    "deadline": ["result.json", "requester-deadline.png", "reviewer-deadline.png", "deadline.json"],
+    "draft_labelled": ["result.json", "draft-in-packet.png", "draft-left-out.png", "draft.json"],
+    "suspend": [
+        "result.json",
+        "suspended.png",
+        "new-request-refused.png",
+        "reviewer-refused.png",
+        "request-on-hold.png",
+        "past-run-approved.png",
+        "[past-run-approved-rule-receipt.png]",
+        "past-run-returned.png",
+        "[past-run-returned-rule-receipt.png]",
+        "suspension.json",
+    ],
+    "restore": [
+        "result.json",
+        "restored.png",
+        "active-again.png",
+        "decided-after-restore.png",
+        "approved-after-restore.png",
+    ],
+    "download": ["result.json", "integration.png", "project.zip"],
+    "worker": ["worker.json"],
+}
+
+
+def _files(key: str, number: int, applies: dict[str, bool], status: str) -> list[str]:
+    names = [name.strip("[]") for name in FILES[key] if applies["rule"] or "[" not in name]
+    if status == "not_applicable":
+        names = names[:1]
+    return [f"step{number:02d}-{name}" for name in names]
+
+
 def _journey(evidence: Path, applies: dict[str, bool] = BOTH) -> list[dict]:
     """The whole journey as a rehearsal that passed reports it, with its files on disk."""
     evidence.mkdir(exist_ok=True)
@@ -100,23 +191,22 @@ def _journey(evidence: Path, applies: dict[str, bool] = BOTH) -> list[dict]:
     steps = []
     for number, key in enumerate(KEYS, start=1):
         status = "not_applicable" if key in needs and not applies[needs[key]] else "passed"
-        if key in ("starter", "worker"):
-            result = f"step{number:02d}-{key}.json"
-            held = {"step": number, "key": key, "passed": True, "problems": []}
-        else:
-            result = f"step{number:02d}-result.json"
-            held = {"step": number, "key": key, "status": status}
-        (evidence / result).write_text(json.dumps(held), encoding="utf-8")
-        picture = f"step{number:02d}-screen.png"
-        (evidence / picture).write_bytes(PNG)
+        files = _files(key, number, applies, status)
+        for file in files:
+            if file.endswith(".png"):
+                (evidence / file).write_bytes(PNG)
+            elif file.endswith(".zip"):
+                (evidence / file).write_bytes(_archive())
+            else:
+                (evidence / file).write_text('{"kept": "by this step"}', encoding="utf-8")
+        held = {"step": number, "key": key}
+        held.update(
+            {"passed": True, "problems": []} if key in ("starter", "worker") else {"status": status}
+        )
+        (evidence / files[0]).write_text(json.dumps(held), encoding="utf-8")
+        # The step itself reports one file only: what must be on disk is not taken from it.
         steps.append(
-            {
-                "number": number,
-                "key": key,
-                "name": names[key],
-                "status": status,
-                "files": [result, picture],
-            }
+            {"number": number, "key": key, "name": names[key], "status": status, "files": files[:1]}
         )
     return steps
 
@@ -277,14 +367,204 @@ def test_a_type_with_no_ai_draft_fits_and_its_draft_steps_do_not_apply():
     assert rehearsal.applicable(pack) == {"draft": False, "rule": True}
 
 
+def _rule_free_pack():
+    """A type with a registry read, a review and a save, and neither a rule nor an AI draft."""
+    from eva_workflow_sdk.certified_types import CertifiedType, TypeRole
+    from eva_workflow_sdk.contracts import (
+        Binding,
+        Edge,
+        FieldSpec,
+        Node,
+        Position,
+        ReviewPolicy,
+        Workflow,
+    )
+
+    from studio_lab.packs import supplier_onboarding as source
+    from studio_lab.type_packs import Choice, ExampleCase, ObservedField, TypePack
+
+    registry = source.REGISTRY
+    fields = {
+        "supplier_id": Binding(source="input", field="supplier_id"),
+        "annual_spend": Binding(source="input", field="annual_spend"),
+        **{item.name: Binding(source="registry", field=item.name) for item in registry.outputs},
+    }
+    graph = Workflow(
+        schema_version=3,
+        id="registry-check",
+        name="Registry check",
+        description="A check with no rule.",
+        inputs=[
+            FieldSpec(name="supplier_id", enum=["SUP-DEMO-01", "SUP-DEMO-02", "SUP-DEMO-03"]),
+            FieldSpec(name="annual_spend", type="integer"),
+        ],
+        example_input={"supplier_id": "SUP-DEMO-01", "annual_spend": 1000},
+        nodes=[
+            Node(
+                id="registry",
+                kind="operation",
+                label=registry.label,
+                operation=registry.id,
+                bindings={"supplier_id": fields["supplier_id"]},
+                position=Position(x=60, y=150),
+            ),
+            Node(
+                id="review",
+                kind="review",
+                label="Review the record",
+                bindings=fields,
+                review=ReviewPolicy(),
+                position=Position(x=350, y=150),
+            ),
+            Node(
+                id="save",
+                kind="publish",
+                label="Save the record",
+                bindings=fields,
+                position=Position(x=640, y=150),
+            ),
+        ],
+        edges=[
+            Edge(source="registry", target="review"),
+            Edge(source="review", target="save", port="approved"),
+        ],
+    )
+
+    def role(name, kind, label, **more):
+        return TypeRole(
+            role=name,
+            node=name,
+            label=label,
+            detail=f"The {label} block.",
+            kind=kind,
+            connect="Connect it to the next block.",
+            draft_use="be used",
+            **more,
+        )
+
+    def case(name, record, spend, tier, action="approve"):
+        return ExampleCase(
+            name=name,
+            form={"supplier_id": record, "annual_spend": spend},
+            action=action,
+            expected_outcome="approved" if action == "approve" else "returned",
+            expected={"risk": tier},
+        )
+
+    return TypePack(
+        descriptor=CertifiedType(
+            id="registry-check",
+            version=1,
+            label="Registry check",
+            noun="registry check",
+            description="A check with no rule.",
+            code_prefix="registry",
+            roles=(
+                role("registry", "operation", registry.label, operation=registry.id),
+                role("review", "review", "Review the record"),
+                role("save", "publish", "Save the record"),
+            ),
+            variants=(graph,),
+        ),
+        operations=(registry,),
+        cases=(
+            case("standard-record", "SUP-DEMO-01", "500", "standard"),
+            case("elevated-record", "SUP-DEMO-02", "1000", "elevated"),
+            case("incomplete-record", "SUP-DEMO-03", "2000", "elevated", "reject"),
+        ),
+        form=source.PACK.form,
+        observed=(
+            ObservedField(
+                name="risk",
+                label="Risk tier",
+                path=["risk_tier"],
+                choices=[
+                    Choice(value="standard", label="Standard"),
+                    Choice(value="elevated", label="Elevated"),
+                ],
+            ),
+        ),
+        build_input=source.PACK.build_input,
+    )
+
+
 def test_a_type_with_no_rule_block_has_no_rule_step():
-    roles = [
-        SimpleNamespace(kind="operation", ai_draft=False),
-        SimpleNamespace(kind="review", ai_draft=False),
-        SimpleNamespace(kind="publish", ai_draft=False),
-    ]
-    pack = SimpleNamespace(descriptor=SimpleNamespace(roles=roles))
+    pack = _rule_free_pack()
+    # The registry accepts it as a type, and the real preflight accepts it for a rehearsal.
+    type_packs.check(pack)
+    assert rehearsal.shape_problems(pack, {"registry-check": object()}) == []
     assert rehearsal.applicable(pack) == {"draft": False, "rule": False}
+    plan = rehearsal.plan(pack)
+    assert plan["applicable"] == {"draft": False, "rule": False}
+    assert plan["approval"] == {
+        "name": "standard-record",
+        "form": {"supplier_id": "SUP-DEMO-01", "annual_spend": "500"},
+        "inputs": {"supplier_id": "SUP-DEMO-01", "annual_spend": 500},
+        "expected": {"risk_tier": "standard"},
+    }
+    assert plan["returned"]["name"] == "incomplete-record"
+    assert plan["waiting"]["name"] == "elevated-record"
+    # No step that needs a rule or a draft may be called passed for it.
+    neither = plan["applicable"]
+    assert rehearsal.inventory("rule", 7, neither, "not_applicable") == ["step07-result.json"]
+    assert "step09-run-rule-receipt.png" not in rehearsal.inventory("approved", 9, neither)
+
+
+def test_a_type_whose_request_form_has_no_fields_is_refused():
+    assert _unfit(lambda pack: replace(pack, form=())) == ["The type's request form has no fields."]
+
+
+DEFAULTS = {"supplier_id": "SUP-DEMO-01", "annual_spend": "1000"}
+
+
+def test_the_examples_used_each_change_a_form_field_from_its_default():
+    pack = _pack()
+    assert {item.name: item.default for item in pack.form} == DEFAULTS
+    used = rehearsal.examples(pack)
+    assert {key: case.name for key, case in used.items()} == {
+        "approval": "standard-below-threshold",
+        "returned": "return-missing-documents",
+        "waiting": "enhanced-by-region",
+    }
+
+    # With the first approval and the first return asking only for the defaults, the next
+    # ones that change a field are used.
+    def first_ones_default(pack):
+        changed = {"standard-below-threshold", "return-missing-documents"}
+        cases = tuple(
+            case.model_copy(update={"form": dict(DEFAULTS)}) if case.name in changed else case
+            for case in pack.cases
+        )
+        return replace(pack, cases=cases)
+
+    later = rehearsal.examples(first_ones_default(pack))
+    assert {key: case.name for key, case in later.items()} == {
+        "approval": "enhanced-by-spend",
+        "returned": "return-missing-documents-standard",
+        "waiting": "enhanced-by-region",
+    }
+
+
+def test_a_type_whose_examples_all_ask_for_the_form_s_defaults_is_refused():
+    def all_default(pack):
+        cases = tuple(case.model_copy(update={"form": dict(DEFAULTS)}) for case in pack.cases)
+        return replace(pack, cases=cases)
+
+    assert rehearsal.examples(all_default(_pack())) is None
+    assert _unfit(all_default) == [
+        "The type's example cases must include an approval and a return that change at "
+        "least one form field from the form's default."
+    ]
+
+    # An approval that changes a field is not enough without such a return.
+    def returns_default(pack):
+        cases = tuple(
+            case.model_copy(update={"form": dict(DEFAULTS)}) if case.action == "reject" else case
+            for case in pack.cases
+        )
+        return replace(pack, cases=cases)
+
+    assert len(_unfit(returns_default)) == 1
 
 
 def test_an_optional_rule_block_missing_from_one_accepted_graph_is_handled():
@@ -367,8 +647,8 @@ def test_time_independence_is_sampled_and_the_stated_shape_says_so():
 
     assert rehearsal.MOMENTS[-1] < "2040"
     assert _unfit(after_the_sample) == []
-    assert "not a proof that the request never depends on the time" in " ".join(
-        rehearsal.SUPPORTED_SHAPE.split()
+    assert "That is a sample, not a proof that the request never depends on the time." in (
+        " ".join(rehearsal.SUPPORTED_SHAPE.split())
     )
 
 
@@ -397,8 +677,13 @@ def test_the_help_states_the_supported_shape_and_claims_one_type():
     for line in (
         "Supported shape. The type must fit all of this, or the rehearsal refuses to start:",
         "3. Every workflow ID the rehearsal derives from the type's ID is a valid workflow ID.",
-        "That is a sample of five moments over six years",
-        "The cases need not state what the rule recommends",
+        "5. Its request form has at least one field.",
+        "change at least one form field from its default.",
+        "6. The rehearsal uses three of those examples: the first such approval, the first such "
+        "return and, for the request it leaves waiting, the last such approval.",
+        "Only these three are sampled for time",
+        "That is a sample, not a proof that the request never depends on the time.",
+        "They need not state what the rule recommends",
         "are then reported as not applicable and are never counted as passed.",
         "The rehearsal has been run for one type only, the default.",
     ):
@@ -470,6 +755,16 @@ def test_an_installed_project_is_given_neither_the_store_key_nor_a_diagnostic_sw
 def test_a_part_is_sent_only_its_own_codes_and_its_kept_output_holds_no_secret(
     monkeypatch, tmp_path, children
 ):
+    """What this proves: `run_part` sends a part only the codes of its own roles, and
+    replaces every access code and the store key in the part's output before it writes the
+    log or hands the output back. Remove that replacement and this test fails.
+
+    What it does not prove: the test harness forbids starting a process, so the part here
+    is a stand-in that returns the text. No real child ran, so this says nothing about what
+    a real child is given or prints. The environment a child is given is checked by the
+    test above, also with a stand-in; that no kept file of a real run holds a secret is
+    checked by the rehearsal itself, when the parent searches what was kept.
+    """
     codes = {role: f"synthetic-access-code-of-{role}" for role in PERMISSIONS}
     monkeypatch.setenv("EVA_STORE_MAC_KEY", "store-key-marker")
     # The part prints every code and the key, as a child with a diagnostic switch might.
@@ -680,6 +975,16 @@ def test_the_worker_s_store_is_read_for_itself(tmp_path):
 # The whole journey, or no pass -----------------------------------------------------------------
 
 
+def test_the_inventory_of_every_step_is_the_one_written_out_here():
+    for applies in (BOTH, {"draft": True, "rule": False}):
+        for number, key in enumerate(KEYS, start=1):
+            assert rehearsal.inventory(key, number, applies) == _files(
+                key, number, applies, "passed"
+            )
+    assert set(rehearsal.INVENTORY) == set(KEYS)
+    assert rehearsal.inventory("rule", 7, BOTH, "not_applicable") == ["step07-result.json"]
+
+
 def test_the_whole_journey_with_its_evidence_on_disk_passes(tmp_path):
     steps = _journey(tmp_path)
     assert rehearsal.journey_problems(steps, tmp_path, BOTH) == []
@@ -688,6 +993,12 @@ def test_the_whole_journey_with_its_evidence_on_disk_passes(tmp_path):
     assert rehearsal.closing_line(steps, "ticket-desk", 8791, tmp_path) == (
         f"16 steps passed for the ticket-desk type. Loopback port 8791 closed. "
         f"Evidence in {tmp_path}."
+    )
+    # What is listed for each step is its inventory, not the one file the step reported.
+    listed = rehearsal.with_inventory(steps, BOTH)
+    assert listed[1]["files"] == ["step02-result.json", "step02-builder.png", "step02-draft.json"]
+    assert rehearsal.step_lines(listed)[1].endswith(
+        "(step02-result.json, step02-builder.png, step02-draft.json)"
     )
 
 
@@ -703,26 +1014,44 @@ def test_a_shorter_journey_numbered_in_order_does_not_pass(tmp_path):
     assert rehearsal.journey_problems([], tmp_path, BOTH)[0].startswith("Step 1 is missing")
 
 
-def test_one_result_file_copied_for_every_step_does_not_pass(tmp_path):
+def test_the_files_a_step_must_keep_are_not_taken_from_what_it_reports(tmp_path):
     steps = _journey(tmp_path)
+    # Every step says it kept one copied file. Nothing it says changes what must be on disk.
     (tmp_path / "copied.json").write_text('{"passed": true}', encoding="utf-8")
     for step in steps:
         step["files"] = ["copied.json"]
-    problems = rehearsal.journey_problems(steps, tmp_path, BOTH)
-    assert len(problems) == 16
-    assert all("kept no evidence of its own that is on disk" in line for line in problems)
-    # Copied under each step's own name, it is still not that step's result.
-    for step in steps:
-        own = f"step{step['number']:02d}-result.json"
+    assert rehearsal.journey_problems(steps, tmp_path, BOTH) == []
+    # With every result file replaced by that copy, no step has a result of its own.
+    for number in range(1, 17):
+        own = rehearsal.inventory(KEYS[number - 1], number, BOTH)[0]
         (tmp_path / own).write_text('{"passed": true}', encoding="utf-8")
-        step["files"] = [own]
     problems = rehearsal.journey_problems(steps, tmp_path, BOTH)
     assert len(problems) == 16
     assert all("has no result file of its own" in line for line in problems)
 
 
-def _write(text):
-    return lambda steps, evidence, file: (evidence / file).write_text(text, encoding="utf-8")
+@pytest.mark.parametrize(
+    "written",
+    [
+        b"",
+        b"\x89PNG\r\n\x1a\n",
+        b"\x89PNG\r\n\x1a\n" + b"synthetic picture, and more of it, but no header",
+        # A header with no width.
+        PNG[:16] + struct.pack(">II", 0, 1) + PNG[24:],
+        # A header and nothing drawn.
+        PNG[:33] + _chunk(b"IEND", b""),
+        # Cut off before its end.
+        PNG[:-12],
+        b"not a picture at all",
+    ],
+)
+def test_a_picture_must_have_a_size_picture_data_and_an_end(tmp_path, written):
+    steps = _journey(tmp_path)
+    (tmp_path / "step02-builder.png").write_bytes(written)
+    assert rehearsal.journey_problems(steps, tmp_path, BOTH) == [
+        "Step 2 did not keep step02-builder.png as a file of its kind: "
+        "An analyst builds a separately named workflow of the type in the browser"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -733,59 +1062,53 @@ def _write(text):
         (
             lambda s, e: (
                 s[4].update(status="failed"),
-                (e / s[4]["files"][0]).write_text(
+                (e / "step05-result.json").write_text(
                     '{"step": 5, "key": "uncertified", "status": "failed"}'
                 ),
             ),
             "Step 5 failed:",
         ),
-        (lambda s, e: s[4].update(files=[]), "Step 5 kept no evidence of its own"),
-        (lambda s, e: (e / s[4]["files"][0]).unlink(), "Step 5 kept no evidence of its own"),
         (
-            lambda s, e: (e / s[4]["files"][1]).write_bytes(b""),
-            "Step 5 kept no evidence of its own",
+            lambda s, e: (e / "step05-read-only.png").unlink(),
+            "Step 5 did not keep step05-read-only.png as a file of its kind:",
         ),
         (
-            lambda s, e: (e / s[4]["files"][1]).write_bytes(b"not a picture"),
-            "Step 5 kept no evidence of its own",
+            lambda s, e: (e / "step05-result.json").unlink(),
+            "Step 5 did not keep step05-result.json as a file of its kind:",
         ),
         (
-            lambda s, e: (e / s[4]["files"][0]).write_text("not json"),
-            "Step 5 kept no evidence of its own",
+            lambda s, e: (e / "step05-result.json").write_text("not json"),
+            "Step 5 did not keep step05-result.json as a file of its kind:",
         ),
         (
-            lambda s, e: s[4].update(files=["../elsewhere.json"]),
-            "Step 5 kept no evidence of its own",
+            lambda s, e: (e / "step06-gate.json").write_text(""),
+            "Step 6 did not keep step06-gate.json as a file of its kind:",
         ),
         (
-            # Another step's files, each real and well formed.
-            lambda s, e: s[4].update(files=list(s[3]["files"])),
-            "Step 5 kept no evidence of its own",
+            lambda s, e: (e / "step15-project.zip").write_bytes(b"not an archive"),
+            "Step 15 did not keep step15-project.zip as a file of its kind:",
         ),
         (
             # Another step's result under this step's name.
-            lambda s, e: (e / s[4]["files"][0]).write_text((e / s[3]["files"][0]).read_text()),
+            lambda s, e: (e / "step05-result.json").write_text(
+                (e / "step04-result.json").read_text()
+            ),
             "Step 5 has no result file of its own:",
         ),
         (
-            lambda s, e: (e / s[4]["files"][0]).write_text(
+            lambda s, e: (e / "step05-result.json").write_text(
                 '{"step": 5, "key": "uncertified", "status": "failed"}'
             ),
             "Step 5 has no result file of its own:",
         ),
         (
-            # The picture is listed first, so there is no result file where one must be.
-            lambda s, e: s[4].update(files=list(reversed(s[4]["files"]))),
-            "Step 5 has no result file of its own:",
-        ),
-        (
-            lambda s, e: (e / s[-1]["files"][0]).write_text(
+            lambda s, e: (e / "step16-worker.json").write_text(
                 '{"step": 16, "key": "worker", "passed": false, "problems": []}'
             ),
             "Step 16 has no result file of its own:",
         ),
         (
-            lambda s, e: (e / s[0]["files"][0]).write_text(
+            lambda s, e: (e / "step01-starter.json").write_text(
                 '{"step": 1, "key": "starter", "passed": true, "problems": ["x"]}'
             ),
             "Step 1 has no result file of its own:",
@@ -827,8 +1150,11 @@ def test_a_step_that_does_not_apply_is_never_counted_as_passed(tmp_path):
     # Called passed for a type that has no such part, or skipped for a type that has it.
     claimed = [dict(step, status="passed") for step in steps]
     assert len(rehearsal.journey_problems(claimed, tmp_path, neither)) == 6
+    # Skipped for a type that has the part: it is not passed, and its files are not there.
+    # Nor are the rule receipts that three other steps keep for a type with a rule.
     problems = rehearsal.journey_problems(steps, tmp_path, BOTH)
-    assert len(problems) == 3 and "was reported as not_applicable, not passed" in problems[0]
+    assert len(problems) == 9 and "was reported as not_applicable, not passed" in problems[0]
+    assert problems[1].startswith("Step 3 did not keep step03-draft-saved.png")
 
 
 def _parts(evidence: Path, screens: str | None = None, worker: int = 0, sent: list | None = None):
@@ -992,71 +1318,180 @@ BROKEN = {
     "name": "packet-field-removed",
     "what": "One field is missing from the reviewer's packet",
     "step": "approved",
-    "reason": "the review packet shown to the reviewer",
+    "must": {
+        "region": "the review packet shown to the reviewer",
+        "kind": "row missing",
+        "row": "@row",
+    },
+}
+# What the browser part prints when that breakage was caught as declared.
+CAUGHT = {
+    "applied": [{"row": "supplier_name"}],
+    "difference": {
+        "region": "the review packet shown to the reviewer",
+        "part": "every field, where it came from and its value",
+        "kind": "row missing",
+        "row": "supplier_name",
+    },
 }
 
 
-def _stopped_at(number: int, key: str) -> SimpleNamespace:
+def _stopped_at(number: int, key: str, unclean: tuple[str, ...] = ()) -> SimpleNamespace:
     steps = [{"number": n, "key": k, "status": "passed"} for n, k in enumerate(KEYS[1:], start=2)][
         : number - 2
     ]
-    return SimpleNamespace(steps=[*steps, {"number": number, "key": key, "status": "failed"}])
+    return SimpleNamespace(
+        steps=[*steps, {"number": number, "key": key, "status": "failed"}], unclean=list(unclean)
+    )
 
 
-def test_a_breakage_must_fail_the_named_step_for_the_named_reason():
-    said = "the review packet shown to the reviewer: every field on the screen is not what"
-    row = breakage_check.judged(BROKEN, _stopped_at(9, "approved"), said)
-    assert row["ok"] is True
+def test_a_breakage_is_caught_when_it_applied_and_the_declared_difference_was_reported():
+    row = breakage_check.judged(BROKEN, _stopped_at(9, "approved"), CAUGHT)
+    assert row["ok"] is True and row["wrong"] == []
     assert (row["must_fail_at_step"], row["failed_at_step"]) == (9, 9)
+    assert row["must_differ"] == {
+        "region": "the review packet shown to the reviewer",
+        "kind": "row missing",
+        "row": "supplier_name",
+    }
     assert breakage_check.table([row]) == [
         "breakage | must fail at | failed at | result",
         "packet-field-removed | step 9 | step 9 | as it must",
     ]
 
 
+def test_a_wrong_fault_in_the_right_region_is_not_credited():
+    """The breakage keeps its name and leaves every field in place: only the draft's label
+    is changed. The step fails in the same region, and that is not the declared difference."""
+    other = {
+        "applied": [{"row": "supplier_name"}],
+        "difference": {
+            "region": "the review packet shown to the reviewer",
+            "part": "every field, where it came from and its value",
+            "kind": "cell differs",
+            "row": "ai_summary",
+            "cell": 1,
+            "shown": "derived",
+            "held": "AI draft",
+        },
+    }
+    row = breakage_check.judged(BROKEN, _stopped_at(9, "approved"), other)
+    assert row["ok"] is False
+    assert row["wrong"] == ["the rehearsal reported another difference"]
+    assert breakage_check.table([row])[1] == (
+        "packet-field-removed | step 9 | step 9 | NOT AS IT MUST: "
+        "the rehearsal reported another difference"
+    )
+    # The right kind of difference on another row is not credited either.
+    another_row = {**CAUGHT, "difference": {**CAUGHT["difference"], "row": "region"}}
+    assert breakage_check.judged(BROKEN, _stopped_at(9, "approved"), another_row)["wrong"] == [
+        "the rehearsal reported another difference"
+    ]
+
+
+def test_a_breakage_that_changed_nothing_did_not_apply():
+    nothing = {**CAUGHT, "applied": []}
+    row = breakage_check.judged(BROKEN, _stopped_at(9, "approved"), nothing)
+    assert row["ok"] is False and row["wrong"] == ["did not apply"]
+    # A report that does not say which field it removed cannot be matched.
+    vague = {**CAUGHT, "applied": [{"changed": True}]}
+    assert breakage_check.judged(BROKEN, _stopped_at(9, "approved"), vague)["wrong"] == [
+        "its report does not say what it changed"
+    ]
+    assert breakage_check.judged(BROKEN, _stopped_at(9, "approved"), None)["ok"] is False
+
+
 @pytest.mark.parametrize(
-    ("run", "said"),
+    "left",
     [
-        # It failed, but at another step.
-        (_stopped_at(8, "activate"), "the review packet shown to the reviewer: differs"),
-        # It failed at the step, for another reason.
-        (_stopped_at(9, "approved"), "the run summary: the outcome is not what the Studio holds"),
-        # It failed at the step and gave no reason.
-        (_stopped_at(9, "approved"), None),
-        # It did not fail: the step did not notice.
+        "The rehearsal port is still open",
+        "The rehearsal's own folder could not be removed: /synthetic/type-rehearsal-x",
+        "A kept file holds an access code or the store key: screens.log",
+        "Interrupted by signal 2 before the rehearsal finished",
+    ],
+)
+def test_a_run_that_left_something_behind_is_never_as_it_must(left):
+    row = breakage_check.judged(BROKEN, _stopped_at(9, "approved", (left,)), CAUGHT)
+    assert row["ok"] is False and row["wrong"] == [f"left behind: {left}"]
+
+
+@pytest.mark.parametrize(
+    ("run", "wrong"),
+    [
+        (_stopped_at(8, "activate"), ["failed at step 8"]),
         (
             SimpleNamespace(
                 steps=[
                     {"number": n, "key": k, "status": "passed"}
                     for n, k in enumerate(KEYS[1:-1], start=2)
-                ]
+                ],
+                unclean=[],
             ),
-            None,
+            ["no step failed"],
         ),
-        (SimpleNamespace(steps=[]), None),
     ],
 )
-def test_a_breakage_the_rehearsal_does_not_catch_as_named_is_not_as_it_must(run, said):
-    row = breakage_check.judged(BROKEN, run, said)
-    assert row["ok"] is False
-    assert breakage_check.table([row])[1].endswith("| NOT AS IT MUST")
+def test_a_breakage_that_fails_another_step_or_none_is_not_credited(run, wrong):
+    assert breakage_check.judged(BROKEN, run, CAUGHT)["wrong"] == wrong
 
 
 def test_a_breakage_is_not_caught_if_an_earlier_step_failed_too():
     run = _stopped_at(9, "approved")
     run.steps[2]["status"] = "failed"
-    said = "the review packet shown to the reviewer: differs"
-    assert breakage_check.judged(BROKEN, run, said)["ok"] is False
+    assert breakage_check.judged(BROKEN, run, CAUGHT)["wrong"] == [
+        "failed at step 4",
+        "another step failed too",
+    ]
+
+
+def test_a_declared_difference_is_matched_key_by_key():
+    seen = {
+        "region": "the request status shown to the requester",
+        "kind": "cell differs",
+        "row": "Awaiting review",
+        "cell": 2,
+        "shown": "A reviewer must decide by 19:10 UTC on Jan 1, 1900.",
+        "held": "A reviewer must decide by 19:10 UTC.",
+    }
+    region = {"region": "the request status shown to the requester", "kind": "cell differs"}
+    assert breakage_check.differs_as({**region, "cell": 2, "shown_has": "on Jan 1, 1900"}, seen)
+    assert breakage_check.differs_as({**region, "held_starts": "A reviewer must decide by"}, seen)
+    assert not breakage_check.differs_as({**region, "cell": 3}, seen)
+    assert not breakage_check.differs_as({**region, "shown_has": "on Jan 2"}, seen)
+    assert not breakage_check.differs_as({**region, "shown": None}, seen)
+    assert not breakage_check.differs_as({**region, "kind": "row missing"}, seen)
+    assert not breakage_check.differs_as(
+        {"region": "the run summary", "kind": "cell differs"}, seen
+    )
+    # A declaration that names no region or control, or no kind, matches nothing.
+    assert not breakage_check.differs_as({"kind": "cell differs"}, seen)
+    assert not breakage_check.differs_as({"region": seen["region"]}, seen)
+    assert not breakage_check.differs_as(region, None)
+    # A value that must be missing from the screen is matched as missing.
+    missing = {**seen, "shown": None}
+    assert breakage_check.differs_as({**region, "shown": None}, missing)
+    # A caption is matched by its control.
+    caption = {"control": "Approve packet", "kind": "caption differs", "shown": "Reject packet"}
+    assert breakage_check.differs_as(dict(caption), {**caption, "held": "Approve packet"})
+    assert not breakage_check.differs_as({**caption, "control": "Reject packet"}, caption)
 
 
 def test_the_unbroken_run_must_pass_whole(tmp_path):
     steps = _journey(tmp_path)
-    whole = SimpleNamespace(steps=steps, problems=[])
+    whole = SimpleNamespace(steps=steps, problems=[], unclean=[])
     assert breakage_check.unbroken_row(whole)["ok"] is True
     assert breakage_check.table([breakage_check.unbroken_row(whole)])[1] == (
         "none | no step | no step | as it must"
     )
-    short = SimpleNamespace(steps=steps[:-1], problems=[])
+    short = SimpleNamespace(steps=steps[:-1], problems=[], unclean=[])
     assert breakage_check.unbroken_row(short)["ok"] is False
-    failed = SimpleNamespace(steps=steps, problems=["Step 9 failed: A request is approved"])
+    failed = SimpleNamespace(
+        steps=steps, problems=["Step 9 failed: A request is approved"], unclean=[]
+    )
     assert breakage_check.unbroken_row(failed)["ok"] is False
+    unclean = SimpleNamespace(
+        steps=steps,
+        problems=["The rehearsal port is still open"],
+        unclean=["The rehearsal port is still open"],
+    )
+    assert breakage_check.unbroken_row(unclean)["ok"] is False
