@@ -30,6 +30,7 @@ from .demo_identities import seed_demo
 from .model_adapter import from_setting
 from .row_auth import disposable_store_key
 from .runtime import DatabaseInUse, Studio
+from .type_packs import PackFault, validate
 
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 _CSP = (
@@ -224,6 +225,11 @@ def main() -> None:
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
     try:
+        # Before any workspace is opened, so a faulty pack is never reported as the store's.
+        validate()
+    except PackFault as fault:
+        sys.exit(f"type_pack_invalid: {fault}")
+    try:
         config = load_config(os.environ)
     except HostedConfigError as error:
         sys.exit(f"{error.code}: {error.message}")
@@ -244,6 +250,8 @@ def main() -> None:
             )
         except DatabaseInUse:
             sys.exit("database_in_use: Choose an unused database file.")
+        except PackFault as fault:
+            sys.exit(f"type_pack_invalid: {fault}")
         except (sqlite3.Error, ValueError):
             sys.exit("database_unavailable: Check STUDIO_DATABASE and the store integrity key.")
         stack.callback(service.close)

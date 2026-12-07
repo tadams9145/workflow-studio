@@ -157,6 +157,8 @@ class Studio:
         model_adapter: ModelAdapter | None = None,
         _case_rehearsal: bool = False,
     ):
+        # A faulty shipped type pack stops the start before any file is opened or created.
+        type_packs.validate()
         # Deployment configuration chooses the adapter here. Nothing in a workflow can.
         self._model_adapter: ModelAdapter = model_adapter or ScriptedAdapter()
         # Only disposable offline test workspaces can publish the draft they are rehearsing.

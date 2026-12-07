@@ -1,0 +1,243 @@
+"""A faulty type pack stops every start of the Studio, with a message naming the pack (D7).
+
+Each test ships a made-up set of pack modules, so the real registry is cleared before and
+after. A start path must check the packs before it opens or seeds a workspace, so the
+database file a start would have created must not exist afterwards.
+"""
+
+import importlib.util
+import json
+import sys
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from eva_workflow_sdk.certified_types import CertifiedType
+
+from studio_lab import developer, developer_tools, hosted, server, type_packs
+from studio_lab.packs import pricing as pricing_pack
+from studio_lab.row_auth import disposable_store_key
+from studio_lab.runtime import Studio
+from studio_tests import sample_type
+
+ROOT = Path(__file__).resolve().parents[1]
+MISSING = "The module packs.broken must define PACK as a type pack."
+
+
+@pytest.fixture
+def ship(monkeypatch) -> Iterator[Any]:
+    """Replace the shipped pack modules with the given ones for one test."""
+
+    def shipped(modules: dict[str, Any]) -> None:
+        def iterate(_path: Any) -> list[Any]:
+            return [SimpleNamespace(name=name) for name in modules]
+
+        def load(name: str) -> Any:
+            module = modules[name.rsplit(".", 1)[1]]
+            if isinstance(module, BaseException):
+                raise module
+            return module
+
+        monkeypatch.setattr(type_packs, "iter_modules", iterate)
+        monkeypatch.setattr(type_packs, "import_module", load)
+        type_packs._registry.cache_clear()
+
+    yield shipped
+    type_packs._registry.cache_clear()
+
+
+@pytest.fixture
+def broken(ship) -> None:
+    ship({"broken": SimpleNamespace()})
+
+
+def _named(**fields: Any) -> CertifiedType:
+    return CertifiedType.model_validate({**sample_type.TYPE.document(), **fields})
+
+
+def _fault(message: str) -> None:
+    with pytest.raises(type_packs.PackFault) as refused:
+        type_packs.validate()
+    assert str(refused.value) == message
+
+
+# Messages -----------------------------------------------------------------------------------
+
+
+def test_a_pack_module_without_a_pack_is_named(broken):
+    _fault(MISSING)
+
+
+def test_a_pack_module_that_cannot_be_imported_is_named(ship):
+    ship({"pricing": pricing_pack, "faulty": ImportError("synthetic import failure")})
+    _fault("The module packs.faulty could not be loaded (ImportError).")
+
+
+def test_a_pack_that_does_not_fit_its_type_is_named(ship):
+    pack = replace(sample_type.PACK, cases=sample_type.PACK.cases[:2])
+    ship({"ticket": SimpleNamespace(PACK=pack)})
+    _fault("The ticket-review pack needs three to twelve differently named cases.")
+
+
+def test_an_invalid_part_is_named(ship):
+    case = sample_type.PACK.cases[0].model_copy(update={"name": "Not a name"})
+    pack = replace(sample_type.PACK, cases=(case, *sample_type.PACK.cases[1:]))
+    ship({"ticket": SimpleNamespace(PACK=pack)})
+    _fault('The ticket-review pack ships the case "Not a name", which is not valid.')
+
+
+def test_two_modules_defining_one_type_are_both_named(ship):
+    ship({"first": SimpleNamespace(PACK=sample_type.PACK), "second": sample_type})
+    _fault("The modules packs.first and packs.second both define the certified type ticket-review.")
+
+
+def test_two_types_reserving_one_workflow_id_are_both_named(ship, monkeypatch):
+    monkeypatch.setattr(type_packs, "check", lambda pack: None)
+    pricing = pricing_pack.PACK
+    document = {**pricing.descriptor.document(), "id": "copy-review"}
+    copy = replace(pricing, descriptor=CertifiedType.model_validate(document))
+    ship({"copy": SimpleNamespace(PACK=copy), "pricing": pricing_pack})
+    _fault(
+        "The copy-review and pricing-review types both reserve the workflow ID "
+        f"{pricing.descriptor.workflow_id}."
+    )
+
+
+def test_two_types_defining_one_operation_differently_are_both_named(ship, monkeypatch):
+    monkeypatch.setattr(type_packs, "check", lambda pack: None)
+    changed = sample_type.MODEL.model_copy(update={"description": "A different definition."})
+    copy = replace(
+        sample_type.PACK, descriptor=_named(id="copy-review"), operations=(changed,), rules=()
+    )
+    ship({"copy": SimpleNamespace(PACK=copy), "ticket": sample_type})
+    _fault(
+        f"The copy-review and ticket-review types define the operation {sample_type.MODEL.id} "
+        "differently."
+    )
+
+
+def test_two_types_defining_one_rule_version_differently_are_both_named(ship, monkeypatch):
+    monkeypatch.setattr(type_packs, "check", lambda pack: None)
+    rule = sample_type.PACK.rules[0]
+    changed = rule.model_copy(update={"digest": "0" * 64})
+    copy = replace(
+        sample_type.PACK, descriptor=_named(id="copy-review"), operations=(), rules=(changed,)
+    )
+    ship({"copy": SimpleNamespace(PACK=copy), "ticket": sample_type})
+    _fault(
+        f"The copy-review and ticket-review types define version {rule.version} of the rule "
+        f"{rule.id} differently."
+    )
+
+
+@pytest.mark.parametrize("value", [" critical", "critical ", "critical\t"])
+def test_a_form_choice_with_surrounding_whitespace_is_refused(value):
+    severity = sample_type.PACK.form[1]
+    choices = [severity.choices[0], severity.choices[1].model_copy(update={"value": value})]
+    form = (sample_type.PACK.form[0], severity.model_copy(update={"choices": choices}))
+    pack = replace(sample_type.PACK, form=(*form, sample_type.PACK.form[2]))
+    with pytest.raises(ValueError) as refused:
+        type_packs.check(pack)
+    assert str(refused.value) == (
+        f"The ticket-review pack's form field severity offers the choice {json.dumps(value)}, "
+        "which has leading or trailing whitespace."
+    )
+
+
+def test_the_shipped_packs_pass():
+    type_packs._registry.cache_clear()
+    type_packs.validate()
+    assert "pricing-review" in [pack.descriptor.id for pack in type_packs.packs()]
+
+
+# Start paths --------------------------------------------------------------------------------
+
+
+def _untouched(directory: Path) -> None:
+    assert list(directory.iterdir()) == []
+
+
+def test_a_studio_is_not_opened_with_a_faulty_pack(broken, tmp_path):
+    with pytest.raises(type_packs.PackFault, match="packs.broken"):
+        Studio(tmp_path / "studio.sqlite", key_provider=disposable_store_key())
+    _untouched(tmp_path)
+
+
+def test_the_local_server_does_not_start(broken, tmp_path):
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    for demo in (False, True):
+        with pytest.raises(server.DevServerError) as refused:
+            server.run_server(
+                8788, ui, data / "studio.sqlite", demo=demo, review_fixtures=True, new_database=True
+            )
+        assert (refused.value.code, refused.value.message) == ("type_pack_invalid", MISSING)
+        _untouched(data)
+
+
+def test_hosted_startup_reports_the_pack_and_not_the_database(broken, monkeypatch):
+    for name in ("STUDIO_DATABASE", "EVA_STORE_MAC_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        hosted.main()
+    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
+
+
+def test_the_seeding_script_does_not_create_the_workspace(broken, tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "seed_demo_workspace_under_test", ROOT / "scripts/seed_demo_workspace.py"
+    )
+    assert spec is not None and spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    database = tmp_path / "seeded.sqlite"
+    monkeypatch.setenv("EVA_STORE_MAC_KEY", disposable_store_key()().hex())
+    monkeypatch.setattr(sys, "argv", ["seed_demo_workspace.py", "--database", str(database)])
+    with pytest.raises(SystemExit) as stopped:
+        script.main()
+    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
+    _untouched(tmp_path)
+
+
+def test_the_sdk_in_process_studio_does_not_start(broken, monkeypatch):
+    from examples.supplier_approval.build_bundle import make_bundle
+
+    opened: list[Any] = []
+    monkeypatch.setattr(developer_tools, "Studio", lambda *a, **k: opened.append(a))
+    bundle = make_bundle()
+    with pytest.raises(SystemExit) as stopped:
+        developer_tools.run_rehearsal(bundle, None)
+    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
+    with pytest.raises(type_packs.PackFault, match="packs.broken"):
+        developer.run_bundle_tests(bundle)
+    with pytest.raises(type_packs.PackFault, match="packs.broken"):
+        with developer_tools._workspace(Path("unused.sqlite"), disposable_store_key()):
+            pass
+    assert opened == []
+
+
+def test_the_sdk_commands_report_the_pack(broken, tmp_path, monkeypatch, capsys):
+    from eva_workflow_sdk.cli import main
+
+    from examples.supplier_approval.build_bundle import make_bundle
+
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text(make_bundle().dumps(), encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        main(["test", str(bundle)])
+    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
+
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    capsys.readouterr()
+    assert main(["dev", "--port", "8788", "--ui-directory", str(ui), "--bundle", str(bundle)]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert (report["code"], report["message"]) == ("type_pack_invalid", MISSING)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["bundle.json", "ui"]

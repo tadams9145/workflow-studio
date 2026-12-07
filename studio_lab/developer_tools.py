@@ -36,6 +36,7 @@ _SUBMISSION_FAULTS = {"malformed_ack", "pre_dispatch_timeout", "post_dispatch_ti
 def _workspace(
     path: Path, key_provider: Callable[[], bytes]
 ) -> Iterator[tuple[Studio, Client, Client, TestClient]]:
+    type_packs.validate()
     studio = Studio(path, key_provider=key_provider, _case_rehearsal=True)
     code = token_urlsafe(24)
     try:
@@ -298,6 +299,11 @@ def _exercise(
 
 
 def run_rehearsal(bundle: WorkflowBundle, suite: ReviewSuite | None) -> dict[str, Any]:
+    try:
+        type_packs.validate()
+    except type_packs.PackFault as fault:
+        # Stop here: the SDK command reports any other exception as a failed rehearsal.
+        raise SystemExit(f"type_pack_invalid: {fault}") from None
     report = run_bundle_tests(bundle)
     with TemporaryDirectory(prefix="eva-review-rehearsal-") as directory:
         cases = []

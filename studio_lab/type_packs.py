@@ -10,6 +10,7 @@ An analyst may build only certified types. Any other workflow is uncertified and
 separate right to author one.
 """
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
@@ -35,6 +36,12 @@ if TYPE_CHECKING:
     from .runtime import Studio
 
 Label = Annotated[str, Field(min_length=1, max_length=40)]
+
+
+class PackFault(ValueError):
+    """A shipped type pack is faulty, so the Studio must not start. The message names it."""
+
+
 # Any moment will do for checking that a pack's own examples build valid requests.
 _CHECKED_AT = "2026-01-01T00:00:00+00:00"
 
@@ -158,15 +165,27 @@ def build(pack: TypePack, case: ExampleCase, now: str) -> dict[str, Any]:
 def check(pack: TypePack) -> None:
     """Refuse a pack whose operations, rules, form or cases do not fit its type."""
     kind = pack.descriptor
-    try:
-        # A copy made with changed fields skips validation; what is shipped must still hold.
-        for item in (*pack.operations, *pack.rules, *pack.cases, *pack.form, *pack.observed):
+    parts: list[tuple[str, Any]] = [
+        *((f"the operation {item.id}", item) for item in pack.operations),
+        *((f"version {item.version} of the rule {item.id}", item) for item in pack.rules),
+        *((f"the case {json.dumps(item.name)}", item) for item in pack.cases),
+        *((f"the form field {json.dumps(item.name)}", item) for item in pack.form),
+        *((f"the observed value {json.dumps(item.name)}", item) for item in pack.observed),
+    ]
+    for label, item in parts:
+        try:
+            # A copy made with changed fields skips validation; what is shipped must still hold.
             type(item).model_validate(item.model_dump(mode="json"))
-    except ValueError:
-        raise ValueError(
-            f"The {kind.id} pack ships an operation, rule or case that is not valid."
-        ) from None
-    parts = {operation.id: operation for operation in pack.operations}
+        except ValueError:
+            raise ValueError(f"The {kind.id} pack ships {label}, which is not valid.") from None
+    for field in pack.form:
+        for choice in field.choices:
+            if choice.value != choice.value.strip():
+                raise ValueError(
+                    f"The {kind.id} pack's form field {field.name} offers the choice "
+                    f"{json.dumps(choice.value)}, which has leading or trailing whitespace."
+                )
+    operations = {operation.id: operation for operation in pack.operations}
     used = {role.operation for role in kind.roles if role.kind == "operation"}
     pinned_rules = {
         (node.logic.id, node.logic.version, node.logic.digest)
@@ -174,16 +193,16 @@ def check(pack: TypePack) -> None:
         for node in variant.nodes
         if node.logic is not None
     }
-    if len(parts) != len(pack.operations) or set(parts) != used:
+    if len(operations) != len(pack.operations) or set(operations) != used:
         raise ValueError(f"The {kind.id} pack must supply exactly the operations its type uses.")
     shipped = [(rule.id, rule.version, rule.digest) for rule in pack.rules]
     if not _unique(shipped) or set(shipped) != pinned_rules:
         raise ValueError(f"The {kind.id} pack must supply exactly the rule versions its type pins.")
-    if check_parts(kind, parts):
+    if check_parts(kind, operations):
         raise ValueError(f"The {kind.id} type must mark exactly its AI operations as drafts.")
     for variant in kind.templates():
         present = {node.operation for node in variant.nodes if node.operation}
-        catalog = {name: parts[name] for name in present}
+        catalog = {name: operations[name] for name in present}
         # Judged by this pack's own definition, never by a shipped copy of the same type.
         if (
             validate_graph(variant, catalog)
@@ -215,36 +234,78 @@ def check(pack: TypePack) -> None:
 
 @cache
 def _registry() -> tuple[tuple[TypePack, ...], dict[TypePin, TypePack]]:
+    """Load and check every shipped pack; raise PackFault naming the pack, or both packs."""
     from . import packs as package
 
-    found = []
+    found: list[tuple[str, TypePack]] = []
     for module in sorted(iter_modules(package.__path__), key=lambda item: item.name):
-        pack = getattr(import_module(f"{package.__name__}.{module.name}"), "PACK", None)
+        try:
+            loaded = import_module(f"{package.__name__}.{module.name}")
+        except Exception as error:
+            raise PackFault(
+                f"The module packs.{module.name} could not be loaded ({type(error).__name__})."
+            ) from error
+        pack = getattr(loaded, "PACK", None)
         if not isinstance(pack, TypePack):
-            raise ValueError(f"The module packs.{module.name} must define PACK as a type pack.")
-        check(pack)
-        found.append(pack)
-    ids = [pack.descriptor.id for pack in found]
-    reserved = [pack.descriptor.workflow_id for pack in found if pack.descriptor.workflow_id]
-    if not _unique(ids) or not _unique(reserved):
-        raise ValueError("Certified types need distinct IDs and distinct reserved workflow IDs.")
+            raise PackFault(f"The module packs.{module.name} must define PACK as a type pack.")
+        try:
+            check(pack)
+        except ValueError as error:
+            raise PackFault(str(error)) from None
+        found.append((module.name, pack))
+    by_id: dict[str, str] = {}
+    by_workflow: dict[str, str] = {}
+    for name, pack in found:
+        kind = pack.descriptor
+        if kind.id in by_id:
+            raise PackFault(
+                f"The modules packs.{by_id[kind.id]} and packs.{name} both define the "
+                f"certified type {kind.id}."
+            )
+        by_id[kind.id] = name
+        if kind.workflow_id is not None:
+            if kind.workflow_id in by_workflow:
+                raise PackFault(
+                    f"The {by_workflow[kind.workflow_id]} and {kind.id} types both reserve "
+                    f"the workflow ID {kind.workflow_id}."
+                )
+            by_workflow[kind.workflow_id] = kind.id
     shipped = {kind.workflow_id: kind.pin() for kind in builtin()}
-    for pack in found:
+    for _name, pack in found:
         kind = pack.descriptor
         if kind.workflow_id is not None and shipped.get(kind.workflow_id) != kind.pin():
-            raise ValueError(
+            raise PackFault(
                 f"The {kind.id} type differs from the copy the SDK ships, so run "
                 "scripts/build_certified_types.py to regenerate that copy."
             )
-    documents: dict[Any, str] = {}
-    for pack in found:
+    documents: dict[Any, tuple[str, str]] = {}
+    for _name, pack in found:
+        kind = pack.descriptor
         for operation in pack.operations:
-            if documents.setdefault(operation.id, digest(operation)) != digest(operation):
-                raise ValueError("Two certified types define the same operation differently.")
+            first, seen = documents.setdefault(operation.id, (kind.id, digest(operation)))
+            if seen != digest(operation):
+                raise PackFault(
+                    f"The {first} and {kind.id} types define the operation {operation.id} "
+                    "differently."
+                )
         for rule in pack.rules:
-            if documents.setdefault((rule.id, rule.version), rule.digest) != rule.digest:
-                raise ValueError("Two certified types define the same rule version differently.")
-    return tuple(found), {pack.descriptor.pin(): pack for pack in found}
+            first, seen = documents.setdefault((rule.id, rule.version), (kind.id, rule.digest))
+            if seen != rule.digest:
+                raise PackFault(
+                    f"The {first} and {kind.id} types define version {rule.version} of the "
+                    f"rule {rule.id} differently."
+                )
+    offered = tuple(pack for _name, pack in found)
+    return offered, {pack.descriptor.pin(): pack for pack in offered}
+
+
+def validate() -> None:
+    """Check the shipped packs before a workspace is opened or seeded.
+
+    Every way the Studio starts calls this first. A faulty pack stops the start with a
+    PackFault that names it; no pack is skipped, so what is offered never changes silently.
+    """
+    _registry()
 
 
 def packs() -> tuple[TypePack, ...]:

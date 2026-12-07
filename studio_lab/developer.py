@@ -67,11 +67,14 @@ def run_bundle_tests(
 ) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
+    from . import type_packs
     from .api import create_app
     from .finance import WORKFLOW_IDS
     from .model_adapter import ScriptedAdapter
     from .row_auth import disposable_store_key
     from .runtime import Studio
+
+    type_packs.validate()
 
     reviewer_code = token_urlsafe(24)
     access = {

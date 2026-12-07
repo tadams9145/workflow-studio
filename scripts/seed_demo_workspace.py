@@ -40,6 +40,7 @@ from studio_lab import pricing_demo  # noqa: E402
 from studio_lab.api import create_app  # noqa: E402
 from studio_lab.demo_identities import PERMISSIONS, seed_demo  # noqa: E402
 from studio_lab.runtime import Studio  # noqa: E402
+from studio_lab.type_packs import PackFault, validate  # noqa: E402
 
 TEAM = "lab"
 WORKFLOW = pricing_demo.WORKFLOW_ID
@@ -88,6 +89,11 @@ def main() -> None:
         parser.error("The database's directory does not exist.")
     if not os.environ.get("EVA_STORE_MAC_KEY"):
         parser.error("Set EVA_STORE_MAC_KEY. Start the Studio with the same key afterwards.")
+    try:
+        # Before the workspace file is created, so a faulty pack leaves nothing behind.
+        validate()
+    except PackFault as fault:
+        raise SystemExit(f"type_pack_invalid: {fault}") from None
 
     started = time.monotonic()
     try:

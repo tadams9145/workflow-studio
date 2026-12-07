@@ -24,6 +24,7 @@ from .model_adapter import from_setting
 from .row_auth import disposable_store_key
 from .runtime import DatabaseInUse, Studio
 from .strict_json import _body_limit
+from .type_packs import PackFault, validate
 
 
 class DevServerError(Exception):
@@ -126,6 +127,11 @@ def run_server(
 ) -> None:
     if not 1024 <= port <= 65535:
         raise DevServerError("invalid_port", "Choose a port between 1024 and 65535.")
+    try:
+        # Before the port is bound or any workspace file is created or opened.
+        validate()
+    except PackFault as fault:
+        raise DevServerError("type_pack_invalid", str(fault)) from None
     try:
         adapter = from_setting(os.getenv("STUDIO_MODEL_ADAPTER"))
     except ValueError as error:
