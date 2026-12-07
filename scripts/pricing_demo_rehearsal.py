@@ -81,6 +81,28 @@ def stop_step(child: subprocess.Popen[str]) -> None:
         child.wait(timeout=2)
 
 
+# Everything a rehearsal step is given from this process's environment. The store key, any
+# other credential and every diagnostic switch (NODE_DEBUG, DEBUG, PWDEBUG, NODE_OPTIONS)
+# stay behind, so a step cannot print them into the output that is kept.
+CHILD_ENVIRONMENT = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "PYTHONPATH",
+    "PYTHONDONTWRITEBYTECODE",
+    "STUDIO_BROWSER_EXECUTABLE",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "UV_PYTHON_INSTALL_DIR",
+)
+
+
+def child_environment() -> dict[str, str]:
+    kept = {name: os.environ[name] for name in CHILD_ENVIRONMENT if name in os.environ}
+    return {**kept, "LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING_V2": "false"}
+
+
 def run_command(
     command: list[str], payload: str | None, stopped: threading.Event, *, timeout: float = 240
 ) -> tuple[int, str] | None:
@@ -89,6 +111,7 @@ def run_command(
     child = subprocess.Popen(
         command,
         cwd=ROOT,
+        env=child_environment(),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
