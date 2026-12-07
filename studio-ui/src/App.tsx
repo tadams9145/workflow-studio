@@ -1960,7 +1960,6 @@ function StudioApp() {
             noValidate
             onSubmit={(event) => {
               event.preventDefault();
-              setSwitchNote("");
               if (accessCode.length < 16) {
                 setError("Enter a current fixture access code.");
                 accessRef.current?.focus();
@@ -1976,6 +1975,8 @@ function StudioApp() {
                   setError(held);
                   return;
                 }
+                // The switch begins: what was said about the previous one no longer applies.
+                setSwitchNote("");
                 // From this moment the page sends nothing but the switch itself, and when the
                 // switch has ended, however it ended, the page reloads: what the person then
                 // sees is whoever the server's session says is signed in. Nothing the previous
