@@ -186,6 +186,21 @@ test("only an answer that is a run counts as accepted", () => {
   assert.equal(ui.acceptedRun(run), run);
   for (const answer of [null, undefined, "accepted", 202, [], {}, { id: 7, status: "queued" }, { id: "run_1" }, { status: "queued" }])
     assert.equal(ui.acceptedRun(answer), null, JSON.stringify(answer));
+  for (const status of ["queued", "running", "recovering", "awaiting_review", "completed", "blocked", "rejected"])
+    assert.ok(ui.acceptedRun({ id: "run_1", status }), status);
+});
+
+test("a run's status must be one the page knows, and its id a plain non-blank string", () => {
+  for (const answer of [
+    { id: "run_1", status: "accepted" },
+    { id: "run_1", status: "" },
+    { id: "run_1", status: "Queued" },
+    { id: "   ", status: "queued" },
+    { id: "", status: "queued" },
+    { id: " run_1", status: "queued" },
+    { id: "run_1\n", status: "queued" },
+  ])
+    assert.equal(ui.acceptedRun(answer), null, JSON.stringify(answer));
 });
 
 test("the values held for a request are the ones it sends", () => {

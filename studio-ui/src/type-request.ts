@@ -1,3 +1,4 @@
+import { runStatus } from "../../packages/eva-workflow-client/src/wire";
 import type { Run } from "./types";
 import { refusal } from "./type-refusals";
 import type { FormField, TypesApi } from "./workflow-types";
@@ -116,11 +117,17 @@ export function requestActions(
   return { submit: false, retry: true, startNew: false };
 }
 
-/** The answer to a request, if it is a run; anything else leaves the outcome unknown. */
+/**
+ * The answer to a request, if it is a run: an id that is a non-blank string with no space
+ * around it, and one of the run statuses the client knows. Anything else leaves the outcome
+ * unknown.
+ */
 export function acceptedRun(answer: unknown): Run | null {
   if (!answer || typeof answer !== "object" || Array.isArray(answer)) return null;
   const { id, status } = answer as { id?: unknown; status?: unknown };
-  return typeof id === "string" && id && typeof status === "string" ? (answer as Run) : null;
+  return typeof id === "string" && id !== "" && id.trim() === id && runStatus(status)
+    ? (answer as Run)
+    : null;
 }
 
 /** The values a request is asked for with: exactly the ones it will send, trimmed. */
