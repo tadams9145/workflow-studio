@@ -113,3 +113,56 @@ test("after the reload the dialog says how the switch ended, only where fixture 
   assert.equal(ui.switchNotice("refused", false), "");
   assert.equal(ui.switchNotice("unconfirmed", false), "");
 });
+
+test("a chain begun before the switch sends nothing more once it has begun", async () => {
+  const gate = new ui.RequestGate();
+  const sent = [];
+  let answerFirst;
+  // The first request leaves before the switch begins; its answer arrives after.
+  const first = gate.pass(() => (sent.push("GET /releases"), new Promise((resolve) => (answerFirst = resolve))));
+  let next;
+  const chain = first.then(() => {
+    next = gate.pass(async () => sent.push("POST /releases/rel_1/requests"));
+  });
+  gate.close();
+  answerFirst([]);
+  await chain;
+  assert.equal(await settles(next), false, "the chain's next request never settles");
+  assert.deepEqual(sent, ["GET /releases"], "only the request sent before the switch left");
+});
+
+// Every way the page can reach the network, found in its source: each must pass the gate.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const sources = (dir) =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? sources(join(dir, entry.name))
+      : /\.(ts|tsx)$/.test(entry.name)
+        ? [join(dir, entry.name)]
+        : [],
+  );
+
+test("every request the page makes passes the gate; only the switch is exempt", () => {
+  const found = [];
+  for (const file of sources(join(root, "src"))) {
+    const text = readFileSync(file, "utf8");
+    const name = file.slice(root.length);
+    for (const pattern of [/\bXMLHttpRequest\b/g, /\bEventSource\b/g, /\bsendBeacon\b/g, /\bWebSocket\b/g, /\bimport\(/g])
+      for (const match of text.matchAll(pattern)) found.push(`${name}: ${match[0]}`);
+    for (const match of text.matchAll(/\bfetch\(/g)) {
+      const before = text.slice(Math.max(0, match.index - 40), match.index);
+      // The page's one request helper, reached only through the two calls checked below.
+      const helper = name === "src/App.tsx" && /const response = await $/.test(before);
+      if (!helper && !/pageGate\.pass\(\(\) => $/.test(before)) found.push(`${name}: ungated fetch`);
+    }
+    if (name === "src/App.tsx")
+      for (const match of text.matchAll(/\brequest(<T>)?\(/g)) {
+        const before = text.slice(Math.max(0, match.index - 60), match.index);
+        const passes = /pageGate\.pass\(\(\) => $/.test(before);
+        const exempt = /pageGate\.exempt\(\(\) =>\s*$/.test(before) && text.slice(match.index).startsWith('request("/session/identity"');
+        if (!passes && !exempt) found.push(`${name}: request helper called outside the gate`);
+      }
+  }
+  assert.deepEqual(found, []);
+});
