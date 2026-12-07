@@ -651,7 +651,7 @@ function StudioApp() {
 
   // Sends one request. Everything the page sends goes through `api` below, which passes the
   // page's request gate; only the identity switch calls this directly.
-  const request = useCallback(
+  const ungatedRequest = useCallback(
     async <T,>(
       path: string,
       method = "GET",
@@ -728,8 +728,8 @@ function StudioApp() {
       method = "GET",
       body?: unknown,
       decode?: (text: string) => Promise<T>,
-    ): Promise<T> => pageGate.pass(() => request<T>(path, method, body, decode)),
-    [request],
+    ): Promise<T> => pageGate.pass(() => ungatedRequest<T>(path, method, body, decode)),
+    [ungatedRequest],
   );
   // Begins a chain of requests for a typed screen, bound to the sign-in it began in: it sends
   // nothing once that sign-in has ended or while an identity is being exchanged, checked at
@@ -1973,7 +1973,7 @@ function StudioApp() {
                 let failure: unknown = null;
                 try {
                   await pageGate.exempt(() =>
-                    request("/session/identity", "POST", { access_code: accessCode }),
+                    ungatedRequest("/session/identity", "POST", { access_code: accessCode }),
                   );
                 } catch (thrown) {
                   failure = thrown ?? "unknown";

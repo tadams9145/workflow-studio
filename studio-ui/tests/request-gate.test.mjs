@@ -156,13 +156,27 @@ test("every request the page makes passes the gate; only the switch is exempt", 
       const helper = name === "src/App.tsx" && /const response = await $/.test(before);
       if (!helper && !/pageGate\.pass\(\(\) => $/.test(before)) found.push(`${name}: ungated fetch`);
     }
-    if (name === "src/App.tsx")
-      for (const match of text.matchAll(/\brequest(<T>)?\(/g)) {
-        const before = text.slice(Math.max(0, match.index - 60), match.index);
-        const passes = /pageGate\.pass\(\(\) => $/.test(before);
-        const exempt = /pageGate\.exempt\(\(\) =>\s*$/.test(before) && text.slice(match.index).startsWith('request("/session/identity"');
-        if (!passes && !exempt) found.push(`${name}: request helper called outside the gate`);
-      }
+    // The ungated helper may be named in three places only: where it is made, the gated
+    // wrapper every other request goes through (with the wrapper's dependency list), and the
+    // exempt switch. Any other use of the name, an alias included, could send without the gate.
+    const uses = [...text.matchAll(/\bungatedRequest\b/g)];
+    if (name !== "src/App.tsx") {
+      for (const _use of uses) found.push(`${name}: ungated helper used`);
+      continue;
+    }
+    const allowed = (index) => {
+      const before = text.slice(Math.max(0, index - 60), index);
+      const after = text.slice(index);
+      return (
+        (/const $/.test(before) && after.startsWith("ungatedRequest = useCallback(")) ||
+        (/pageGate\.pass\(\(\) => $/.test(before) && after.startsWith("ungatedRequest<T>(path, method, body, decode)")) ||
+        (/ungatedRequest<T>\(path, method, body, decode\)\),\n\s*\[$/.test(before) && after.startsWith("ungatedRequest],")) ||
+        (/pageGate\.exempt\(\(\) =>\s*$/.test(before) && after.startsWith('ungatedRequest("/session/identity"'))
+      );
+    };
+    const kinds = uses.map((use) => (allowed(use.index) ? "allowed" : "other"));
+    if (kinds.filter((kind) => kind === "allowed").length !== 4) found.push(`${name}: the helper's places changed`);
+    for (const kind of kinds) if (kind === "other") found.push(`${name}: ungated helper used outside its three places`);
   }
   assert.deepEqual(found, []);
 });
