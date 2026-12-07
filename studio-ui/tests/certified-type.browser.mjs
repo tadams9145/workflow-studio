@@ -428,7 +428,7 @@ try {
   const caseGroup = (number) => cases.getByRole("group", { name: `Case ${number}`, exact: true });
   const results = () => analyst.getByRole("region", { name: "Case results" });
 
-  await part("an earlier rehearsal's answer does not erase newer case edits", async () => {
+  await part("C: while a rehearsal from a closed panel runs, a reopened panel runs, edits and discards nothing", async () => {
     await caseGroup(1).waitFor({ timeout: 30000 });
     const age = () => caseGroup(1).getByRole("textbox", { name: "Age in minutes" });
     await age().fill("81");
@@ -441,54 +441,22 @@ try {
     await goTo(analyst, "Builder");
     await caseGroup(1).waitFor({ timeout: 30000 });
     assert.equal(await age().inputValue(), "81");
-    await age().fill("85");
-    // The earlier rehearsal now answers; the newer edit stays.
+    // One rehearsal at a time: the reopened panel shows it running and offers nothing more.
+    const running = cases.getByRole("button", { name: "Running cases…", exact: true });
+    await running.waitFor({ timeout: 30000 });
+    assert.equal(await running.isDisabled(), true);
+    assert.equal(await age().isDisabled(), true);
+    assert.equal(await button(cases, "Discard case changes").isDisabled(), true);
+    assert.equal(await button(cases, "Add case").isDisabled(), true);
+    // The rehearsal answers: its results are shown here, without leaving again.
     const from = answers.length;
     rehearsal.release();
     await answered((item) => item.path === "/api/workflows/ticket-desk/cases/test", from);
-    await analyst.waitForTimeout(500);
-    await goTo(analyst, "Run history");
-    await goTo(analyst, "Builder");
-    await caseGroup(1).waitFor({ timeout: 30000 });
-    assert.equal(await age().inputValue(), "85");
-    await cases.getByText("Cases changed. Run them again to update results.").waitFor();
-    // Put the case back as the rest of the journey expects it.
-    await age().fill("0");
-  });
-
-  await part("a rehearsal answering after a later one has finished keeps the newest edit", async () => {
-    const age = () => caseGroup(1).getByRole("textbox", { name: "Age in minutes" });
-    const rehearsalSent = (item) =>
-      item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test";
-    // A rehearsal runs to the end first, so no edits are held when the next ones begin.
-    let start = answers.length;
-    await button(cases, "Run cases").click();
-    await answered(rehearsalSent, start);
-    await cases.getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
-    await age().fill("61");
-    const first = holdNext(rehearsalSent);
-    await button(cases, "Run cases").click();
-    await first.seen;
-    await goTo(analyst, "Run history");
-    await goTo(analyst, "Builder");
-    await caseGroup(1).waitFor({ timeout: 30000 });
-    await age().fill("62");
-    // A second rehearsal runs to the end and releases the edits it ran.
-    let from = answers.length;
-    await cases.getByRole("status").getByText(/^Cases ran: /).waitFor({ state: "detached" }).catch(() => undefined);
-    await button(cases, "Run cases").click();
-    await answered(rehearsalSent, from);
-    await cases.getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
-    await age().fill("63");
-    // Now the first rehearsal answers.
-    from = answers.length;
-    first.release();
-    await answered(rehearsalSent, from);
-    await analyst.waitForTimeout(500);
-    await goTo(analyst, "Run history");
-    await goTo(analyst, "Builder");
-    await caseGroup(1).waitFor({ timeout: 30000 });
-    assert.equal(await age().inputValue(), "63");
+    await cases.getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 30000 });
+    await results().waitFor({ timeout: 30000 });
+    assert.equal(await age().inputValue(), "81");
+    assert.equal(await button(cases, "Run cases").isDisabled(), false);
+    assert.equal(await age().isDisabled(), false);
     // Put the case back as the rest of the journey expects it.
     await age().fill("0");
   });
@@ -944,7 +912,7 @@ try {
     // Rewritten here: the first answer is lost, and the retry is refused.
     const lostAnswer = holdNext(sent);
     await button(panel(), "Submit ticket review request").click();
-    await lostAnswer.seen;
+    const original = await lostAnswer.seen;
     lostAnswer.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
     await button(panel(), "Retry same request").waitFor({ timeout: 30000 });
     await goTo(page, "Run history");
@@ -952,7 +920,10 @@ try {
     await button(panel(), "Retry same request").waitFor({ timeout: 30000 });
     const refusedRetry = holdNext(sent);
     await button(panel(), "Retry same request").click();
-    await refusedRetry.seen;
+    const retried = await refusedRetry.seen;
+    // The restored request is the same request: same values, same key.
+    assert.deepEqual(retried.sent, original.sent);
+    assert.equal(retried.sent.idempotency_key, original.sent.idempotency_key);
     refusedRetry.release(() => ({
       status: 409,
       body: { code: "rule_unapproved", message: "A rule this workflow uses is not approved." },
@@ -1757,6 +1728,8 @@ try {
   const WAITING =
     "A request or case run you started has no answer yet. Wait for its answer, or retry the request, before you switch. If no answer ever comes, reload the page and check run history before you send the request again.";
   const EDITS = "Your example case changes have not been run. Run or discard them before you switch.";
+  const ANSWERED =
+    "A request you sent has an answer you have not seen. Close this dialog and open its request form before you switch. If you cannot open it, reload the page and check run history.";
   /**
    * Confirms a switch with `code` and checks that it did not begin: the dialog stays open and
    * says `told`, nothing at all leaves the page, and the page does not reload. Closes the dialog.
@@ -1784,11 +1757,15 @@ try {
   const switchAndReload = async (page, role) => {
     const startedAt = requestLog.length;
     await startSwitch(page, `synthetic-${role}-switch`);
+    // The label may already name the role, so the reload itself is waited for first.
+    const log = () => requestLog.slice(startedAt).filter((entry) => entry.page === page.id);
+    for (let tries = 0; ; tries += 1) {
+      const switchAt = log().findIndex(isSwitch);
+      if (switchAt >= 0 && log().slice(switchAt + 1).some((entry) => entry.navigation)) break;
+      if (tries > 300) throw new Error("The switch was not sent, or the page did not reload.");
+      await page.waitForTimeout(100);
+    }
     await page.locator(".identity-label").getByText(role, { exact: true }).waitFor({ timeout: 30000 });
-    const log = requestLog.slice(startedAt).filter((entry) => entry.page === page.id);
-    const switchAt = log.findIndex(isSwitch);
-    assert.ok(switchAt >= 0, "the switch was sent");
-    assert.ok(log.slice(switchAt + 1).some((entry) => entry.navigation), "the page reloaded");
   };
   const runsNow = async () =>
     new Set((await studio("requester", "GET", "/api/runs")).body.map((item) => item.id));
@@ -1819,6 +1796,49 @@ try {
       assert.equal(after.length, 1, "exactly one run");
       // Answered: nothing is held now, so the switch begins and the page reloads.
       if (what === "a correct code") await switchAndReload(page, "developer");
+      await page.context().close();
+    });
+
+  for (const code of ["synthetic-requester-switch", "synthetic-developer-switch"])
+    await part(`A: an acceptance that arrives behind the switch dialog is held until it is seen (${code})`, async () => {
+      const before = await runsNow();
+      const { page, panel } = await requestPage();
+      const from = answers.length;
+      const age = code === "synthetic-requester-switch" ? "78" : "79";
+      const held = holdNext((item) => item.page === page.id && requestSent(age)(item));
+      await panel().getByRole("textbox", { name: "Age in minutes" }).fill(age);
+      await button(panel(), "Submit ticket review request").click();
+      await held.seen;
+      // The dialog is opened while the request is pending, and left open until it is answered.
+      await button(page, "Switch fixture identity").click();
+      const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+      await dialog.getByLabel("Fixture access code").fill(code);
+      const answeredAt = answers.length;
+      held.release();
+      await answered((item) => item.page === page.id && requestSent(age)(item), answeredAt);
+      await page.waitForTimeout(800);
+      const startedAt = requestLog.length;
+      await button(dialog, "Use fixture identity").click();
+      await dialog.getByRole("alert").getByText(ANSWERED, { exact: true }).waitFor({ timeout: 30000 });
+      await page.waitForTimeout(1000);
+      assert.deepEqual(
+        requestLog
+          .slice(startedAt)
+          .filter((entry) => entry.page === page.id && (entry.navigation || isSwitch(entry)))
+          .map((entry) => (entry.navigation ? "reload" : `${entry.method} ${entry.path}`)),
+        [],
+        "the switch was not sent and the page did not reload",
+      );
+      // Closed: the form takes its answer and shows the run.
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      const status = page.getByRole("region", { name: "Ticket review request status" });
+      await status.waitFor({ timeout: 30000 });
+      const runId = (await status.getByText(/^Run run_/).innerText()).replace(/^Run /, "");
+      // Seen: the switch now begins and the page reloads.
+      await switchAndReload(page, code === "synthetic-requester-switch" ? "requester" : "developer");
+      assert.equal(requestsPosted(from).length, 1, "one request in all");
+      assert.deepEqual([...(await runsNow())].filter((id) => !before.has(id)), [runId], "exactly one run");
       await page.context().close();
     });
 
@@ -1889,6 +1909,117 @@ try {
     rehearsal.release();
     await casePanel(page).getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
     await switchAndReload(page, "developer");
+    await page.context().close();
+  });
+
+  const rehearsalSent = (page) => (item) =>
+    item.page === page.id && item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test";
+
+  await part("B: saving the draft carries unrun case edits to the new revision", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await firstCaseAge(page).waitFor({ timeout: 30000 });
+    const was = await firstCaseAge(page).inputValue();
+    await firstCaseAge(page).fill("87");
+    await page.getByRole("textbox", { name: "Description (optional)" }).fill(`Saved with case edits ${Date.now()}.`);
+    const saved = answers.length;
+    await button(page, "Save draft").click();
+    await page.getByText("Draft saved in Studio.").waitFor({ timeout: 30000 });
+    const save = await answered(
+      (item) => item.page === page.id && item.method === "PUT" && item.path === "/api/logic/workflows/ticket-desk" && item.status === 200,
+      saved,
+    );
+    const revision = save.body.revision;
+    await firstCaseAge(page).waitFor({ timeout: 30000 });
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ timeout: 30000 });
+    assert.equal(await firstCaseAge(page).inputValue(), "87");
+    // Still held: the switch does not begin.
+    await switchRefusedWhileHeld(page, "synthetic-developer-switch", EDITS);
+    // Run against the new revision.
+    const from = answers.length;
+    await button(casePanel(page), "Run cases").click();
+    const ran = await answered(rehearsalSent(page), from, 60000);
+    assert.equal(ran.sent.revision, revision, "run against the new revision");
+    assert.equal(ran.sent.cases[0].form.age_minutes, "87");
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    // Put the case back as it was.
+    await firstCaseAge(page).fill(was);
+    await button(casePanel(page), "Run cases").click();
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
+    await page.context().close();
+  });
+
+  await part("C: a rehearsal of saved cases answered after the panel was reopened shows its results", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await button(casePanel(page), "Run cases").waitFor({ timeout: 30000 });
+    const ranBy = page.getByRole("region", { name: "Case results" }).getByText(/^Run by /);
+    const earlier = (await ranBy.count()) ? await ranBy.innerText() : "";
+    const rehearsal = holdNext(rehearsalSent(page));
+    await button(casePanel(page), "Run cases").click();
+    await rehearsal.seen;
+    await goTo(page, "Run history");
+    await goTo(page, "Builder");
+    await casePanel(page).getByRole("button", { name: "Running cases…", exact: true }).waitFor({ timeout: 30000 });
+    rehearsal.release();
+    await button(casePanel(page), "Run cases").waitFor({ timeout: 30000 });
+    await page.waitForFunction(
+      (old) => {
+        const line = [...document.querySelectorAll('[aria-label="Case results"] .pricing-meta')]
+          .map((item) => item.textContent ?? "")
+          .find((text) => text.startsWith("Run by "));
+        return !!line && line !== old;
+      },
+      earlier,
+      { timeout: 30000 },
+    );
+    await page.context().close();
+  });
+
+  await part("D: discarding case changes after a failed run clears the panel's error", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await firstCaseAge(page).waitFor({ timeout: 30000 });
+    const was = await firstCaseAge(page).inputValue();
+    await firstCaseAge(page).fill("88");
+    // Rewritten here: the rehearsal fails.
+    const rehearsal = holdNext(rehearsalSent(page));
+    await button(casePanel(page), "Run cases").click();
+    await rehearsal.seen;
+    rehearsal.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    const shown = casePanel(page).locator(".pricing-error");
+    await shown.waitFor({ timeout: 30000 });
+    await button(casePanel(page), "Discard case changes").click();
+    assert.equal(await firstCaseAge(page).inputValue(), was);
+    assert.equal(await shown.count(), 0, "the panel's error is gone");
+    await page.context().close();
+  });
+
+  await part("E: the notice after a refused switch stays though a read after the reload fails", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    await page.locator(".identity-label").getByText("analyst", { exact: true }).waitFor({ timeout: 30000 });
+    // Rewritten here: the reloaded page's run list read fails.
+    // Armed once the switch is confirmed: from then on only the reloaded page reads.
+    let armed = false;
+    const runsRead = holdNext(
+      (item) => armed && item.page === page.id && item.method === "GET" && item.path === "/api/runs",
+    );
+    await startSwitch(page, "synthetic-nobody-at-all");
+    armed = true;
+    await runsRead.seen;
+    const from = answers.length;
+    runsRead.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await answered((item) => item.page === page.id && item.path === "/api/runs", from);
+    await page.waitForTimeout(1500);
+    const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
+    await dialog.getByText("Enter a current fixture access code.", { exact: true }).waitFor({ timeout: 30000 });
+    // Closing the dialog ends the notice.
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await button(page, "Switch fixture identity").click();
+    await dialog.waitFor();
+    assert.equal(await dialog.getByText("Enter a current fixture access code.", { exact: true }).count(), 0);
     await page.context().close();
   });
 
