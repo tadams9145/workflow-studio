@@ -163,7 +163,8 @@ test("every request the page makes passes the gate; only the switch is exempt", 
       }
       return null;
     })();
-    for (const match of text.matchAll(/\bfetch\(/g)) {
+    // Any use of the name counts, called or not, so an alias or a spaced call is caught too.
+    for (const match of text.matchAll(/\bfetch\b/g)) {
       const before = text.slice(Math.max(0, match.index - 40), match.index);
       const helper = !!helperBody && match.index > helperBody[0] && match.index < helperBody[1];
       if (!helper && !/pageGate\.pass\(\(\) => $/.test(before)) found.push(`${name}: ungated fetch`);
