@@ -193,6 +193,7 @@ def run_bundle_tests(
 
 def main(argv: list[str] | None = None) -> int:
     from .offline import install_guard
+    from .type_packs import PackFault
 
     attempts = install_guard()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -203,6 +204,18 @@ def main(argv: list[str] | None = None) -> int:
         report["forbidden_attempts"] = len(attempts)
         print(json.dumps(report, indent=2))
         return 0 if report["passed"] and not attempts else 1
+    except PackFault as fault:
+        print(
+            json.dumps(
+                {
+                    "passed": False,
+                    "code": "type_pack_invalid",
+                    "message": str(fault),
+                    "forbidden_attempts": len(attempts),
+                }
+            )
+        )
+        return 1
     except Exception:
         print(
             json.dumps(

@@ -21,6 +21,7 @@ from journey import adopt_v2, initial_releases
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
 from studio_lab.server import run_server
+from studio_lab.type_packs import PackFault, validate
 
 
 def collection_releases(author):
@@ -64,6 +65,11 @@ def seed(database, upgrade_intake):
 
 
 def main():
+    try:
+        # Before the port is probed or the database file is created.
+        validate()
+    except PackFault as fault:
+        raise SystemExit(f"type_pack_invalid: {fault}") from None
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ui-directory", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)

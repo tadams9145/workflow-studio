@@ -299,11 +299,7 @@ def _exercise(
 
 
 def run_rehearsal(bundle: WorkflowBundle, suite: ReviewSuite | None) -> dict[str, Any]:
-    try:
-        type_packs.validate()
-    except type_packs.PackFault as fault:
-        # Stop here: the SDK command reports any other exception as a failed rehearsal.
-        raise SystemExit(f"type_pack_invalid: {fault}") from None
+    type_packs.validate()
     report = run_bundle_tests(bundle)
     with TemporaryDirectory(prefix="eva-review-rehearsal-") as directory:
         cases = []

@@ -202,7 +202,10 @@ def _test(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             report["passed"] = report["passed"] and not attempts
     except ImportError:
         raise _CommandError("runtime_unavailable", _RUNTIME_INSTALL) from None
-    except Exception:
+    except Exception as error:
+        # A faulty type pack in the local runtime; its message names the pack.
+        if (type(error).__module__, type(error).__name__) == ("studio_lab.type_packs", "PackFault"):
+            raise _CommandError("type_pack_invalid", str(error)) from None
         raise _CommandError(
             "rehearsal_failed",
             "Check the bundle's operation IDs and fixtures against the local runtime.",

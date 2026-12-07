@@ -82,6 +82,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--database", type=Path, required=True)
     args = parser.parse_args()
+    try:
+        # First, so a faulty pack is reported before anything else and no file is created.
+        validate()
+    except PackFault as fault:
+        raise SystemExit(f"type_pack_invalid: {fault}") from None
     database: Path = args.database.resolve()
     if any(path.exists() or path.is_symlink() for path in _files(database)):
         parser.error("Choose a new database file. This one already exists.")
@@ -89,11 +94,6 @@ def main() -> None:
         parser.error("The database's directory does not exist.")
     if not os.environ.get("EVA_STORE_MAC_KEY"):
         parser.error("Set EVA_STORE_MAC_KEY. Start the Studio with the same key afterwards.")
-    try:
-        # Before the workspace file is created, so a faulty pack leaves nothing behind.
-        validate()
-    except PackFault as fault:
-        raise SystemExit(f"type_pack_invalid: {fault}") from None
 
     started = time.monotonic()
     try:

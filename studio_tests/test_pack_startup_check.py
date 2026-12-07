@@ -212,45 +212,99 @@ def test_the_local_server_does_not_start(broken, tmp_path):
         _untouched(data)
 
 
+def _never(name: str, calls: list[str]) -> Any:
+    def called(*args: Any, **kwargs: Any) -> Any:
+        calls.append(name)
+        raise AssertionError(f"{name} ran before the packs were checked.")
+
+    return called
+
+
 def test_hosted_startup_reports_the_pack_and_not_the_database(broken, monkeypatch):
-    for name in ("STUDIO_DATABASE", "EVA_STORE_MAC_KEY"):
-        monkeypatch.delenv(name, raising=False)
+    calls: list[str] = []
+    monkeypatch.setattr(hosted, "load_config", _never("load_config", calls))
+    monkeypatch.setattr(hosted.tempfile, "TemporaryDirectory", _never("temporary", calls))
     with pytest.raises(SystemExit) as stopped:
         hosted.main()
     assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
+    assert calls == []
 
 
-def test_the_seeding_script_does_not_create_the_workspace(broken, tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location(
-        "seed_demo_workspace_under_test", ROOT / "scripts/seed_demo_workspace.py"
-    )
+def _script(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
-    script = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_seeding_script_checks_the_packs_first(broken, tmp_path, monkeypatch):
+    script = _script("seed_demo_workspace_under_test", ROOT / "scripts/seed_demo_workspace.py")
     database = tmp_path / "seeded.sqlite"
-    monkeypatch.setenv("EVA_STORE_MAC_KEY", disposable_store_key()().hex())
     monkeypatch.setattr(sys, "argv", ["seed_demo_workspace.py", "--database", str(database)])
+    # Without a key the operator would otherwise be told to set one; the pack comes first.
+    monkeypatch.delenv("EVA_STORE_MAC_KEY", raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        script.main()
+    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
+    monkeypatch.setenv("EVA_STORE_MAC_KEY", disposable_store_key()().hex())
     with pytest.raises(SystemExit) as stopped:
         script.main()
     assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
     _untouched(tmp_path)
 
 
+def test_the_custom_logic_preview_checks_the_packs_first(broken, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "examples/custom_logic"))
+    preview = _script("custom_logic_preview_under_test", ROOT / "examples/custom_logic/preview.py")
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    database = tmp_path / "data" / "preview.sqlite"
+    database.parent.mkdir()
+    argv = ["preview.py", "--ui-directory", str(ui), "--port", "8788", "--database", str(database)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as stopped:
+        preview.main()
+    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
+    _untouched(database.parent)
+
+
 def test_the_sdk_in_process_studio_does_not_start(broken, monkeypatch):
     from examples.supplier_approval.build_bundle import make_bundle
+    from studio_lab import runtime
 
-    opened: list[Any] = []
-    monkeypatch.setattr(developer_tools, "Studio", lambda *a, **k: opened.append(a))
+    calls: list[str] = []
+    monkeypatch.setattr(developer_tools, "Studio", _never("rehearsal Studio", calls))
+    monkeypatch.setattr(developer_tools, "run_bundle_tests", _never("run_bundle_tests", calls))
+    monkeypatch.setattr(developer, "TemporaryDirectory", _never("bundle directory", calls))
+    monkeypatch.setattr(runtime, "Studio", _never("bundle Studio", calls))
     bundle = make_bundle()
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises(type_packs.PackFault, match="packs.broken"):
         developer_tools.run_rehearsal(bundle, None)
-    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
     with pytest.raises(type_packs.PackFault, match="packs.broken"):
         developer.run_bundle_tests(bundle)
     with pytest.raises(type_packs.PackFault, match="packs.broken"):
         with developer_tools._workspace(Path("unused.sqlite"), disposable_store_key()):
             pass
-    assert opened == []
+    assert calls == []
+
+
+def test_the_developer_command_reports_the_pack(broken, tmp_path, monkeypatch, capsys):
+    from examples.supplier_approval.build_bundle import make_bundle
+    from studio_lab import offline
+
+    monkeypatch.setattr(offline, "install_guard", lambda: [])
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text(make_bundle().dumps(), encoding="utf-8")
+    assert developer.main([str(bundle)]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report == {
+        "passed": False,
+        "code": "type_pack_invalid",
+        "message": MISSING,
+        "forbidden_attempts": 0,
+    }
 
 
 def test_the_sdk_commands_report_the_pack(broken, tmp_path, monkeypatch, capsys):
@@ -260,15 +314,15 @@ def test_the_sdk_commands_report_the_pack(broken, tmp_path, monkeypatch, capsys)
 
     bundle = tmp_path / "bundle.json"
     bundle.write_text(make_bundle().dumps(), encoding="utf-8")
-    with pytest.raises(SystemExit) as stopped:
-        main(["test", str(bundle)])
-    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
+    capsys.readouterr()
+    assert main(["test", str(bundle)]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report == {"valid": False, "code": "type_pack_invalid", "message": MISSING}
 
     ui = tmp_path / "ui"
     ui.mkdir()
     (ui / "index.html").write_text("<!doctype html>", encoding="utf-8")
-    capsys.readouterr()
     assert main(["dev", "--port", "8788", "--ui-directory", str(ui), "--bundle", str(bundle)]) == 2
     report = json.loads(capsys.readouterr().out)
-    assert (report["code"], report["message"]) == ("type_pack_invalid", MISSING)
+    assert report == {"valid": False, "code": "type_pack_invalid", "message": MISSING}
     assert sorted(path.name for path in tmp_path.iterdir()) == ["bundle.json", "ui"]
