@@ -257,6 +257,27 @@ existing run or decision first. If replay is needed, use the same release,
 inputs, and key for a run, or the same packet, decision body, and key for a
 review. SDK diagnostics use bounded messages and identifiers.
 
+A first submission refused by the server, including `release_inactive`, is
+reported as `rejected` when the refusal establishes that the request was not
+recorded. Refusals that already leave admission uncertain, such as
+`certified_type_unavailable`, still report `unknown`. A submission marked as a
+recovery of an uncertain send that is refused before the saved result is
+recovered reports `unknown` and preserves the refusal's code, status, and
+message. A recovery with `idempotency_conflict` stays unknown because the key
+is stored with a different request body and the intended submission remains
+unresolved.
+
+After a lost answer, inspect run history. If you still need to recover the
+admission, resend the saved release, inputs, and key.
+
+```ts
+const admitted = await client.submitRun(releaseId, inputs, requestKey, { recovery: true });
+```
+
+For a bound workflow, call `workflow.submit(inputs, { requestKey, recovery: true })`.
+If recovery reports `unknown`, keep the key, avoid starting a fresh request,
+and check run history or retry the same submission later.
+
 ## Compatibility and migration from 0.4.1
 
 | Capability | TypeScript 0.5 | Python 0.5 |

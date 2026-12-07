@@ -20,6 +20,13 @@ The command imports and activates the starter in a temporary workspace, register
 
 The reviewer is a separate fixture identity within the rehearsal. The developer runs the CLI commands and reads their results. Everything runs in-process without a listener or cloud account.
 
+If an SDK submission loses its answer, check run history and keep the original
+release, inputs, and key. If the admission still needs recovery, use
+`studio.submit_run(release_id, inputs, key=request_key, recovery=True)`.
+A first refusal such as `release_inactive` reports `rejected`. A refusal
+during recovery reports `unknown`. Keep the original key, avoid starting a
+fresh request, and check run history or retry with the same key later.
+
 ## Prepare the local wheels
 
 The presenter builds the matching Studio wheels using `scripts/build_sdk.py`. From the repository root, prepare third-party wheels once with Python 3.12 and the lockfile. This package preparation needs access to the package index.

@@ -118,6 +118,28 @@ for a run, or the original packet, decision body, and key for a review.
 Inspect existing records first and explicitly replay the identical write if
 needed. Diagnostics use SDK-owned messages and bounded identifiers.
 
+A first submission refused by the server, including `release_inactive`, is
+reported as `rejected` when the refusal establishes that the request was not
+recorded. Refusals that already leave admission uncertain, such as
+`certified_type_unavailable`, still report `unknown`. A submission marked as a
+recovery of an uncertain send that is refused before the saved result is
+recovered reports `unknown` and preserves the refusal's code, status, and
+message. A recovery with `idempotency_conflict` stays unknown because the key
+is stored with a different request body and the intended submission remains
+unresolved.
+
+After a lost answer, inspect run history. If you still need to recover the
+admission, resend the saved release, inputs, and key.
+
+```python
+admitted = studio.submit_run(release_id, inputs, key=request_key, recovery=True)
+```
+
+Use the same keyword argument with `await studio.submit_run(...)` or
+`workflow.submit(inputs, request_key=request_key, recovery=True)`. If recovery
+reports `unknown`, keep the key, avoid starting a fresh request, and check run
+history or retry the same submission later.
+
 ## Pin a client to a published release
 
 Use `studio.get_release_contract(release_id)` to read the immutable contract and
