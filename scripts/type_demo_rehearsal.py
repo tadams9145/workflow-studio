@@ -15,14 +15,17 @@ Supported shape. The type must fit all of this, or the rehearsal refuses to star
   3. Every workflow ID the rehearsal derives from the type's ID is a valid workflow ID.
   4. The type has exactly one review block and one save block, at most one rule block and
      at most one AI draft block, and one of its accepted graphs holds every optional block.
-  5. Its example cases include an approval and a return that keep form values. The request
-     each of them builds was the same at every moment sampled. That is a sample of five
-     moments over six years, not a proof that the request never depends on the time.
-  6. Each of those cases states at least one expected value, and every value it states is a
+  5. Its request form has at least one field. Its example cases include an approval and a
+     return that keep form values and change at least one form field from its default.
+  6. The rehearsal uses three of those examples: the first such approval, the first such
+     return and, for the request it leaves waiting, the last such approval. Only these three
+     are sampled for time: the request each builds was the same at five moments over six
+     years. That is a sample, not a proof that the request never depends on the time.
+  7. Each of those three states at least one expected value, and every value it states is a
      top-level field of the review packet that the review block shows and the save block
-     saves. The cases need not state what the rule recommends: that is read from each
-     run's own rule receipt.
-  7. In every accepted graph that holds the rule block, the block pins the newest version
+     saves. They need not state what the rule recommends: that is read from each run's
+     own rule receipt.
+  8. In every accepted graph that holds the rule block, the block pins the newest version
      of its rule that the type ships.
 A type with no rule block or no AI draft block still fits. The steps that need one are then
 reported as not applicable and are never counted as passed.
@@ -38,6 +41,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -174,6 +178,33 @@ def _form_cases(pack: Any, action: str) -> list[Any]:
     return [case for case in pack.cases if case.action == action and case.form is not None]
 
 
+def examples(pack: Any) -> dict[str, Any] | None:
+    """The three example cases the rehearsal uses, or None when the type has not got them.
+
+    Each keeps form values and changes at least one form field from the form's default, so
+    that a form which sent only its defaults would not send what the example asks for.
+    """
+    from studio_lab import type_packs
+
+    defaults = {item.name: item.default for item in pack.form}
+
+    def usable(action: str) -> list[Any]:
+        found = []
+        for case in _form_cases(pack, action):
+            try:
+                changed = type_packs.form_values(pack, case.form) != defaults
+            except ValueError:
+                changed = False
+            if changed:
+                found.append(case)
+        return found
+
+    approvals, returns = usable("approve"), usable("reject")
+    if not approvals or not returns:
+        return None
+    return {"approval": approvals[0], "returned": returns[0], "waiting": approvals[-1]}
+
+
 def derived_ids(type_id: str) -> dict[str, str]:
     """Every workflow ID the rehearsal makes from the type's ID."""
     main = f"rehearsal-{type_id}"
@@ -222,19 +253,25 @@ def shape_problems(pack: Any, starters: Any) -> list[str]:
     graph = _full_graph(pack)
     if graph is None:
         problems.append("None of the type's accepted graphs holds every optional block.")
-    approvals, returns = _form_cases(pack, "approve"), _form_cases(pack, "reject")
-    if not approvals or not returns:
+    if not pack.form:
+        problems.append("The type's request form has no fields.")
+    if not _form_cases(pack, "approve") or not _form_cases(pack, "reject"):
         problems.append(
             "The type's example cases must include an approval and a return that keep form values."
         )
     if problems:
         return problems
+    used = examples(pack)
+    if used is None:
+        return [
+            "The type's example cases must include an approval and a return that change at "
+            "least one form field from the form's default."
+        ]
     assert graph is not None
     nodes = {node.id: node for node in graph.nodes}
     shown, saved = nodes[reviews[0].node].bindings, nodes[saves[0].node].bindings
     observed = {item.name: item for item in pack.observed}
-    chosen = {case.name: case for case in (approvals[0], returns[0], approvals[-1])}
-    for case in chosen.values():
+    for case in {case.name: case for case in used.values()}.values():
         try:
             built = [type_packs.build(pack, case, moment) for moment in MOMENTS]
         except (ValueError, KeyError, TypeError):
@@ -283,7 +320,8 @@ def plan(pack: Any) -> dict[str, Any]:
     """What the browser part needs to know beyond what the Studio tells it."""
     from studio_lab import type_packs
 
-    approvals, returns = _form_cases(pack, "approve"), _form_cases(pack, "reject")
+    used = examples(pack)
+    assert used is not None
     observed = {item.name: item.path[0] for item in pack.observed}
 
     def request(case: Any) -> dict[str, Any]:
@@ -299,9 +337,9 @@ def plan(pack: Any) -> dict[str, Any]:
         "pin": pack.descriptor.pin().model_dump(mode="json"),
         "applicable": applicable(pack),
         "workflow_ids": derived_ids(pack.descriptor.id),
-        "approval": request(approvals[0]),
-        "returned": request(returns[0]),
-        "waiting": request(approvals[-1]),
+        "approval": request(used["approval"]),
+        "returned": request(used["returned"]),
+        "waiting": request(used["waiting"]),
         "steps": [
             {"number": number, "key": key, "name": name}
             for number, (key, name, _) in enumerate(JOURNEY, start=1)
@@ -360,13 +398,21 @@ def _own_result(path: Path, number: int, key: str, status: Any) -> bool:
     return report.get("status") == status
 
 
+def _picture(path: Path) -> bool:
+    """True for a PNG with a readable header, a width and a height, picture data and an end."""
+    data = path.read_bytes()
+    if len(data) < 45 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return False
+    width, height = struct.unpack(">II", data[16:24])
+    return width > 0 and height > 0 and b"IDAT" in data[33:] and data[-8:-4] == b"IEND"
+
+
 def _right_kind(path: Path) -> bool:
     """True for a non-empty file that is what its name says: a picture, a document or an archive."""
     if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
         return False
     if path.suffix == ".png":
-        with path.open("rb") as stream:
-            return stream.read(8) == b"\x89PNG\r\n\x1a\n"
+        return _picture(path)
     if path.suffix == ".json":
         return _loaded(path) is not None
     if path.suffix == ".zip":
@@ -374,15 +420,91 @@ def _right_kind(path: Path) -> bool:
     return False
 
 
+_RUN_FILES: tuple[str | tuple[str, str], ...] = (
+    "result.json",
+    "request-awaiting-review.png",
+    "review-packet.png",
+    "decision-recorded.png",
+    "request-outcome.png",
+    "run-details.png",
+    ("run-rule-receipt.png", "rule"),
+    "run.json",
+)
+# Every file each step keeps, by the name after its "stepNN-" prefix. The first is the step's
+# own result file. A name paired with a part of the type is kept only when the type has it.
+# This table, and not what the browser part reports, says which files must be on disk.
+INVENTORY: dict[str, tuple[str | tuple[str, str], ...]] = {
+    "starter": ("starter.json",),
+    "build": ("result.json", "builder.png", "draft.json"),
+    "draft_refused": ("result.json", "draft-saved.png", "refused-draft.json"),
+    "review_required": ("result.json", "no-review.png", "refused-draft.json"),
+    "uncertified": ("result.json", "new-workflow-dialog.png", "read-only.png"),
+    "rehearse": (
+        "result.json",
+        "cases-failing.png",
+        "cases-passed.png",
+        "submitted.png",
+        "gate.json",
+        "submitted-version.json",
+    ),
+    "rule": (
+        "result.json",
+        "author-cannot-approve.png",
+        "second-person-approves.png",
+        "rule-approval.json",
+    ),
+    "activate": ("result.json", "evidence.png", "active.png", "activated-version.json"),
+    "approved": _RUN_FILES,
+    "returned": _RUN_FILES,
+    "deadline": ("result.json", "requester-deadline.png", "reviewer-deadline.png", "deadline.json"),
+    "draft_labelled": ("result.json", "draft-in-packet.png", "draft-left-out.png", "draft.json"),
+    "suspend": (
+        "result.json",
+        "suspended.png",
+        "new-request-refused.png",
+        "reviewer-refused.png",
+        "request-on-hold.png",
+        "past-run-approved.png",
+        ("past-run-approved-rule-receipt.png", "rule"),
+        "past-run-returned.png",
+        ("past-run-returned-rule-receipt.png", "rule"),
+        "suspension.json",
+    ),
+    "restore": (
+        "result.json",
+        "restored.png",
+        "active-again.png",
+        "decided-after-restore.png",
+        "approved-after-restore.png",
+    ),
+    "download": ("result.json", "integration.png", "project.zip"),
+    "worker": ("worker.json",),
+}
+
+
+def inventory(key: str, number: int, applies: dict[str, bool], status: Any = "passed") -> list[str]:
+    """The files a step must have kept: all of its inventory, or its result file alone when
+    the type has no part for the step."""
+    names = [
+        item if isinstance(item, str) else item[0]
+        for item in INVENTORY[key]
+        if isinstance(item, str) or applies[item[1]]
+    ]
+    if status == "not_applicable":
+        names = names[:1]
+    return [f"step{number:02d}-{name}" for name in names]
+
+
 def journey_problems(
     steps: list[dict[str, Any]], evidence: Path, applies: dict[str, bool]
 ) -> list[str]:
     """One line for each way the reported steps fall short of the whole journey.
 
-    Every step must be there, under its own number and name. The first file it kept must be
-    its own result file, which carries its number and key and says how it ended. Every file
-    it kept must be named for the step and be a non-empty file of the kind its name says. A
-    step the type has no part for must say so, and no other step may.
+    Every step must be there, under its own number and name. The files it must have kept
+    are the step's inventory, whatever the step itself reports. Each must be on disk and be a
+    non-empty file of the kind its name says, and the first must be the step's own result
+    file, which carries its number and key and says how it ended. A step the type has no
+    part for must say so, and no other step may.
     """
     problems = []
     for number, (key, name, needs) in enumerate(JOURNEY, start=1):
@@ -400,24 +522,31 @@ def journey_problems(
             problems.append(f"Step {number} failed: {name}")
         elif status != wanted:
             problems.append(f"Step {number} was reported as {status}, not {wanted}: {name}")
-        files = step.get("files")
-        named = (
-            isinstance(files, list)
-            and bool(files)
-            and all(
-                isinstance(item, str)
-                and Path(item).name == item
-                and item.startswith(f"step{number:02d}-")
-                for item in files
+        files = inventory(key, number, applies, wanted)
+        missing = [item for item in files if not _right_kind(evidence / item)]
+        if missing:
+            problems.append(
+                f"Step {number} did not keep {', '.join(missing)} as a file of its kind: {name}"
             )
-        )
-        if not named or not all(_right_kind(evidence / item) for item in files):
-            problems.append(f"Step {number} kept no evidence of its own that is on disk: {name}")
         elif not _own_result(evidence / files[0], number, key, status):
             problems.append(f"Step {number} has no result file of its own: {name}")
     if len(steps) > len(JOURNEY):
         problems.append("More steps were reported than the journey has.")
     return problems
+
+
+def with_inventory(steps: list[dict[str, Any]], applies: dict[str, bool]) -> list[dict[str, Any]]:
+    """The steps with the files each must have kept, in place of what each says it kept."""
+    listed = []
+    for step in steps:
+        known = step.get("key") in INVENTORY and step.get("status") in ("passed", "not_applicable")
+        files = (
+            inventory(step["key"], step["number"], applies, step["status"])
+            if known and isinstance(step.get("number"), int)
+            else step.get("files")
+        )
+        listed.append({**step, "files": files})
+    return listed
 
 
 _VERDICT = {"passed": "passed", "not_applicable": "not applicable", "failed": "FAILED"}
@@ -1123,6 +1252,9 @@ class Run:
 
     steps: list[dict[str, Any]]
     problems: list[str]
+    # What the run left behind: an open port, its own folder, a secret in a kept file, or an
+    # interrupt. These are problems of the run whatever its steps did.
+    unclean: list[str]
 
 
 def run_once(
@@ -1220,13 +1352,16 @@ def run_once(
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
         # Only this process holds every access code, so it looks for them in what was kept.
+        outcome.steps = with_inventory(outcome.steps, applies)
         write_steps(evidence, outcome.steps)
         leaked = holding_a_secret([evidence, work], [*startup.codes.values(), *child_secrets()])
-    problems = [*verdict(outcome, evidence, applies), *left_behind]
-    problems += [f"A kept file holds an access code or the store key: {name}" for name in leaked]
+    unclean = [
+        *left_behind,
+        *(f"A kept file holds an access code or the store key: {name}" for name in leaked),
+    ]
     if cancelled is not None:
-        problems.append(f"Interrupted by signal {cancelled} before the rehearsal finished")
-    return Run(outcome.steps, problems)
+        unclean.append(f"Interrupted by signal {cancelled} before the rehearsal finished")
+    return Run(outcome.steps, [*verdict(outcome, evidence, applies), *unclean], unclean)
 
 
 def checked_arguments(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Any:
