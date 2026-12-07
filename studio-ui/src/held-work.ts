@@ -28,6 +28,8 @@ export interface HeldSlot<T> {
   isCurrent(): boolean;
   /** Counts `work` as in flight for this slot until it settles, either way. */
   during<R>(work: Promise<R>): Promise<R>;
+  /** How much work is in flight for this slot now; subscribers are told when it changes. */
+  running(): number;
 }
 
 /** The slot a typed workflow's request is held in. */
@@ -114,14 +116,17 @@ export class HeldWork {
       during: <R>(work: Promise<R>): Promise<R> => {
         if (!current()) return work;
         this.running.set(name, (this.running.get(name) ?? 0) + 1);
+        this.changed();
         const done = () => {
           if (!current()) return;
           const left = (this.running.get(name) ?? 1) - 1;
           if (left > 0) this.running.set(name, left);
           else this.running.delete(name);
+          this.changed();
         };
         return work.finally(done);
       },
+      running: () => (current() ? (this.running.get(name) ?? 0) : 0),
     };
   }
 
@@ -174,6 +179,11 @@ export interface SignIn<Send> {
   api: Send;
   /** True while the sign-in the chain began in is still current and nothing blocks it. */
   holds(): boolean;
+}
+
+/** How much work is in flight for a slot, kept current as it changes. */
+export function useRunning(slot: HeldSlot<unknown>): number {
+  return useSyncExternalStore(slot.subscribe, slot.running, slot.running);
 }
 
 /** What a mounted form shows of a slot, kept current as the slot changes. */

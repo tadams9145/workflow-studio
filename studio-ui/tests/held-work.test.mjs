@@ -386,3 +386,26 @@ test("edits held for an earlier revision are carried to the newer one as new edi
   slot.drop();
   assert.equal(ui.carryCaseEdits(slot, 4), undefined);
 });
+
+test("a slot tells its subscribers when work starts and stops being in flight", async () => {
+  const memory = new ui.HeldWork();
+  const slot = memory.slot("lab:analyst", ui.casesSlot("ticket-desk"));
+  const other = memory.slot("lab:analyst", ui.casesSlot("other-desk"));
+  const seen = [];
+  const stop = slot.subscribe(() => seen.push(slot.running()));
+  assert.equal(slot.running(), 0);
+  let answer;
+  const first = slot.during(new Promise((resolve) => (answer = resolve)));
+  await Promise.resolve();
+  assert.equal(slot.running(), 1);
+  assert.equal(other.running(), 0, "counted for its own workflow only");
+  const second = slot.during(Promise.reject(new Error("refused")));
+  assert.equal(slot.running(), 2);
+  await assert.rejects(second);
+  assert.equal(slot.running(), 1);
+  answer("ran");
+  await first;
+  assert.equal(slot.running(), 0);
+  assert.deepEqual(seen.filter((count, index) => count !== seen[index - 1]), [1, 2, 1, 0]);
+  stop();
+});
