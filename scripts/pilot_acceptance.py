@@ -528,10 +528,12 @@ def execute(
 
 
 def main() -> int:
-    if len(sys.argv) == 3 and sys.argv[1] == "--pack-check":
-        # The acceptance's own first child; this mode takes its report file and nothing else.
-        return pack_check(Path(sys.argv[2]))
     parser = argparse.ArgumentParser(description=__doc__)
+    if "--pack-check" in sys.argv[1:]:
+        # The acceptance's own first child; this mode takes its report file and nothing else.
+        if len(sys.argv) != 3 or sys.argv[1] != "--pack-check":
+            parser.error("--pack-check takes its report file and nothing else.")
+        return pack_check(Path(sys.argv[2]))
     parser.add_argument("--port", type=int, default=8810)
     parser.add_argument("--chrome", type=Path, default=CHROME)
     parser.add_argument("--ui-directory", type=Path, help="Use a separate built UI directory")

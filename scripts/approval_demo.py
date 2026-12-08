@@ -159,10 +159,12 @@ def child(action: str, database: Path, stage: str, decision: str) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) == 3 and sys.argv[1] == "--pack-check":
-        # The supervisor's own first child; this mode takes its report file and nothing else.
-        raise SystemExit(pack_check(Path(sys.argv[2])))
     parser = argparse.ArgumentParser(description=__doc__)
+    if "--pack-check" in sys.argv[1:]:
+        # The supervisor's own first child; this mode takes its report file and nothing else.
+        if len(sys.argv) != 3 or sys.argv[1] != "--pack-check":
+            parser.error("--pack-check takes its report file and nothing else.")
+        raise SystemExit(pack_check(Path(sys.argv[2])))
     parser.add_argument("--child", choices=["prepare", "work", "inspect", "decide"])
     parser.add_argument("--database", type=Path)
     parser.add_argument("--stage", default="")

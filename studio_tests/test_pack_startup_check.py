@@ -414,6 +414,8 @@ def test_the_sdk_commands_report_the_pack(broken, tmp_path, monkeypatch, capsys)
 
 SUPERVISORS = ["approval_demo", "recovery_demo", "pilot_acceptance"]
 DEMOS = SUPERVISORS[:2]
+# What else a command line might hold beside the hidden mode and its report file.
+OTHER_ARGUMENTS = [["--help"], ["-h"], ["--port", "1"], ["--child", "work"], ["--preflight-only"]]
 
 
 def _line(message: Any, code: str = "type_pack_invalid") -> bytes:
@@ -707,7 +709,9 @@ def test_a_check_that_reports_no_fault_gives_none(tmp_path, monkeypatch, name, s
 
 
 @pytest.mark.parametrize("name", SUPERVISORS)
-def test_the_hidden_mode_takes_its_report_file_and_nothing_else(tmp_path, monkeypatch, name):
+def test_the_hidden_mode_takes_its_report_file_and_nothing_else(
+    tmp_path, monkeypatch, capsys, name
+):
     script = _supervisor(name)
     checked: list[Path] = []
 
@@ -720,13 +724,23 @@ def test_the_hidden_mode_takes_its_report_file_and_nothing_else(tmp_path, monkey
     monkeypatch.setattr(sys, "argv", [f"{name}.py", "--pack-check", str(report)])
     assert _ended(script) == 7
     assert checked == [report]
-    for extra in (["--port", "1"], ["--child", "work"], ["--check-apple-polish"], []):
-        arguments = ["--pack-check", *([str(report)] if extra else []), *extra]
+    refused = [
+        ["--pack-check"],
+        [str(report), "--pack-check"],
+        ["--pack-check", str(report), str(report)],
+        *(["--pack-check", str(report), *extra] for extra in OTHER_ARGUMENTS),
+        *([*extra, "--pack-check", str(report)] for extra in OTHER_ARGUMENTS),
+    ]
+    for arguments in refused:
         monkeypatch.setattr(sys, "argv", [f"{name}.py", *arguments])
-        # The mode is not one of the script's options, so the command line is refused.
-        assert _ended(script) == 2
-    monkeypatch.setattr(sys, "argv", [f"{name}.py", str(report), "--pack-check"])
-    assert _ended(script) == 2
+        capsys.readouterr()
+        # Refused as a command line, whatever else it asks for; asking for help is no exception.
+        assert _ended(script) == 2, arguments
+        assert (
+            capsys.readouterr()
+            .err.splitlines()[-1]
+            .endswith("error: --pack-check takes its report file and nothing else.")
+        )
     assert checked == [report]
     _untouched(tmp_path)
 
