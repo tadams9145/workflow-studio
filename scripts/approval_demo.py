@@ -8,6 +8,28 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
+# A child's exit status when a shipped type pack is faulty, so that no Studio can start.
+PACK_FAULT = 78
+
+
+def pack_fault(returncode: int, output: str) -> str | None:
+    """The fault a child reported in a shipped type pack, or None.
+
+    This is the one thing a child prints that the supervisor repeats: a single line of plain
+    text that names the pack. Whatever else a child prints stays withheld.
+    """
+    if returncode != PACK_FAULT:
+        return None
+    try:
+        report = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(report, dict) or set(report) != {"code", "message"}:
+        return None
+    message = report["message"]
+    if report["code"] != "type_pack_invalid" or not isinstance(message, str):
+        return None
+    return message if 0 < len(message) <= 400 and message.isprintable() else None
 
 
 def child(action: str, database: Path, stage: str, decision: str) -> dict:
@@ -21,7 +43,14 @@ def child(action: str, database: Path, stage: str, decision: str) -> dict:
     from studio_lab.api import create_app
     from studio_lab.fixtures import review_template
     from studio_lab.runtime import Studio
+    from studio_lab.type_packs import PackFault, validate
 
+    try:
+        # Before a workspace is opened, as every start of the Studio checks.
+        validate()
+    except PackFault as fault:
+        print(json.dumps({"code": "type_pack_invalid", "message": str(fault)}))
+        raise SystemExit(PACK_FAULT) from None
     service = Studio(database)
     if stage:
 
@@ -109,6 +138,9 @@ def main() -> None:
             text=True,
             timeout=30,
         )
+        fault = pack_fault(result.returncode, result.stdout)
+        if fault is not None:
+            raise SystemExit(f"type_pack_invalid: {fault}")
         if result.returncode not in (0, 73):
             raise RuntimeError("Guarded approval child failed; raw child diagnostics are withheld.")
         return result.returncode, json.loads(result.stdout) if result.stdout else {}

@@ -47,8 +47,12 @@ CODE_LINE = re.compile(
 )
 
 
+# The exit status of this script's own pack check when a shipped type pack is faulty.
+PACK_FAULT = 78
+
+
 class AcceptanceFailed(RuntimeError):
-    """Bounded diagnostics; never contain child output or fixture codes."""
+    """Bounded diagnostics; never fixture codes, and no child output but a pack fault's line."""
 
 
 def digest(path: Path) -> str:
@@ -216,6 +220,63 @@ def preflight(
     return expected
 
 
+def pack_check() -> int:
+    """Child mode: check the shipped type packs as every start of the Studio does.
+
+    `pack_fault` runs this with the project's interpreter. It prints one JSON line and
+    returns PACK_FAULT when a pack is faulty, and prints nothing otherwise.
+    """
+    sys.path.insert(0, str(ROOT))
+    from studio_lab.type_packs import PackFault, validate
+
+    try:
+        validate()
+    except PackFault as fault:
+        print(json.dumps({"code": "type_pack_invalid", "message": str(fault)}))
+        return PACK_FAULT
+    return 0
+
+
+def _reported_fault(returncode: int, output: str) -> str | None:
+    if returncode != PACK_FAULT:
+        return None
+    try:
+        report = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(report, dict) or set(report) != {"code", "message"}:
+        return None
+    message = report["message"]
+    if report["code"] != "type_pack_invalid" or not isinstance(message, str):
+        return None
+    return message if 0 < len(message) <= 400 and message.isprintable() else None
+
+
+def pack_fault() -> str | None:
+    """The fault in a shipped type pack, or None when this script's check reports none.
+
+    A faulty pack stops the owned Studio before it prints an access code, and the Studio's
+    own message goes to an error stream this script does not read. The check's report is the
+    one thing a child prints that is repeated: a single line of plain text that names the
+    pack. Whatever else the check prints is ignored, and the acceptance goes on as before.
+    """
+    done = subprocess.run(
+        [
+            str(ROOT / ".venv/bin/python"),
+            "-B",
+            str(ROOT / "scripts/pilot_acceptance.py"),
+            "--pack-check",
+        ],
+        cwd=ROOT,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=60,
+    )
+    return _reported_fault(done.returncode, done.stdout)
+
+
 def stop_owned(process: subprocess.Popen | None) -> bool:
     """Return false after forced termination; never find or signal processes by port/name."""
     if process is None or process.poll() is not None:
@@ -356,6 +417,10 @@ def execute(
     orderly = True
     with tempfile.TemporaryDirectory(prefix="eva-pilot-acceptance-") as temporary:
         try:
+            # Before the port is checked or anything is started, as every start checks.
+            fault = pack_fault()
+            if fault is not None:
+                raise AcceptanceFailed(f"type_pack_invalid: {fault}")
             port_closed(port)
             print(
                 f"Running installed SDK consumers on disposable loopback port {port}…", flush=True
@@ -453,7 +518,11 @@ def main() -> int:
     parser.add_argument(
         "--preflight-only", action="store_true", help="No sockets, browsers or servers"
     )
+    # The acceptance runs its own pack check as a child, with the project's interpreter.
+    parser.add_argument("--pack-check", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.pack_check:
+        return pack_check()
     if not 1024 <= args.port <= 65535 or args.port in {8808, 8812}:
         parser.error("Choose port 1024–65535 other than the user-owned demo ports 8808 and 8812.")
     if args.build_manifest and not args.ui_directory:

@@ -250,6 +250,7 @@ def test_child_cleanup_failure_still_stops_server(monkeypatch, tmp_path):
             raise OSError("synthetic_cleanup_failure")
         return True
 
+    monkeypatch.setattr(acceptance, "pack_fault", lambda: None)
     monkeypatch.setattr(acceptance, "port_closed", lambda _: None)
     monkeypatch.setattr(acceptance, "start_server", lambda *_: server)
     monkeypatch.setattr(acceptance, "await_codes", lambda _: {"author": "a", "reviewer": "r"})

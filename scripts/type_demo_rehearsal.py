@@ -1395,6 +1395,13 @@ def checked_arguments(args: argparse.Namespace, parser: argparse.ArgumentParser)
             "studio_lab was imported from another checkout. Set PYTHONPATH to this checkout's "
             "packages/eva-workflow-sdk/src, packages/eva-workflow-dev/src and root."
         )
+    from studio_lab import type_packs
+
+    try:
+        # Before the type is looked up: a faulty pack stops every start, whichever was asked for.
+        type_packs.validate()
+    except type_packs.PackFault as fault:
+        raise SystemExit(f"type_pack_invalid: {fault}") from None
     try:
         pack = fitting_pack(args.type)
     except RehearsalError as error:
