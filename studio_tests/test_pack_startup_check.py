@@ -7,6 +7,7 @@ database file a start would have created must not exist afterwards.
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -407,169 +408,380 @@ def test_the_sdk_commands_report_the_pack(broken, tmp_path, monkeypatch, capsys)
 
 
 # Scripts that start a Studio for themselves ---------------------------------------------------
+#
+# Three of them supervise children whose output they withhold. Each runs a pack check of its
+# own first, as a child that is given no store key and writes one line to a report file.
 
-REPORT = json.dumps({"code": "type_pack_invalid", "message": MISSING})
-DEMOS = ["approval_demo", "recovery_demo"]
-# What a child may print that is never repeated, whatever status it exits with.
-UNRECOGNISED = [
-    "",
-    "not JSON",
-    "[]",
-    json.dumps({"code": "type_pack_invalid"}),
-    json.dumps({"code": "another_code", "message": MISSING}),
-    json.dumps({"code": "type_pack_invalid", "message": MISSING, "detail": "more"}),
-    json.dumps({"code": "type_pack_invalid", "message": ""}),
-    json.dumps({"code": "type_pack_invalid", "message": ["a list"]}),
-    json.dumps({"code": "type_pack_invalid", "message": "first line\nsecond line"}),
-    json.dumps({"code": "type_pack_invalid", "message": "m" * 401}),
-]
+SUPERVISORS = ["approval_demo", "recovery_demo", "pilot_acceptance"]
+DEMOS = SUPERVISORS[:2]
 
 
-def _demo(name: str) -> Any:
+def _line(message: Any, code: str = "type_pack_invalid") -> bytes:
+    return (json.dumps({"code": code, "message": message}) + "\n").encode()
+
+
+REPORT = _line(MISSING)
+# What a report file may hold that is never repeated, whatever the check's exit status.
+UNRECOGNISED = {
+    "empty": b"",
+    "not JSON": b"not JSON",
+    "not text": b"\xc3\x28",
+    "an empty list": b"[]",
+    "a list of the two keys": b'["code", "message"]\n',
+    "a string": b'"type_pack_invalid"\n',
+    "a number": b"5\n",
+    "nothing": b"null\n",
+    # As deep as the read bound allows, which is deeper than this interpreter reads.
+    "nested too deeply to read": b"[" * 16000,
+    "no message": b'{"code": "type_pack_invalid"}\n',
+    "another code": _line(MISSING, code="another_code"),
+    "a third key": b'{"code": "type_pack_invalid", "message": "m", "detail": "more"}\n',
+    "an empty message": _line(""),
+    "a list as the message": _line(["a list"]),
+    "a number as the message": _line(5),
+    "two lines in the message": _line("first line\nsecond line"),
+    "a control character in the message": _line("plain \x1b[31m red"),
+    "a message over the limit": _line("m" * 1001),
+    "no line end": REPORT[:-1],
+    "a second line end": REPORT + b"\n",
+    "padded": REPORT + b" " * (1 << 20),
+    "padded in front": b" " + REPORT,
+    "a second report": REPORT + REPORT,
+    "the message given twice": b'{"code": "type_pack_invalid", "message": "a", "message": "b"}\n',
+    "the keys in the other order": b'{"message": "m", "code": "type_pack_invalid"}\n',
+    "spread over lines": json.dumps(
+        {"code": "type_pack_invalid", "message": "m"}, indent=1
+    ).encode(),
+    "packed tightly": b'{"code":"type_pack_invalid","message":"m"}\n',
+    "a byte order mark": b"\xef\xbb\xbf" + REPORT,
+    "unescaped text": '{"code": "type_pack_invalid", "message": "café"}\n'.encode(),
+}
+
+
+def _supervisor(name: str) -> Any:
     return _script(f"{name}_under_test", ROOT / f"scripts/{name}.py")
 
 
-def _unguarded(monkeypatch) -> None:
-    """Run a script's child in this process: its guard would stay installed for the session."""
+def _in_process(monkeypatch) -> None:
+    """Run a script's child mode here: its guard would stay installed for the session."""
     from studio_lab import offline
 
     monkeypatch.setattr(offline, "install_guard", lambda: [])
     monkeypatch.setattr(sys, "path", list(sys.path))
 
 
-def _finished(returncode: int, output: str) -> Any:
-    return SimpleNamespace(returncode=returncode, stdout=output, stderr="")
+def _ended(script: Any) -> Any:
+    try:
+        return script.main()
+    except SystemExit as stopped:
+        return stopped.code
 
 
-@pytest.mark.parametrize("name", DEMOS)
-def test_a_demo_s_child_reports_the_pack_and_opens_no_workspace(
+def _check_child(script: Any, status: int, written: bytes | None, ran: list[Any]) -> Any:
+    """Stand in for the children: the pack check ends as given, and nothing else passes."""
+
+    def run(command: list[str], **options: Any) -> Any:
+        ran.append((command, options))
+        if "--pack-check" not in command:
+            return SimpleNamespace(returncode=1, stdout="a line a child printed", stderr="")
+        if written is not None:
+            Path(command[-1]).write_bytes(written)
+        return SimpleNamespace(returncode=status, stdout=None, stderr=None)
+
+    return run
+
+
+# The check, as the child runs it.
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_the_pack_check_writes_the_fault_to_its_report_and_prints_nothing(
     broken, tmp_path, monkeypatch, capsys, name
 ):
-    script = _demo(name)
-    _unguarded(monkeypatch)
-    database = tmp_path / "demo.sqlite"
-    argv = [f"{name}.py", "--child", "prepare", "--database", str(database)]
-    monkeypatch.setattr(sys, "argv", argv)
+    script = _supervisor(name)
+    _in_process(monkeypatch)
+    report = tmp_path / "pack-fault.json"
     capsys.readouterr()
-    with pytest.raises(SystemExit) as stopped:
-        script.main()
-    assert stopped.value.code == script.PACK_FAULT
-    assert json.loads(capsys.readouterr().out) == {"code": "type_pack_invalid", "message": MISSING}
+    assert script.pack_check(report) == script.PACK_FAULT
+    assert report.read_bytes() == REPORT
+    assert capsys.readouterr() == ("", "")
+    assert list(tmp_path.iterdir()) == [report]
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_the_pack_check_of_sound_packs_writes_and_prints_nothing(
+    tmp_path, monkeypatch, capsys, name
+):
+    script = _supervisor(name)
+    _in_process(monkeypatch)
+    type_packs._registry.cache_clear()
+    capsys.readouterr()
+    assert script.pack_check(tmp_path / "pack-fault.json") == 0
+    assert capsys.readouterr() == ("", "")
     _untouched(tmp_path)
 
 
 @pytest.mark.parametrize("name", DEMOS)
-def test_a_demo_stops_on_the_pack_its_first_child_reports(monkeypatch, name):
-    script = _demo(name)
-    launched: list[list[str]] = []
+def test_a_demo_s_check_is_guarded_before_the_packs_are_loaded(tmp_path, monkeypatch, name):
+    from studio_lab import offline
 
-    def run(command: list[str], **options: Any) -> Any:
-        launched.append(command)
-        return _finished(script.PACK_FAULT, REPORT + "\n")
-
-    monkeypatch.setattr(script.subprocess, "run", run)
-    monkeypatch.setattr(sys, "argv", [f"{name}.py"])
-    with pytest.raises(SystemExit) as stopped:
-        script.main()
-    assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
-    assert len(launched) == 1
-
-
-@pytest.mark.parametrize("name", DEMOS)
-@pytest.mark.parametrize("output", UNRECOGNISED)
-def test_a_demo_repeats_nothing_else_a_child_prints(monkeypatch, name, output):
-    script = _demo(name)
-    monkeypatch.setattr(
-        script.subprocess, "run", lambda *_, **__: _finished(script.PACK_FAULT, output)
-    )
-    monkeypatch.setattr(sys, "argv", [f"{name}.py"])
-    with pytest.raises(RuntimeError) as failed:
-        script.main()
-    assert "child" in str(failed.value) and (not output or output not in str(failed.value))
-
-
-@pytest.mark.parametrize("name", DEMOS)
-@pytest.mark.parametrize("status", [1, 2])
-def test_a_demo_takes_a_pack_report_only_with_its_own_exit_status(monkeypatch, name, status):
-    script = _demo(name)
-    monkeypatch.setattr(script.subprocess, "run", lambda *_, **__: _finished(status, REPORT))
-    monkeypatch.setattr(sys, "argv", [f"{name}.py"])
-    with pytest.raises(RuntimeError) as failed:
-        script.main()
-    assert MISSING not in str(failed.value)
-
-
-def test_the_acceptance_script_s_check_reports_the_pack(broken, monkeypatch, capsys):
-    from scripts import pilot_acceptance as acceptance
-
+    script = _supervisor(name)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setattr(acceptance, "preflight", _never("preflight", []))
-    kept = ROOT / "provenance/automated-acceptance"
-    before = sorted(kept.iterdir()) if kept.is_dir() else None
-    monkeypatch.setattr(sys, "argv", ["pilot_acceptance.py", "--pack-check"])
-    capsys.readouterr()
-    assert acceptance.main() == acceptance.PACK_FAULT
-    assert json.loads(capsys.readouterr().out) == {"code": "type_pack_invalid", "message": MISSING}
-    assert (sorted(kept.iterdir()) if kept.is_dir() else None) == before
+    order: list[str] = []
+    monkeypatch.setattr(offline, "install_guard", lambda: order.append("guard"))
+    monkeypatch.setattr(type_packs, "validate", lambda: order.append("packs"))
+    assert script.pack_check(tmp_path / "pack-fault.json") == 0
+    assert order == ["guard", "packs"]
 
 
-def test_the_acceptance_script_s_check_says_nothing_about_sound_packs(monkeypatch, capsys):
-    from scripts import pilot_acceptance as acceptance
-
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    type_packs._registry.cache_clear()
-    capsys.readouterr()
-    assert acceptance.pack_check() == 0
-    assert capsys.readouterr().out == ""
+class _NoisyModule:
+    @property
+    def PACK(self) -> Any:  # noqa: N802 (the attribute every pack module defines)
+        print("a line a pack printed")
+        return None
 
 
-def test_the_acceptance_script_runs_its_check_with_the_project_s_interpreter(monkeypatch):
-    from scripts import pilot_acceptance as acceptance
-
-    ran: list[tuple[list[str], dict[str, Any]]] = []
-
-    def run(command: list[str], **options: Any) -> Any:
-        ran.append((command, options))
-        return _finished(acceptance.PACK_FAULT, REPORT + "\n")
-
-    monkeypatch.setattr(acceptance.subprocess, "run", run)
-    assert acceptance.pack_fault() == MISSING
-    [(command, options)] = ran
-    assert command == [
-        str(ROOT / ".venv/bin/python"),
-        "-B",
-        str(ROOT / "scripts/pilot_acceptance.py"),
-        "--pack-check",
-    ]
-    assert options["cwd"] == ROOT and options["timeout"] == 60
-    assert options["stderr"] == subprocess.DEVNULL and options["stdin"] == subprocess.DEVNULL
-
-
-@pytest.mark.parametrize("output", UNRECOGNISED)
-def test_the_acceptance_script_repeats_nothing_else_its_check_prints(monkeypatch, output):
-    from scripts import pilot_acceptance as acceptance
-
-    monkeypatch.setattr(
-        acceptance.subprocess, "run", lambda *_, **__: _finished(acceptance.PACK_FAULT, output)
-    )
-    assert acceptance.pack_fault() is None
-
-
-@pytest.mark.parametrize("status", [0, 1, 2])
-def test_the_acceptance_script_takes_a_pack_report_only_with_its_own_exit_status(
-    monkeypatch, status
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_what_a_faulty_pack_prints_does_not_reach_the_report(
+    ship, tmp_path, monkeypatch, capsys, name
 ):
-    from scripts import pilot_acceptance as acceptance
+    script = _supervisor(name)
+    _in_process(monkeypatch)
+    ship({"noisy": _NoisyModule()})
+    report = tmp_path / "pack-fault.json"
+    capsys.readouterr()
+    assert script.pack_check(report) == script.PACK_FAULT
+    assert capsys.readouterr().out == "a line a pack printed\n"
+    assert report.read_bytes() == _line("The module packs.noisy must define PACK as a type pack.")
+    assert script.reported_fault(script.PACK_FAULT, report) == (
+        "The module packs.noisy must define PACK as a type pack."
+    )
 
-    monkeypatch.setattr(acceptance.subprocess, "run", lambda *_, **__: _finished(status, REPORT))
-    assert acceptance.pack_fault() is None
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_a_long_fault_naming_two_modules_is_reported_whole(ship, tmp_path, monkeypatch, name):
+    script = _supervisor(name)
+    _in_process(monkeypatch)
+    first, second = "a" * 210, "b" * 210
+    ship({first: SimpleNamespace(PACK=sample_type.PACK), second: sample_type})
+    wanted = (
+        f"The modules packs.{first} and packs.{second} both define the certified type "
+        "ticket-review."
+    )
+    assert 400 < len(wanted) < script.FAULT_LIMIT
+    report = tmp_path / "pack-fault.json"
+    assert script.pack_check(report) == script.PACK_FAULT
+    assert script.reported_fault(script.PACK_FAULT, report) == wanted
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+@pytest.mark.parametrize(
+    ("message", "written"),
+    [
+        ("first line\nsecond line", "first line?second line"),
+        ("plain \x1b[31m red", "plain ?[31m red"),
+        ("half a pair \ud800", "half a pair ?"),
+        ("m" * 1000, "m" * 1000),
+        ("m" * 1001, "m" * 999 + "…"),
+        ("é" * 5000, "é" * 999 + "…"),
+    ],
+)
+def test_a_fault_is_always_reported_as_one_plain_bounded_line(
+    tmp_path, monkeypatch, name, message, written
+):
+    script = _supervisor(name)
+    _in_process(monkeypatch)
+
+    def validate() -> None:
+        raise type_packs.PackFault(message)
+
+    monkeypatch.setattr(type_packs, "validate", validate)
+    report = tmp_path / "pack-fault.json"
+    assert script.pack_check(report) == script.PACK_FAULT
+    assert report.read_bytes() == _line(written)
+    assert report.read_bytes().count(b"\n") == 1 and report.read_bytes().isascii()
+    assert script.reported_fault(script.PACK_FAULT, report) == written
+
+
+# The report, as the supervisor reads it.
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+@pytest.mark.parametrize("written", UNRECOGNISED.values(), ids=UNRECOGNISED)
+def test_nothing_but_the_exact_report_line_is_repeated(tmp_path, name, written):
+    script = _supervisor(name)
+    report = tmp_path / "pack-fault.json"
+    report.write_bytes(written)
+    assert script.reported_fault(script.PACK_FAULT, report) is None
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_a_report_counts_only_with_the_check_s_own_exit_status(tmp_path, name):
+    script = _supervisor(name)
+    report = tmp_path / "pack-fault.json"
+    report.write_bytes(REPORT)
+    assert script.reported_fault(script.PACK_FAULT, report) == MISSING
+    for status in (0, 1, 2, 73, -9):
+        assert script.reported_fault(status, report) is None
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_the_check_s_exit_status_alone_reports_nothing(tmp_path, name):
+    script = _supervisor(name)
+    assert script.reported_fault(script.PACK_FAULT, tmp_path / "pack-fault.json") is None
+    assert script.reported_fault(script.PACK_FAULT, tmp_path) is None
+
+
+class _Endless:
+    """A report file with no end: each read gives as many bytes as it is asked for."""
+
+    def __init__(self) -> None:
+        self.asked: list[int] = []
+
+    def open(self, mode: str) -> Any:
+        assert mode == "rb"
+        return self
+
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        pass
+
+    def read(self, size: int = -1) -> bytes:
+        self.asked.append(size)
+        assert 0 < size <= 1 << 16, "The report was read without a bound."
+        return b" " * size
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_a_report_is_never_read_whole(name):
+    script = _supervisor(name)
+    report = _Endless()
+    assert script.reported_fault(script.PACK_FAULT, report) is None
+    assert len(report.asked) == 1
+    # The longest report still fits: every character of the longest message written as two
+    # escapes of six bytes.
+    assert report.asked[0] >= 12 * script.FAULT_LIMIT + 64
+
+
+# The check, as the supervisor runs it.
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_the_check_runs_first_as_a_child_of_its_own_without_the_store_key(
+    tmp_path, monkeypatch, name
+):
+    script = _supervisor(name)
+    ran: list[Any] = []
+    monkeypatch.setattr(
+        script.subprocess, "run", _check_child(script, script.PACK_FAULT, REPORT, ran)
+    )
+    monkeypatch.setenv("EVA_STORE_MAC_KEY", "0" * 64)
+    monkeypatch.setenv("EVA_STORE_MAC_KEY_FILE", str(tmp_path / "never-read"))
+    monkeypatch.setenv("SYNTHETIC_OTHER_SETTING", "kept")
+    # A demo's check runs under the demo's own interpreter, the acceptance's under the project's.
+    monkeypatch.setattr(sys, "executable", "/synthetic/python")
+    assert script.pack_fault(tmp_path) == MISSING
+    [(command, options)] = ran
+    project = [str(ROOT / ".venv/bin/python"), "-B"]
+    interpreter = ["/synthetic/python"] if name in DEMOS else project
+    report = tmp_path / "pack-fault.json"
+    assert command == [*interpreter, str(ROOT / f"scripts/{name}.py"), "--pack-check", str(report)]
+    assert options["cwd"] == ROOT and 0 < options["timeout"] <= 60
+    kept = dict(os.environ)
+    del kept["EVA_STORE_MAC_KEY"], kept["EVA_STORE_MAC_KEY_FILE"]
+    assert options["env"] == kept and kept["SYNTHETIC_OTHER_SETTING"] == "kept"
+    # Nothing the check prints is read or kept.
+    assert {options[stream] for stream in ("stdin", "stdout", "stderr")} == {subprocess.DEVNULL}
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+@pytest.mark.parametrize(
+    ("status", "written"), [(0, None), (0, REPORT), (1, REPORT), (78, None), (78, b"not JSON")]
+)
+def test_a_check_that_reports_no_fault_gives_none(tmp_path, monkeypatch, name, status, written):
+    script = _supervisor(name)
+    monkeypatch.setattr(script.subprocess, "run", _check_child(script, status, written, []))
+    assert script.pack_fault(tmp_path) is None
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_the_hidden_mode_takes_its_report_file_and_nothing_else(tmp_path, monkeypatch, name):
+    script = _supervisor(name)
+    checked: list[Path] = []
+
+    def pack_check(report: Path) -> int:
+        checked.append(report)
+        return 7
+
+    monkeypatch.setattr(script, "pack_check", pack_check)
+    report = tmp_path / "pack-fault.json"
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", "--pack-check", str(report)])
+    assert _ended(script) == 7
+    assert checked == [report]
+    for extra in (["--port", "1"], ["--child", "work"], ["--check-apple-polish"], []):
+        arguments = ["--pack-check", *([str(report)] if extra else []), *extra]
+        monkeypatch.setattr(sys, "argv", [f"{name}.py", *arguments])
+        # The mode is not one of the script's options, so the command line is refused.
+        assert _ended(script) == 2
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", str(report), "--pack-check"])
+    assert _ended(script) == 2
+    assert checked == [report]
+    _untouched(tmp_path)
+
+
+# The scripts, from their command lines.
+
+
+@pytest.mark.parametrize("name", DEMOS)
+def test_a_demo_stops_on_the_pack_its_check_reports(monkeypatch, name):
+    script = _supervisor(name)
+    ran: list[Any] = []
+    monkeypatch.setattr(
+        script.subprocess, "run", _check_child(script, script.PACK_FAULT, REPORT, ran)
+    )
+    monkeypatch.setattr(sys, "argv", [f"{name}.py"])
+    assert _ended(script) == f"type_pack_invalid: {MISSING}"
+    [(command, _options)] = ran
+    assert "--pack-check" in command and not Path(command[-1]).parent.exists()
+
+
+@pytest.mark.parametrize("name", DEMOS)
+@pytest.mark.parametrize(
+    ("status", "written"),
+    [(0, None), (0, REPORT), (1, REPORT), (78, None), (78, UNRECOGNISED["padded"])],
+)
+def test_a_demo_goes_on_as_before_when_its_check_reports_no_fault(
+    monkeypatch, name, status, written
+):
+    script = _supervisor(name)
+    ran: list[Any] = []
+    monkeypatch.setattr(script.subprocess, "run", _check_child(script, status, written, ran))
+    monkeypatch.setattr(sys, "argv", [f"{name}.py"])
+    with pytest.raises(RuntimeError) as failed:
+        script.main()
+    # The first child of the rehearsal itself ran, failed, and its output stayed withheld.
+    assert "child failed" in str(failed.value) and "printed" not in str(failed.value)
+    assert MISSING not in str(failed.value)
+    assert [("--pack-check" in command, "--child" in command) for command, _ in ran] == [
+        (True, False),
+        (False, True),
+    ]
 
 
 def test_acceptance_names_the_pack_and_starts_nothing(monkeypatch, tmp_path):
     from scripts import pilot_acceptance as acceptance
 
     calls: list[str] = []
-    monkeypatch.setattr(acceptance, "pack_fault", lambda: MISSING)
+    asked: list[Path] = []
+
+    def pack_fault(directory: Path) -> str:
+        asked.append(directory)
+        assert directory.is_dir() and directory != tmp_path
+        return MISSING
+
+    monkeypatch.setattr(acceptance, "pack_fault", pack_fault)
     monkeypatch.setattr(acceptance, "port_closed", _never("port_closed", calls))
     monkeypatch.setattr(acceptance, "start_server", _never("start_server", calls))
     monkeypatch.setattr(acceptance.subprocess, "Popen", _never("Popen", calls))
@@ -578,6 +790,8 @@ def test_acceptance_names_the_pack_and_starts_nothing(monkeypatch, tmp_path):
         acceptance.execute(report, tmp_path, 8810, acceptance.CHROME)
     assert str(failed.value) == f"type_pack_invalid: {MISSING}"
     assert calls == [] and report["cleanup"] == "no_process_started"
+    # The check's own folder is the acceptance's temporary one, and it is gone again.
+    assert len(asked) == 1 and not asked[0].exists()
     _untouched(tmp_path)
 
 
@@ -590,7 +804,7 @@ def test_acceptance_ends_with_the_pack_s_message_and_keeps_it_in_its_report(
     index = str(acceptance.UI / "index.html")
     monkeypatch.setattr(acceptance, "ROOT", tmp_path)
     monkeypatch.setattr(acceptance, "preflight", lambda *_: {index: "0" * 64})
-    monkeypatch.setattr(acceptance, "pack_fault", lambda: MISSING)
+    monkeypatch.setattr(acceptance, "pack_fault", lambda _: MISSING)
     monkeypatch.setattr(acceptance, "start_server", _never("start_server", calls))
     monkeypatch.setattr(sys, "argv", ["pilot_acceptance.py"])
     capsys.readouterr()
@@ -605,13 +819,13 @@ def test_acceptance_ends_with_the_pack_s_message_and_keeps_it_in_its_report(
     assert calls == [] and [path.name for path in kept.iterdir()] == ["report.json"]
 
 
-def test_acceptance_goes_on_when_its_check_finds_no_fault(monkeypatch, tmp_path):
+def test_acceptance_goes_on_as_before_when_its_check_reports_no_fault(monkeypatch, tmp_path):
     from scripts import pilot_acceptance as acceptance
 
     def start(*_: Any) -> Any:
         raise acceptance.AcceptanceFailed("synthetic_start")
 
-    monkeypatch.setattr(acceptance, "pack_fault", lambda: None)
+    monkeypatch.setattr(acceptance, "pack_fault", lambda _: None)
     monkeypatch.setattr(acceptance, "port_closed", lambda _: None)
     monkeypatch.setattr(acceptance, "start_server", start)
     with pytest.raises(acceptance.AcceptanceFailed, match="synthetic_start"):

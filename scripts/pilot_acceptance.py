@@ -47,12 +47,11 @@ CODE_LINE = re.compile(
 )
 
 
-# The exit status of this script's own pack check when a shipped type pack is faulty.
-PACK_FAULT = 78
-
-
 class AcceptanceFailed(RuntimeError):
-    """Bounded diagnostics; never fixture codes, and no child output but a pack fault's line."""
+    """Bounded diagnostics; never fixture codes or anything a child prints.
+
+    The one thing repeated from a child is the line the pack check reports.
+    """
 
 
 def digest(path: Path) -> str:
@@ -220,11 +219,48 @@ def preflight(
     return expected
 
 
-def pack_check() -> int:
+# The exit status of this script's pack check when a shipped type pack is faulty.
+PACK_FAULT = 78
+FAULT_LIMIT = 1000
+
+
+def fault_report(message: str) -> bytes:
+    """The one line the pack check writes to its report file for a faulty pack.
+
+    The message is cut to plain text of a bounded length, so that every fault can be reported.
+    """
+    plain = "".join(mark if mark.isprintable() else "?" for mark in message)
+    if len(plain) > FAULT_LIMIT:
+        plain = plain[: FAULT_LIMIT - 1] + "…"
+    return (json.dumps({"code": "type_pack_invalid", "message": plain}) + "\n").encode()
+
+
+def reported_fault(returncode: int, report: Path) -> str | None:
+    """The fault the pack check reported, or None.
+
+    This is the one thing a child writes that is repeated, and only as the exact line
+    fault_report() writes for it: nothing added, repeated or padded. Whatever a child prints
+    stays withheld.
+    """
+    if returncode != PACK_FAULT:
+        return None
+    try:
+        with report.open("rb") as kept:
+            # Longer than any report, so a larger file is never read whole.
+            written = kept.read(16 * FAULT_LIMIT)
+        document = json.loads(written)
+    except (OSError, ValueError, RecursionError):
+        return None
+    message = document.get("message") if isinstance(document, dict) else None
+    if not isinstance(message, str) or not message:
+        return None
+    return message if written == fault_report(message) else None
+
+
+def pack_check(report: Path) -> int:
     """Child mode: check the shipped type packs as every start of the Studio does.
 
-    `pack_fault` runs this with the project's interpreter. It prints one JSON line and
-    returns PACK_FAULT when a pack is faulty, and prints nothing otherwise.
+    A fault goes to `report`, apart from anything a pack prints, with the status PACK_FAULT.
     """
     sys.path.insert(0, str(ROOT))
     from studio_lab.type_packs import PackFault, validate
@@ -232,49 +268,41 @@ def pack_check() -> int:
     try:
         validate()
     except PackFault as fault:
-        print(json.dumps({"code": "type_pack_invalid", "message": str(fault)}))
+        report.write_bytes(fault_report(str(fault)))
         return PACK_FAULT
     return 0
 
 
-def _reported_fault(returncode: int, output: str) -> str | None:
-    if returncode != PACK_FAULT:
-        return None
-    try:
-        report = json.loads(output)
-    except ValueError:
-        return None
-    if not isinstance(report, dict) or set(report) != {"code", "message"}:
-        return None
-    message = report["message"]
-    if report["code"] != "type_pack_invalid" or not isinstance(message, str):
-        return None
-    return message if 0 < len(message) <= 400 and message.isprintable() else None
-
-
-def pack_fault() -> str | None:
-    """The fault in a shipped type pack, or None when this script's check reports none.
+def pack_fault(directory: Path) -> str | None:
+    """Run the pack check before anything is started; the fault it reports, or None.
 
     A faulty pack stops the owned Studio before it prints an access code, and the Studio's
-    own message goes to an error stream this script does not read. The check's report is the
-    one thing a child prints that is repeated: a single line of plain text that names the
-    pack. Whatever else the check prints is ignored, and the acceptance goes on as before.
+    own message goes to an error stream this script does not read. The check runs with the
+    project's interpreter and without the store key, so its report cannot repeat one. A
+    check that reports no fault changes nothing: the acceptance goes on as before.
     """
+    report = directory / "pack-fault.json"
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("EVA_STORE_MAC_KEY")
+    }
     done = subprocess.run(
         [
             str(ROOT / ".venv/bin/python"),
             "-B",
             str(ROOT / "scripts/pilot_acceptance.py"),
             "--pack-check",
+            str(report),
         ],
         cwd=ROOT,
+        env=environment,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        text=True,
         timeout=60,
     )
-    return _reported_fault(done.returncode, done.stdout)
+    return reported_fault(done.returncode, report)
 
 
 def stop_owned(process: subprocess.Popen | None) -> bool:
@@ -418,7 +446,7 @@ def execute(
     with tempfile.TemporaryDirectory(prefix="eva-pilot-acceptance-") as temporary:
         try:
             # Before the port is checked or anything is started, as every start checks.
-            fault = pack_fault()
+            fault = pack_fault(Path(temporary))
             if fault is not None:
                 raise AcceptanceFailed(f"type_pack_invalid: {fault}")
             port_closed(port)
@@ -500,6 +528,9 @@ def execute(
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--pack-check":
+        # The acceptance's own first child; this mode takes its report file and nothing else.
+        return pack_check(Path(sys.argv[2]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8810)
     parser.add_argument("--chrome", type=Path, default=CHROME)
@@ -518,11 +549,7 @@ def main() -> int:
     parser.add_argument(
         "--preflight-only", action="store_true", help="No sockets, browsers or servers"
     )
-    # The acceptance runs its own pack check as a child, with the project's interpreter.
-    parser.add_argument("--pack-check", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.pack_check:
-        return pack_check()
     if not 1024 <= args.port <= 65535 or args.port in {8808, 8812}:
         parser.error("Choose port 1024–65535 other than the user-owned demo ports 8808 and 8812.")
     if args.build_manifest and not args.ui_directory:
