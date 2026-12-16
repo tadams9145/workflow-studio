@@ -73,7 +73,19 @@ STUDIO_STORE_MAC_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token
   .venv/bin/python scripts/build_sdk.py --ui-directory studio-ui/dist --output .demo-tmp/type-kit-sdk
 ```
 
-For the optional installed rehearsal, set `WHEELS` to the matching local wheelhouse from the [release gate](../reference/running-the-gate.md) and configure [headless Chrome](../TESTING.md). Use a free port and a new evidence directory. Keep both store key settings unset so each disposable workspace creates its own key.
+### Rehearse the installed packages
+
+Use a matching [release gate](../reference/running-the-gate.md) wheelhouse for this platform and lockfile. Set `WHEELS` to its absolute path. If you need to prepare one, the following commands select the server's locked dependencies. The helper downloads missing wheels from their locked URLs and verifies hashes. Use it only with approved package access. On a restricted VM, have the matching wheelhouse supplied separately.
+
+```sh
+WHEELS="$PWD/.demo-tmp/type-kit-wheels"
+uv export --offline --frozen --package workflow-studio-server --no-dev --no-emit-workspace \
+  --output-file .demo-tmp/type-kit-requirements.txt
+.venv/bin/python scripts/gate_support.py wheelhouse \
+  --export .demo-tmp/type-kit-requirements.txt --out "$WHEELS" --cache .demo-tmp/wheel-cache
+```
+
+Use a new output directory for each build. If installation reports a missing dependency, check the lockfile and platform used to assemble the wheels. Configure [headless Chrome](../TESTING.md), choose a free port and use a new evidence directory. Keep both store key settings unset so each disposable workspace creates its own key.
 
 ```sh
 BROKER_MODEL_ADAPTER=scripted .venv/bin/python scripts/type_demo_rehearsal.py --type supplier-onboarding --type example-record \
