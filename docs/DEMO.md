@@ -4,14 +4,13 @@ Opening line — “A requester gives us a pricing reference. We can show who ap
 
 ## Before sharing a screen
 
-On the VM use the verified Linux checkout. Start in its root using a private terminal. The command below starts the local seeded server. The secure random key lasts only for this disposable process.
+Start in the verified checkout root after [setup](../README.md#build-locally). In a private terminal run the following once. It builds the UI and starts the disposable seeded server.
 
 ```bash
-STUDIO_STORE_MAC_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')" \
-  .venv/bin/workflow-studio dev --seeded --ui-directory studio-ui/dist --port 8788
+make demo
 ```
 
-If the port is occupied, use a fresh free loopback port and update the address accordingly. Keep the existing process intact. At http://127.0.0.1:8788 use **Switch fixture identity** in four separate browser profiles. Assign analyst, release-owner, requester and reviewer. Give each person only their own temporary code. Private windows can share cookies. Check the role label before every action.
+If port 8788 is occupied, leave the existing process intact. Use an unused loopback port with `make demo PORT=8890` and change the address accordingly. At http://127.0.0.1:8788 use **Switch fixture identity** in four separate browser profiles. Assign analyst, release-owner, requester and reviewer. Give each person only their own temporary code. Private windows can share cookies. Check the role label before every action.
 
 Have an independent colleague ready to activate and review. A solo presenter may illustrate the four synthetic roles in isolated profiles, with that limitation stated. No network, registry installation, cloud access, payment or ERP posting is part of the presentation.
 

@@ -51,17 +51,7 @@ PY
 for target_profile in sandbox vm; do
   "$py" -m pipelines.scripts.platform_plan --target "$target_profile"
 done
-"$py" -m pytest -q -rs --tb=short --junitxml=.demo-tmp/vm-checks.xml deploy/tests \
-  studio_tests/test_mock_source_image.py studio_tests/test_platform_wiring.py studio_tests/test_hosted_pricing_composition.py \
-  studio_tests/test_pricing_review_catalog.py studio_tests/test_pricing_operation_upgrade.py \
-  studio_tests/test_historical_pricing_readback.py studio_tests/test_invoice_journey.py
-"$py" - <<'PY'
-from xml.etree import ElementTree
-cases=ElementTree.parse(".demo-tmp/vm-checks.xml").findall(".//testcase")
-if len(cases)!=745 or any(c.find("skipped") is not None for c in cases):
-    raise SystemExit("Incomplete integration test run")
-PY
-"$py" scripts/pricing_v2_cases.py
+bash scripts/vm/integration.sh
 if command -v bicep >/dev/null; then
   "$py" scripts/vm/check_templates.py
 else

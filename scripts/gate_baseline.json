@@ -31,12 +31,6 @@
     }
   },
   "ruff-lint": [],
-  "ruff-format": [
-    {
-      "file": "source-of-truth/history/handoff/AZURE-AND-MODEL.md",
-      "rule": "format",
-      "count": 1
-    }
-  ],
+  "ruff-format": [],
   "mypy": []
 }

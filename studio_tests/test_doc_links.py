@@ -122,14 +122,12 @@ def test_prefixes_select_what_is_checked() -> None:
     assert check_doc_links.select(files, [], ["source-of-truth/"]) == files[:3]
 
 
-# The documents this build keeps current: every document at the root and under `docs/`. The
-# folder `source-of-truth/` is the owner's, and `qualification/`, `packages/`, `examples/` and
-# `apps/` belong to lanes that remove or rewrite them, so their links are not asserted here.
+# Check the shared entry points, Claude import companion and all tracked product guides.
 def maintained_documents(files: list[str]) -> list[str]:
     return [
         name
         for name in check_doc_links.markdown(files)
-        if ("/" not in name or name.startswith("docs/"))
+        if ("/" not in name or name.startswith("docs/") or name == ".claude/CLAUDE.md")
         and not name.startswith("docs/security/evidence/")
     ]
 

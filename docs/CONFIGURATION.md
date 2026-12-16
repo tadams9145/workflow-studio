@@ -1,4 +1,27 @@
-# Prepare configuration without copying cloud state
+# Configure Workflow Studio
+
+## Local development
+
+Run `make dev` or `make demo` from a clean development shell. They launch the [local server](../packages/workflow-studio-server/src/workflow_studio_server/server.py) with the built UI, temporary SQLite, fixture sign-in and a new in-memory signing key. The only typical override is `PORT`. The targets reject a database URL or a hosted profile or sign-in mode and clear inherited store key settings for the disposable server.
+
+For [retained local work](../CONTRIBUTING.md#local-workspaces), configure one stable external key provider before first use. Keep it for every reopen. The [key reader](../packages/workflow-studio-server/src/workflow_studio_server/row_auth.py) accepts a key or key ring, directly through `STUDIO_STORE_MAC_KEY` or by absolute path through `STUDIO_STORE_MAC_KEY_FILE`. The file must be a regular file with no symlink. Keep it private and outside Git. Preserve the matching anchor journal. A replacement key alone cannot verify old rows.
+
+## Hosted settings
+
+[Hosted startup](../packages/workflow-studio-server/src/workflow_studio_server/hosted.py) and the [profile checks](../packages/workflow-studio-server/src/workflow_studio_server/profiles.py) validate these settings. The service operator supplies them through the approved environment. Keep personal shell settings separate from the managed service.
+
+| Setting | Meaning and owner |
+|---|---|
+| `STUDIO_PROFILE`, `STUDIO_SIGN_IN_MODE` | Development and local sign-in are defaults. Local sign-in requires loopback. Identity owners distinguish platform `entra-token` from the separate `entra` header mode. Production requires `entra-token`. |
+| `STUDIO_PUBLIC_BASE_URL`, `STUDIO_ALLOWED_HOSTS` | Platform supplies one public HTTPS origin with no path and exact comma-separated host names including the public host. Hosted sign-in defaults the host list to the public host. |
+| `STUDIO_ENTRA_TENANT_ID`, `STUDIO_ENTRA_API_AUDIENCE`, `STUDIO_ENTRA_API_SCOPE`, `STUDIO_ENTRA_SPA_CLIENT_ID` | Identity owners confirm tenant, API audience, delegated scope and browser registration for token sign-in. |
+| `STUDIO_DATABASE_URL`, `STUDIO_DATABASE_AUTH` | SQLite is the local default. The DBA supplies a dedicated passwordless PostgreSQL endpoint with `entra` authentication for production. Never combine a URL with `STUDIO_DATABASE`. |
+| `STUDIO_STORE_MAC_KEY_FILE` | Platform mounts the named key ring. Keep the direct key setting unset. Use the controlled job for rotation. |
+| `STUDIO_BROKER`, `STUDIO_BROKER_AUDIENCE` | The default is `inprocess`. Platform and broker owners must agree on the service address and audience for the remote broker. |
+| `STUDIO_TELEMETRY` | Off by default. Production requires `azure-monitor`. Operations owns the separate audit anchor path. |
+| `STUDIO_UI_DIRECTORY` | Hosted startup defaults to the checkout UI build. The image must point to its packaged UI. Local Make commands explicitly serve `studio-ui/dist`. |
+
+## Prepare configuration without copying cloud state
 
 Run from the verified checkout in an isolated shell. Both commands with no output directory use fictional inputs and make no Azure calls.
 
