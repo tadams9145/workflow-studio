@@ -6,12 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
+from workflow_studio_server import list_pages
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import Denied, digest
+from workflow_studio_server.fixtures import template
+from workflow_studio_server.runtime import Studio
+from workflow_studio_server.sdk import Client
 
-from studio_lab.api import create_app
-from studio_lab.contracts import Denied, digest
-from studio_lab.fixtures import template
-from studio_lab.runtime import Studio
-from studio_lab.sdk import Client
 from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 
@@ -431,11 +432,16 @@ def test_adapter_failure_has_no_retry_or_sensitive_error(lab, monkeypatch, capsy
 
 
 def test_unexpected_api_failure_is_bounded(lab, monkeypatch):
-    def fail(*args):
+    attempted = False
+
+    def fail(*args, **kwargs):
+        nonlocal attempted
+        attempted = True
         raise RuntimeError("SENSITIVE_CANARY")
 
-    monkeypatch.setattr(lab[0], "items", fail)
+    monkeypatch.setattr(list_pages, "run_list", fail)
     response = lab[2].get("/api/runs")
+    assert attempted
     assert response.status_code == 500
     assert response.json()["code"] == "service_unavailable"
     assert "SENSITIVE_CANARY" not in response.text

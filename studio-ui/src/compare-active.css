@@ -1,0 +1,92 @@
+.comparison-report {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.comparison-report summary {
+  font-weight: 600;
+  cursor: pointer;
+  padding-block: 0.5rem;
+}
+
+.comparison-report pre {
+  white-space: pre-wrap;
+  max-height: 17rem;
+  overflow: auto;
+  font-size: var(--type-meta-size);
+}
+
+.comparison-cases,
+.comparison-path {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.comparison-cases li {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+
+.comparison-cases button,
+.comparison-pair > section,
+.comparison-path li {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  padding: 0.75rem;
+  min-width: 0;
+}
+
+.comparison-cases button {
+  text-align: left;
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+.comparison-cases button:hover {
+  border-color: currentColor;
+}
+
+.comparison-cases button[aria-pressed="true"],
+.comparison-path [aria-current="step"],
+.type-block[data-comparison="first"],
+.pricing-block-list button[aria-current="step"],
+.comparison-first .pricing-block {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+.comparison-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+}
+
+.comparison-pair > section {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+}
+
+.comparison-path li {
+  font-size: var(--type-body-size);
+  padding: 0.25rem 0.5rem;
+}
+
+.comparison-report dt {
+  font-weight: 600;
+}
+
+.comparison-report dd {
+  margin-inline-start: 0;
+}

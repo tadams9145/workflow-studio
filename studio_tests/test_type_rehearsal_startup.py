@@ -14,14 +14,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from workflow_studio_server import type_packs
+from workflow_studio_server.demo_identities import PERMISSIONS
 
 from scripts import pricing_demo_rehearsal as pricing_rehearsal
 from scripts import type_demo_rehearsal as rehearsal
 from scripts import type_rehearsal_breakage_check as breakage_check
-from studio_lab import type_packs
-from studio_lab.demo_identities import PERMISSIONS
 
-NEEDED = ("developer", "analyst", "release-owner", "requester", "reviewer")
+NEEDED = ("developer", "analyst", "release-owner", "requester", "reviewer", "rule-owner")
 BOTH = {"draft": True, "rule": True}
 # The journey, written out: the test does not take the list it checks from the script.
 KEYS = [
@@ -52,8 +52,8 @@ SUITE = {
 }
 # What must never reach a step: the store key, and every switch that makes a child talk.
 FORBIDDEN = {
-    "EVA_STORE_MAC_KEY": "store-key-marker",
-    "EVA_STORE_MAC_KEY_FILE": "/synthetic/key-file-marker",
+    "STUDIO_STORE_MAC_KEY": "store-key-marker",
+    "STUDIO_STORE_MAC_KEY_FILE": "/synthetic/key-file-marker",
     "NODE_DEBUG": "child_process",
     "DEBUG": "pw:api",
     "PWDEBUG": "1",
@@ -110,7 +110,7 @@ def _pack():
 
 
 def _starters():
-    from eva_workflow_sdk import starter
+    from workflow_studio_sdk import starter
 
     return starter.TEMPLATES
 
@@ -223,12 +223,19 @@ def test_the_rehearsal_waits_for_its_roles_and_accepts_every_role_the_studio_off
     assert set(startup.codes) == set(PERMISSIONS)
     assert set(rehearsal.ROLES) == set(NEEDED)
     assert rehearsal.WORKER_ROLES == ("developer", "reviewer")
+    # The rule owner the journey signs in is a real demo role: it writes rules and may not
+    # approve them, so the approval it is refused is the second person's to give.
+    assert "author_rule" in PERMISSIONS["rule-owner"]
+    assert "approve_tool" not in PERMISSIONS["rule-owner"]
+    assert "approve_tool" in PERMISSIONS["release-owner"]
 
 
 @pytest.mark.parametrize("withheld", NEEDED)
 def test_the_rehearsal_does_not_start_while_any_one_of_its_roles_is_missing(withheld):
     startup = rehearsal.FixtureStartup()
-    for role in (*(role for role in NEEDED if role != withheld), "rule-owner"):
+    # A role the rehearsal does not need, here one no demo identity has, never makes it ready.
+    assert "auditor" not in NEEDED
+    for role in (*(role for role in NEEDED if role != withheld), "auditor"):
         startup.write(_line(role))
     assert not startup.ready.is_set()
     startup.write(_line(withheld))
@@ -369,8 +376,8 @@ def test_a_type_with_no_ai_draft_fits_and_its_draft_steps_do_not_apply():
 
 def _rule_free_pack():
     """A type with a registry read, a review and a save, and neither a rule nor an AI draft."""
-    from eva_workflow_sdk.certified_types import CertifiedType, TypeRole
-    from eva_workflow_sdk.contracts import (
+    from workflow_studio_sdk.certified_types import CertifiedType, TypeRole
+    from workflow_studio_sdk.contracts import (
         Binding,
         Edge,
         FieldSpec,
@@ -379,9 +386,8 @@ def _rule_free_pack():
         ReviewPolicy,
         Workflow,
     )
-
-    from studio_lab.packs import supplier_onboarding as source
-    from studio_lab.type_packs import Choice, ExampleCase, ObservedField, TypePack
+    from workflow_studio_server.packs import supplier_onboarding as source
+    from workflow_studio_server.type_packs import Choice, ExampleCase, ObservedField, TypePack
 
     registry = source.REGISTRY
     fields = {
@@ -672,7 +678,7 @@ def test_a_rule_block_that_does_not_pin_the_newest_shipped_version_is_refused():
     ]
 
 
-def test_the_help_states_the_supported_shape_and_claims_one_type():
+def test_the_help_states_the_supported_shape_and_how_to_select_types():
     shown = " ".join(rehearsal.build_parser().format_help().split())
     for line in (
         "Supported shape. The type must fit all of this, or the rehearsal refuses to start:",
@@ -685,7 +691,7 @@ def test_the_help_states_the_supported_shape_and_claims_one_type():
         "That is a sample, not a proof that the request never depends on the time.",
         "They need not state what the rule recommends",
         "are then reported as not applicable and are never counted as passed.",
-        "The rehearsal has been run for one type only, the default.",
+        "Repeat --type to exercise multiple types sequentially on the same port.",
     ):
         assert line in shown, line
     assert len(rehearsal.MOMENTS) == 5
@@ -766,7 +772,7 @@ def test_a_part_is_sent_only_its_own_codes_and_its_kept_output_holds_no_secret(
     checked by the rehearsal itself, when the parent searches what was kept.
     """
     codes = {role: f"synthetic-access-code-of-{role}" for role in PERMISSIONS}
-    monkeypatch.setenv("EVA_STORE_MAC_KEY", "store-key-marker")
+    monkeypatch.setenv("STUDIO_STORE_MAC_KEY", "store-key-marker")
     # The part prints every code and the key, as a child with a diagnostic switch might.
     children.answer = "said " + " ".join(codes.values()) + " and store-key-marker\n"
     done = rehearsal.run_part(
@@ -822,16 +828,16 @@ def test_the_parent_finds_a_code_left_in_a_kept_file_and_skips_installed_package
 def test_the_starter_commands_scaffold_validate_and_test_the_named_type_in_order():
     commands = rehearsal.starter_commands("ticket-desk")
     assert commands == [
-        "eva-workflow init ticket-desk --template ticket-desk",
+        "workflow-studio init ticket-desk --template ticket-desk",
         "cd ticket-desk",
-        "eva-workflow validate workflow.bundle.json",
-        "eva-workflow test",
+        "workflow-studio validate workflow.bundle.json",
+        "workflow-studio test",
     ]
     page = "Intro.\n\n```sh\n" + "\n".join(commands) + "\n```\n"
     assert rehearsal.missing_from_quickstart(page, commands) == []
     assert rehearsal.missing_from_quickstart(page.replace("validate", "check"), commands) == [
-        "eva-workflow validate workflow.bundle.json",
-        "eva-workflow test",
+        "workflow-studio validate workflow.bundle.json",
+        "workflow-studio test",
     ]
     # Every command is there, but the folder is entered before it exists.
     swapped = "```sh\n" + "\n".join([commands[1], commands[0], *commands[2:]]) + "\n```\n"
@@ -1207,7 +1213,7 @@ def test_the_three_parts_in_order_make_the_whole_journey_each_with_its_own_roles
         ("step01-starter", (), ["part", "--part"]),
         (
             "screens",
-            ("developer", "analyst", "release-owner", "requester", "reviewer"),
+            ("developer", "analyst", "release-owner", "requester", "reviewer", "rule-owner"),
             ["node", "studio-ui/tests/type-rehearsal.browser.mjs"],
         ),
         ("step16-worker", ("developer", "reviewer"), ["part", "--part"]),

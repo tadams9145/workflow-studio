@@ -1,0 +1,16 @@
+{
+  "name": "workflow-studio-release-consumer",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "worker": "node worker.mjs",
+    "test": "node --test worker.test.mjs",
+    "check:release": "node check-release.mjs"
+  },
+  "dependencies": {
+    "@workflow-studio/client": "file:./vendor/workflow-studio-client-@SDK_VERSION@.tgz"
+  }
+}

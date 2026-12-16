@@ -1,10 +1,10 @@
 """ST-11; ports sandbox/05/repro_resume/test_resume_authz.py into offline pytest."""
 
 import pytest
+from workflow_studio_server.contracts import Denied, Workflow
+from workflow_studio_server.fixtures import review_template, template
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.contracts import Denied, Workflow
-from studio_lab.fixtures import review_template, template
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import publish_active
 
 
@@ -78,9 +78,8 @@ def test_st11_admission_and_replay_recheck_current_grants(tmp_path):
 
 
 def test_st11_review_resume_rechecks_requester(tmp_path):
-    from eva_workflow_sdk.reviews import DecisionRequest
-
-    from studio_lab import reviews
+    from workflow_studio_sdk.reviews import DecisionRequest
+    from workflow_studio_server import reviews
 
     s = Studio(tmp_path / "review.sqlite")
     try:
@@ -109,30 +108,5 @@ def test_st11_review_resume_rechecks_requester(tmp_path):
         final = s.view("lab", run["id"])
         assert final["reason"]["code"] == "access_revoked"
         assert len(s.items("receipt", "lab")) == count
-    finally:
-        s.close()
-
-
-def test_st11_child_rechecks_inherited_submitter(tmp_path):
-    from studio_tests.test_security_origin import setup_flow
-
-    s = Studio(tmp_path / "child.sqlite")
-    try:
-        spec, _ = setup_flow(s, "subworkflow")
-        s.save("lab", spec, 0)
-        rel = publish_active(s, "lab", spec.id, 1)
-        parent = s.submit("lab", rel["id"], spec.example_input, "parent-revoke")
-        s.work_next()
-        children = [r for r in s.items("run", "lab") if r.get("_parent")]
-        assert len(children) == 1 and children[0]["_submitter"] == "author"
-        count = len(s.items("receipt", "lab"))
-        s.revoke("lab", "author", "submit", actor="grant_admin")
-        for _ in range(4):
-            if not s.work_next():
-                break
-        child = s.view("lab", children[0]["id"])
-        assert child["reason"]["code"] == "access_revoked"
-        assert len(s.items("receipt", "lab")) == count
-        assert s.view("lab", parent["id"])["status"] == "blocked"
     finally:
         s.close()

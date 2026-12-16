@@ -1,12 +1,12 @@
 import {
   canonicalJson,
   wireFloat,
-} from "../../packages/eva-workflow-client/src/canonical.js";
+} from "../../packages/workflow-studio-client/src/canonical.js";
 import {
   checkPayload,
   parseReleaseJson,
   PayloadError,
-} from "../../packages/eva-workflow-client/src/release-contract.js";
+} from "../../packages/workflow-studio-client/src/release-contract.js";
 import type { FieldSpec, ValueSchema, Workflow } from "./types";
 
 export const inputTypes = [

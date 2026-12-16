@@ -5,9 +5,9 @@ import sqlite3
 from contextlib import suppress
 from typing import Any, Literal, cast
 
-from eva_workflow_sdk import Client, FinanceClient, StudioRequestError
-from eva_workflow_sdk.contracts import digest
-from eva_workflow_sdk.finance_models import Claim
+from workflow_studio_sdk import Client, FinanceClient, StudioRequestError
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_sdk.finance_models import Claim
 
 from .service import Binder, Desk, _intent_state, require
 from .session import Identity

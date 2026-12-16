@@ -1,0 +1,40 @@
+{
+  "comment": "Production, the target (IN-02, IN-03). UNCONFIRMED until the customer names a landing zone, and nothing is created from it. Sizes and switches only. No mock source, no synthetic source, no fixture, no scripted model and no provisional certification: a test fails if any of those appears here (PC-15). The model adapter is none until the owner decides whether the pilot starts with a model (AR-08; 09-GATES.md section 4, line 5). A source's data is live only once its owner has approved live reads (09-GATES.md section 4, line 6). THE LIVE SOURCE STOPS THE BROKER AT START UNTIL A CREDENTIAL PROVIDER EXISTS (06-SPECS.md section 4.6, SE-05): this build has none for the broker's identity or the integration layer's client credentials, so it refuses to start a live source, and a broker built from exactly this file stops at start. That is correct, and the file stays as it is. It is not a workaround to call the source synthetic: the broker's refusal names the missing credential provider and asks the operator to keep the source's actual data mark. In production `check-sources` refuses a synthetic source. What lifts the stop is a provider, which is the owner's decision (SE-05), not an edit here.",
+  "environment": "production",
+  "shared": {
+    "separateBrokerEnvironment": true,
+    "deployMockSource": false
+  },
+  "foundation": {
+    "sandboxShape": false,
+    "createPipelineIdentity": false,
+    "registrySku": "Premium",
+    "postgresSkuTier": "GeneralPurpose",
+    "postgresSkuName": "Standard_D2ds_v5",
+    "postgresStorageSizeGb": 64,
+    "auditRetentionInDays": 365
+  },
+  "access": {
+    "grantPipelineResourceGroupRole": false
+  },
+  "applications": {
+    "profile": "production",
+    "studioCpu": "1",
+    "studioMemory": "2Gi",
+    "brokerCpu": "0.5",
+    "brokerMemory": "1Gi",
+    "brokerMinReplicas": 1,
+    "brokerMaxReplicas": 2,
+    "modelAdapter": "none",
+    "certification": "required",
+    "allowUncertified": false,
+    "telemetry": "azure-monitor",
+    "sources": [
+      {
+        "name": "pricing",
+        "adapter": "http-contract",
+        "data": "live"
+      }
+    ]
+  }
+}

@@ -1,1 +1,0 @@
-Default launch served all five verified build files; HTTP SDK ran and read its result receipt.

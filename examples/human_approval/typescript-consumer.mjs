@@ -1,7 +1,7 @@
-/** Copy into an application with the local @eva/workflow-client tarball installed. */
+/** Copy into an application with the local @workflow-studio/client tarball installed. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { Client, StudioRequestError } from "@eva/workflow-client";
+import { Client, StudioRequestError } from "@workflow-studio/client";
 
 const [address, mode, ...extra] = process.argv.slice(2);
 const acceptance = mode === "--acceptance";
@@ -187,7 +187,7 @@ console.log(
   JSON.stringify(
     {
       mode: "synthetic/loopback",
-      installed_sdk: "@eva/workflow-client",
+      installed_sdk: "@workflow-studio/client",
       run_id: run.id,
       status: finished.status,
       review_id: packet.packet.id,

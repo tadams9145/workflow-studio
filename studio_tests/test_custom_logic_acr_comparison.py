@@ -4,9 +4,9 @@ import json
 import sys
 
 import pytest
+from workflow_studio_server import logic_engine
 
 from examples.custom_logic import acr_comparison
-from studio_lab import logic_engine
 
 
 def test_synthetic_acr_rehearsal_writes_metadata_once(tmp_path, monkeypatch):

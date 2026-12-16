@@ -1,7 +1,0 @@
-{
-  "default_ui_files_verified": 5,
-  "sdk_wheel_source_files_verified": 8,
-  "typescript_tarball_matches_build": true,
-  "openapi_contracts": "present",
-  "loopback_only": true
-}

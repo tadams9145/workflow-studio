@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from threading import Event, Thread
 
 import pytest
-from eva_workflow_sdk.async_client import AsyncClient
-from eva_workflow_sdk.client import Client, StudioRequestError, StudioWaitTimeout
-from eva_workflow_sdk.contracts import digest
-from eva_workflow_sdk.transports import LoopbackTransport, _LoopbackConnection
+from workflow_studio_sdk.async_client import AsyncClient
+from workflow_studio_sdk.client import Client, StudioRequestError, StudioWaitTimeout
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_sdk.transports import LoopbackTransport, _LoopbackConnection
 
 _RUN = "run_" + "a" * 24
 _OTHER_RUN = "run_" + "b" * 24
@@ -267,7 +267,7 @@ def test_loopback_transport_cookie_lifecycle_and_redirect_handling(monkeypatch):
         def close(self):
             closed.append(True)
 
-    monkeypatch.setattr("eva_workflow_sdk.transports._LoopbackConnection", HTTP)
+    monkeypatch.setattr("workflow_studio_sdk.transports._LoopbackConnection", HTTP)
     monkeypatch.setenv("HTTP_PROXY", "http://192.0.2.1:8000")
     with Client.loopback("http://localhost:8765", timeout=3) as client:
         with pytest.raises(StudioRequestError) as raised:
@@ -408,8 +408,8 @@ def test_loopback_transport_uses_scoped_unexpired_cookies(monkeypatch, update, e
         def close(self):
             pass
 
-    monkeypatch.setattr("eva_workflow_sdk.transports._LoopbackConnection", HTTP)
-    monkeypatch.setattr("eva_workflow_sdk.transports.time.time", lambda: clock[0])
+    monkeypatch.setattr("workflow_studio_sdk.transports._LoopbackConnection", HTTP)
+    monkeypatch.setattr("workflow_studio_sdk.transports.time.time", lambda: clock[0])
     with LoopbackTransport("http://127.0.0.1:8765") as transport:
         transport.request("GET", "/api/session", json=None, headers={})
         transport.request("POST", "/api/session/identity", json={}, headers={})
@@ -458,7 +458,7 @@ def test_closed_injected_loopback_transport_fails_before_dispatch(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr("eva_workflow_sdk.transports._LoopbackConnection", HTTP)
+    monkeypatch.setattr("workflow_studio_sdk.transports._LoopbackConnection", HTTP)
     transport = LoopbackTransport("http://127.0.0.1:8765")
     client = Client(transport)
     transport.close()
@@ -515,3 +515,34 @@ def test_loopback_total_deadline_interrupts_trickled_http(monkeypatch, phase):
         reader.close()
         worker.join(timeout=2)
     assert interrupted.is_set() and not worker.is_alive()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/workflow-types/pricing-review?version=2",
+        "/api/workflow-types/supplier-onboarding?version=2147483647",
+        "/api/logic/approvals?include_context=true",
+    ],
+)
+def test_loopback_allows_only_the_exact_type_discovery_reads(path, monkeypatch):
+    seen = []
+
+    def connection(*_args, **_kwargs):
+        seen.append(True)
+        raise OSError("Synthetic connection stopped before opening a socket.")
+
+    monkeypatch.setattr("workflow_studio_sdk.transports._LoopbackConnection", connection)
+    with LoopbackTransport("http://127.0.0.1:8788") as transport:
+        with pytest.raises(OSError):
+            transport.request("GET", path, json=None, headers={})
+        for method, invalid in (
+            ("POST", path),
+            ("GET", path + "&extra=true"),
+            ("GET", "/api/logic/approvals?include_context=1"),
+            ("GET", "/api/workflow-types/pricing-review?version=0"),
+            ("GET", "/api/workflow-types/pricing-review?version=2147483648"),
+        ):
+            with pytest.raises(ValueError):
+                transport.request(method, invalid, json=None, headers={})
+    assert seen == [True]

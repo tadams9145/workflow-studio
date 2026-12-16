@@ -434,3 +434,106 @@ test("a slot tells its subscribers when work starts and stops being in flight", 
   assert.deepEqual(seen.filter((count, index) => count !== seen[index - 1]), [1, 2, 1, 0]);
   stop();
 });
+
+/** A stand-in for the tab's session storage. */
+const fakeStorage = () => {
+  const items = new Map();
+  return {
+    items,
+    getItem: (name) => (items.has(name) ? items.get(name) : null),
+    setItem: (name, value) => items.set(name, String(value)),
+    removeItem: (name) => items.delete(name),
+  };
+};
+
+test("BU-13: a sent request with no answer survives a reload, with its key, as unknown", () => {
+  const storage = fakeStorage();
+  const before = new ui.HeldWork(ui.sessionRequestStore(storage));
+  const slot = before.slot("lab:requester", "request:ticket-desk");
+  const intent = { releaseId: "rel_1", body: { form: { age: "12" }, idempotency_key: "key-1" } };
+  const id = ui.startAttempt(slot, { age: "12" }, "key-1");
+  // While the version is looked up nothing has been sent, so nothing is kept.
+  assert.equal(storage.items.size, 0);
+  ui.prepareAttempt(slot, id, intent);
+  assert.equal(storage.items.size, 1);
+  // The page is reloaded: a new page holds nothing in memory, and finds the request again.
+  const after = new ui.HeldWork(ui.sessionRequestStore(storage));
+  const recovered = after.slot("lab:requester", "request:ticket-desk").get();
+  assert.equal(recovered.state, "unknown");
+  assert.equal(recovered.message, ui.RECOVERED_REQUEST);
+  assert.equal(recovered.key, "key-1");
+  assert.deepEqual(recovered.intent, intent);
+  assert.deepEqual(recovered.values, { age: "12" });
+  // It is in a switch's way, and only the same request may be sent again.
+  assert.equal(after.holding().waiting, true);
+  const retried = ui.retryAttempt(after.slot("lab:requester", "request:ticket-desk"));
+  assert.ok(retried);
+  assert.deepEqual(after.slot("lab:requester", "request:ticket-desk").get().intent, intent);
+});
+
+test("BU-13: an answered request is no longer kept, and another identity never sees one", () => {
+  const storage = fakeStorage();
+  const work = new ui.HeldWork(ui.sessionRequestStore(storage));
+  const slot = work.slot("lab:requester", "request:ticket-desk");
+  const intent = { releaseId: "rel_1", body: { form: {}, idempotency_key: "key-2" } };
+  const id = ui.startAttempt(slot, {}, "key-2", intent);
+  assert.equal(storage.items.size, 1);
+  // Another identity, in another page of the same tab, finds nothing of the requester's.
+  const other = new ui.HeldWork(ui.sessionRequestStore(storage));
+  assert.equal(other.slot("lab:analyst", "request:ticket-desk").get(), undefined);
+  ui.settleAttempt(slot, id, { state: "accepted", run: { id: "run_1" } });
+  assert.equal(storage.items.size, 0);
+  const reloaded = new ui.HeldWork(ui.sessionRequestStore(storage));
+  assert.equal(reloaded.slot("lab:requester", "request:ticket-desk").get(), undefined);
+});
+
+test("BU-13: a refusal or an unknown answer is kept as the request it was; storage that fails keeps nothing", () => {
+  const storage = fakeStorage();
+  const work = new ui.HeldWork(ui.sessionRequestStore(storage));
+  const slot = work.slot("lab:requester", "request:ticket-desk");
+  const intent = { releaseId: "rel_1", body: { form: {}, idempotency_key: "key-3" } };
+  const id = ui.startAttempt(slot, {}, "key-3", intent);
+  ui.settleAttempt(slot, id, { state: "unknown", message: "Lost." });
+  assert.equal(storage.items.size, 1);
+  ui.settleAttempt(slot, ui.retryAttempt(slot), { state: "refused", message: "No.", failure: {} });
+  assert.equal(storage.items.size, 0);
+  // Storage that throws, as in a private window, breaks nothing.
+  const broken = {
+    getItem: () => {
+      throw new Error("denied");
+    },
+    setItem: () => {
+      throw new Error("denied");
+    },
+    removeItem: () => {
+      throw new Error("denied");
+    },
+  };
+  const plain = new ui.HeldWork(ui.sessionRequestStore(broken));
+  const held = plain.slot("lab:requester", "request:ticket-desk");
+  ui.startAttempt(held, {}, "key-4", intent);
+  assert.equal(held.get().state, "pending");
+  // What storage holds that is not a request, or is not well formed, is not recovered.
+  storage.setItem(
+    "workflow-studio.unanswered-requests.v1",
+    JSON.stringify({ "lab:requester": { "cases:ticket-desk": { key: "k", intent: {} }, "request:x": { key: "" } } }),
+  );
+  const strange = new ui.HeldWork(ui.sessionRequestStore(storage));
+  assert.equal(strange.slot("lab:requester", "cases:ticket-desk").get(), undefined);
+  assert.equal(strange.slot("lab:requester", "request:x").get(), undefined);
+  storage.setItem("workflow-studio.unanswered-requests.v1", "not json");
+  assert.equal(new ui.HeldWork(ui.sessionRequestStore(storage)).slot("lab:requester", "request:x").get(), undefined);
+});
+
+test("a confirmation or a submission in flight is in a switch's way, as a case run is", async () => {
+  const work = new ui.HeldWork();
+  const slot = work.slot("lab:analyst", "cases:ticket-desk");
+  let finish;
+  const confirming = slot.acting(new Promise((resolve) => (finish = resolve)));
+  assert.equal(work.holding().waiting, true);
+  // It is not counted as a rehearsal running for the panel.
+  assert.equal(slot.running(), 0);
+  finish();
+  await confirming;
+  assert.equal(work.holding().waiting, false);
+});

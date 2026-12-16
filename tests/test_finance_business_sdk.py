@@ -9,11 +9,11 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import Client, FinanceClient, StudioRequestError
-from eva_workflow_sdk.contracts import digest
+from workflow_studio_sdk import Client, FinanceClient, StudioRequestError
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_server.finance_domain import evaluate, example_dossier
 
 from examples.finance_review.business import make_bundle
-from studio_lab.finance_domain import evaluate, example_dossier
 
 TIME = "2026-11-16T12:00:00Z"
 ACR = "ACR-5101"
@@ -312,7 +312,13 @@ def _typescript_probe(tmp_path: Path) -> None:
     if node is None or not tsc.is_file():
         raise SystemExit("TypeScript and Node are required for the offline client probe.")
     subprocess.run(
-        [str(tsc), "-p", "packages/eva-workflow-client/tsconfig.json", "--outDir", str(tmp_path)],
+        [
+            str(tsc),
+            "-p",
+            "packages/workflow-studio-client/tsconfig.json",
+            "--outDir",
+            str(tmp_path),
+        ],
         cwd=root,
         check=True,
         capture_output=True,
@@ -384,6 +390,6 @@ assert.equal(writes.length, 5);
 
 if __name__ == "__main__":
     # The ordinary pytest session forbids subprocesses. Run this offline probe directly.
-    with TemporaryDirectory(prefix="eva-finance-ts-") as directory:
+    with TemporaryDirectory(prefix="workflow-studio-finance-ts-") as directory:
         _typescript_probe(Path(directory))
     print("TypeScript Finance acknowledgement and claim checks passed.")

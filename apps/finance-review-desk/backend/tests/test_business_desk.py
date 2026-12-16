@@ -9,17 +9,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import Client, ReleaseContract, generate_client
-from eva_workflow_sdk.contracts import digest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from finance_desk.app import WorkspaceMode, create_app
 from finance_desk.service import Binder
+from workflow_studio_sdk import Client, ReleaseContract, generate_client
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_server.api import create_app as studio_app
+from workflow_studio_server.finance_domain import POLICY_DIGEST, demo_policy, example_dossier
+from workflow_studio_server.runtime import Studio
 
 from examples.finance_review import business, catalog
-from studio_lab.api import create_app as studio_app
-from studio_lab.finance_domain import POLICY_DIGEST, demo_policy, example_dossier
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import install_fixture
 
 _CASES = "/desk/business/cases"
@@ -599,9 +599,19 @@ def test_cached_business_records_require_current_finance_read_grant(tmp_path: Pa
         pending_path = f"{_ASSESSMENTS}/{pending['id']}"
         assert author.get(pending_path).json()["inputs"] == inputs
         assert observer.get(pending_path).status_code == 404
-        [visible] = observer.get(_ASSESSMENTS).json()["assessments"]
-        assert visible["id"] == admitted.json()["id"]
-        assert observer.get(admitted_path).json()["inputs"] == inputs
+        # Request content goes to its submitter, reviewers and auditors (06-SPECS.md
+        # section 14): the read-only observer neither lists nor opens the author's request.
+        assert observer.get(_ASSESSMENTS).json()["assessments"] == []
+        withheld = observer.get(admitted_path)
+        assert withheld.status_code == 403
+        assert withheld.json()["error"]["code"] == "content_not_permitted"
+        assert dossier["documents"][0]["text"] not in withheld.text
+        [own] = [
+            row
+            for row in author.get(_ASSESSMENTS).json()["assessments"]
+            if row["id"] == admitted.json()["id"]
+        ]
+        assert author.get(admitted_path).json()["inputs"] == inputs == own["inputs"]
         assert observer.get("/desk/releases").status_code == 200
 
         observer_grant = studio.get("finance_grant", "observer", "lab")

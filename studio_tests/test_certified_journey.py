@@ -12,18 +12,18 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import validation as sdk_validation
-from eva_workflow_sdk.bundles import WorkflowBundle
-from eva_workflow_sdk.certified_types import CertifiedType
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import validation as sdk_validation
+from workflow_studio_sdk.bundles import WorkflowBundle
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_server import custom_logic, pricing_demo, type_packs
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import Denied, Workflow, digest
+from workflow_studio_server.demo_identities import PERMISSIONS, seed_demo
+from workflow_studio_server.model_adapter import Reply, ScriptedAdapter
+from workflow_studio_server.row_auth import disposable_store_key
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import custom_logic, pricing_demo, type_packs
-from studio_lab.api import create_app
-from studio_lab.contracts import Denied, Workflow, digest
-from studio_lab.demo_identities import PERMISSIONS, seed_demo
-from studio_lab.model_adapter import Reply, ScriptedAdapter
-from studio_lab.row_auth import disposable_store_key
-from studio_lab.runtime import Studio
 from studio_tests import sample_type
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 
@@ -554,7 +554,8 @@ def test_the_type_s_own_access_rule_is_asked_at_publication_submission_and_revie
         ("analyst", "author"),
         ("analyst", "publish"),
         ("release-owner", "read"),
-        ("requester", "submit"),
+        # Admission plus the worker's dispatch and receipt authority checks.
+        *[("requester", "submit")] * 5,
         ("requester", "read"),
         ("reviewer", "read"),
         ("reviewer", "read"),

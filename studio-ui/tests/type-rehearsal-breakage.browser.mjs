@@ -13,6 +13,8 @@
 // row, cell and values where they are fixed. A value written "@name" is taken from what the
 // breakage reports it did. Every breakage reports what it changed as it changes it. One that
 // reports nothing did not apply, and the check counts that as a failure of the check.
+// A breakage aimed at a part some types do not have says so in `needs` ("draft" or "rule"),
+// and for a type without that part the check reports it as not applicable and runs nothing.
 import { readInputs, rehearse, report } from "./type-rehearsal-journey.mjs";
 
 const REPORT = "__rehearsalBreakage";
@@ -331,6 +333,42 @@ export const breakages = [
       shown: "@shown",
       held: "@held",
     },
+    // A changed response is refused before the table is drawn. Exercise a
+    // display error separately, after the original evidence has been checked.
+    apply: (page) =>
+      page.addInitScript(
+        script(`const other = { Approve: "Return", Return: "Approve" };
+        const changed = new WeakSet();
+        watch(() => {
+          const rows = document.querySelectorAll(
+            '.pricing-release-evidence [aria-label="Case results"] tbody tr',
+          );
+          for (const row of rows) {
+            const cell = row.cells[1];
+            if (!cell || changed.has(cell)) continue;
+            const held = cell.innerText.trim();
+            const shown = other[held];
+            if (!shown) continue;
+            changed.add(cell);
+            cell.textContent = shown;
+            told({ row: row.cells[0].innerText.trim(), held, shown });
+          }
+        });`),
+      ),
+  },
+  {
+    name: "owner-evidence-response-mismatched",
+    what: "Swapping the reviewer actions in the evidence response prevents activation",
+    pages: ["release-owner"],
+    step: "activate",
+    must: {
+      region: "the version's standing shown to the release owner",
+      kind: "message not expected",
+      part: "the alerts and status messages on the page",
+      shown:
+        "The submitted evidence is incomplete or does not match this version. Activation is unavailable. Reload to check the version again.",
+      held: [],
+    },
     apply: (page, told) => answers(page, told, evidenceRoutes, swapAction),
   },
   {
@@ -394,6 +432,7 @@ export const breakages = [
   },
   {
     name: "draft-blank",
+    needs: "draft",
     what: "The AI draft in the reviewer's packet is blank",
     pages: ["reviewer"],
     step: "approved",
@@ -418,6 +457,7 @@ export const breakages = [
   },
   {
     name: "draft-unlabelled",
+    needs: "draft",
     what: "The draft in the reviewer's packet is shown without its AI draft label",
     pages: ["reviewer"],
     step: "approved",
@@ -553,17 +593,17 @@ export const breakages = [
   },
   {
     name: "decision-captions-reversed",
-    what: "The button that approves reads Reject packet and the one that rejects reads Approve packet",
+    what: "The button that approves reads Return packet and the one that returns reads Approve packet",
     pages: ["reviewer"],
     step: "approved",
     must: {
       control: "Approve packet",
       kind: "caption differs",
-      shown: "Reject packet",
+      shown: "Return packet",
     },
     apply: (page) =>
       page.addInitScript(
-        script(`const other = { "Approve packet": "Reject packet", "Reject packet": "Approve packet" };
+        script(`const other = { "Approve packet": "Return packet", "Return packet": "Approve packet" };
         watch(() => {
           for (const control of document.querySelectorAll("button:not([data-rehearsal-breakage])")) {
             const name = control.innerText.trim();
@@ -628,20 +668,20 @@ export const breakages = [
   },
   {
     name: "run-list-outcome-wrong",
-    what: "The run list shows an approved run as rejected",
+    what: "The run list shows an approved run as returned",
     pages: ["requester"],
     step: "approved",
     must: {
       region: runRow,
       kind: "cell differs",
       cell: 2,
-      shown: "Rejected",
+      shown: "Returned",
       held: "Completed",
     },
     apply: (page) =>
       page.addInitScript(
         reword(".history-row .status-word", (text) =>
-          text.trim() === "Completed" ? "Rejected" : text,
+          text.trim() === "Completed" ? "Returned" : text,
         ),
       ),
   },
@@ -667,21 +707,21 @@ export const breakages = [
   },
   {
     name: "run-summary-wrong",
-    what: "The run summary shows an approved run as rejected",
+    what: "The run summary shows an approved run as returned",
     pages: ["requester"],
     step: "approved",
     must: {
       region: runSummary,
       kind: "cell differs",
       cell: 1,
-      shown: "Review rejected",
+      shown: "Request returned",
       held: "Run completed",
     },
     apply: (page) =>
       page.addInitScript(
         reword(".run-header .run-status", (text) =>
           text.includes("Run completed")
-            ? text.replace("Run completed", "Review rejected")
+            ? text.replace("Run completed", "Request returned")
             : text,
         ),
       ),
@@ -748,7 +788,45 @@ export const breakages = [
       ),
   },
   {
+    name: "recommendation-replaced",
+    what: "What the rule recommended reads Unavailable in the rule's step (6D)",
+    pages: ["requester"],
+    step: "approved",
+    must: {
+      region: "the step history of the run",
+      kind: "cell differs",
+      row: "@row",
+      cell: 1,
+      shown: "Unavailable",
+    },
+    apply: (page) =>
+      page.addInitScript(
+        reword("[data-step-recommendation] dd", unavailable, {
+          about: fieldOfValue,
+        }),
+      ),
+  },
+  {
+    name: "recommendation-hidden",
+    what: "What the rule recommended is hidden in the rule's step (6D)",
+    pages: ["requester"],
+    step: "approved",
+    must: { region: "the step history of the run", kind: "row missing", row: "@row" },
+    apply: (page) =>
+      page.addInitScript(
+        script(`watch(() => {
+          for (const row of document.querySelectorAll("[data-step-recommendation] > div")) {
+            if (row.style.getPropertyValue("display") === "none") continue;
+            const name = row.querySelector("dt").textContent.trim();
+            row.style.setProperty("display", "none", "important");
+            told({ row: name });
+          }
+        });`),
+      ),
+  },
+  {
     name: "rule-explanation-hidden",
+    needs: "rule",
     what: "The rule explanation in the receipt inspector is hidden",
     pages: ["requester"],
     step: "approved",
@@ -813,6 +891,7 @@ export const breakages = [
   },
   {
     name: "suspended-rule-explanation-hidden",
+    needs: "rule",
     what: "The rule explanation of a suspended version's run is hidden",
     pages: ["requester-second"],
     step: "suspend",
@@ -831,11 +910,12 @@ export const breakages = [
 if (process.argv.includes("--list")) {
   console.log(
     JSON.stringify(
-      breakages.map(({ name, what, step, must }) => ({
+      breakages.map(({ name, what, step, must, needs }) => ({
         name,
         what,
         step,
         must,
+        ...(needs ? { needs } : {}),
       })),
     ),
   );

@@ -1,0 +1,74 @@
+{
+  "key": "sha256 of LABEL in scripts/write_checkpoint_fixtures.py",
+  "libraries": {
+    "langchain-core": "1.7.6",
+    "langgraph": "1.2.20",
+    "workflow-studio-sdk": "1.0.0",
+    "workflow-studio-server": "1.0.0"
+  },
+  "runs": [
+    {
+      "committed": [],
+      "ends": "completed",
+      "id": "run_7bace0aa55fb4c1d8decb7b2",
+      "opens_as": "queued",
+      "store": "queued.sqlite",
+      "waits": "queued"
+    },
+    {
+      "committed": [],
+      "ends": "completed",
+      "id": "run_d2b886c68cb44dbeb7e93847",
+      "opens_as": "recovering",
+      "store": "claimed.sqlite",
+      "waits": "claimed"
+    },
+    {
+      "committed": [
+        "case",
+        "customer"
+      ],
+      "ends": "completed",
+      "id": "run_4cc53d1338bf48178fcda557",
+      "opens_as": "recovering",
+      "store": "after-step.sqlite",
+      "waits": "after-step"
+    },
+    {
+      "committed": [],
+      "ends": "completed",
+      "id": "run_f91d7780f5064a3b866a3c0c",
+      "opens_as": "recovering",
+      "store": "retry.sqlite",
+      "waits": "retry"
+    },
+    {
+      "committed": [
+        "case",
+        "customer",
+        "draft"
+      ],
+      "decide": "approve",
+      "ends": "completed",
+      "id": "run_4db3de5524ac43cc8ac00fad",
+      "opens_as": "awaiting_review",
+      "store": "review.sqlite",
+      "waits": "review"
+    },
+    {
+      "committed": [
+        "case",
+        "customer",
+        "draft"
+      ],
+      "ends": "completed",
+      "id": "run_d2aba9c85b9b44039b643b40",
+      "opens_as": "queued",
+      "store": "decided.sqlite",
+      "waits": "decided"
+    }
+  ],
+  "schema_version": 1,
+  "team": "lab",
+  "written_at": "2026-12-12T13:59:37.538090+00:00"
+}

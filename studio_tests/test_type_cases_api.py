@@ -4,9 +4,9 @@ from copy import deepcopy
 from dataclasses import replace
 
 import pytest
+from workflow_studio_server import type_packs
+from workflow_studio_server.contracts import Denied
 
-from studio_lab import type_packs
-from studio_lab.contracts import Denied
 from studio_tests import sample_type
 from studio_tests.test_certified_journey import (
     BRIEF,
@@ -195,15 +195,20 @@ def test_threshold_requires_three_passing_cases_with_both_outcomes(lab, problem)
     _refused(lab.publish(WORKFLOW, 1), 409, "type_cases_required")
 
 
-def test_three_passing_including_both_outcomes_can_qualify_with_a_fourth_failing(lab):
+def test_one_failure_blocks_confirmation_and_submission(lab):
     create(lab)
     cases = panel(lab)["cases"]
     additional = deepcopy(cases[0])
     additional.update(name="wrong-queue", expected={"queue": "wrong"})
     tested = rehearse(lab, [*cases, additional])
     assert [case["passed"] for case in tested["run"]["results"]] == [True, True, True, False]
-    assert confirm(lab, tested)["ready"]
-    assert lab.publish(WORKFLOW, 1).status_code == 200
+    assert "Every example case must pass." in tested["blockers"]
+    _refused(
+        lab["analyst"].post(f"{CASES}/confirm", json=confirmation(tested)),
+        409,
+        "type_cases_failing",
+    )
+    _refused(lab.publish(WORKFLOW, 1), 409, "type_cases_required")
 
 
 def test_confirmation_is_bound_to_revision_cases_results_and_summary(lab):
@@ -338,3 +343,71 @@ def test_logic_validation_checks_the_pinned_type_and_rule_approval(lab):
     assert response.status_code == 200, response.text
     assert not response.json()["valid"]
     assert "rule_unapproved" in {issue["code"] for issue in response.json()["issues"]}
+
+
+def test_request_key_status_and_give_up_are_scoped_to_the_caller(lab):
+    published = release(lab)
+    assert lab.activate(published["id"]).status_code == 200
+    path = "/api/submissions/by-key"
+    requester = lab["requester"]
+    key = "synthetic-request-key"
+    submit_path = f"/api/releases/{published['id']}/requests"
+    submit = {"form": {"age_minutes": "65"}, "idempotency_key": key}
+
+    assert requester.get(f"{path}/{key}").json() == {"state": "unrecorded"}
+    queued = requester.post(submit_path, json=submit)
+    assert queued.status_code == 202, queued.text
+    accepted = {"state": "accepted", "run_id": queued.json()["id"], "status": "queued"}
+    assert requester.get(f"{path}/{key}").json() == accepted
+    assert lab["analyst"].get(f"{path}/{key}").json() == {"state": "unrecorded"}
+    assert requester.post(f"{path}/give-up", json={"key": key}).json() == accepted
+
+    key = "synthetic-abandoned-key"
+    for _ in range(2):
+        assert requester.post(f"{path}/give-up", json={"key": key}).json() == {"state": "abandoned"}
+    assert requester.get(f"{path}/{key}").json() == {"state": "abandoned"}
+    assert lab["analyst"].get(f"{path}/{key}").json() == {"state": "unrecorded"}
+    _refused(
+        requester.post(submit_path, json={**submit, "idempotency_key": key}),
+        409,
+        "request_abandoned",
+    )
+
+
+def test_stored_case_damage_returns_a_named_refusal(lab):
+    create(lab)
+    rehearse(lab)
+    record = lab.studio.get("type_cases", f"{WORKFLOW}@1", TEAM)
+    record["run"]["results"] = "damaged"
+    lab.studio.put("type_cases", f"{WORKFLOW}@1", TEAM, record)
+    _refused(lab["analyst"].get(CASES, params={"revision": 1}), 409, "integrity_failed")
+
+
+def test_sdk_and_canvas_draft_share_digest_and_layout_does_not_change_summary(open_lab):
+    from workflow_studio_sdk import Client
+    from workflow_studio_sdk.contracts import Workflow
+
+    canvas = open_lab(name="canvas")
+    browser = create(canvas)
+    canvas_version = rehearse(canvas)
+    confirm(canvas, canvas_version)
+    canvas_release = canvas.publish(WORKFLOW, 1)
+    assert canvas_release.status_code == 200, canvas_release.text
+
+    code = open_lab(name="sdk")
+    sdk = Client(code["analyst"])
+    spec = {**sample_type.pinned_document(workflow_id=WORKFLOW), "name": "Ticket intake"}
+    draft = sdk.save(Workflow.model_validate(spec), 0)
+    assert draft["spec"] == browser["spec"]
+    code_version = rehearse(code)
+    confirm(code, code_version)
+    frozen = sdk.publish(WORKFLOW, 1)
+    assert frozen["digest"] == canvas_release.json()["digest"]
+
+    moved = deepcopy(draft["spec"])
+    moved["nodes"][0]["position"]["x"] += 30
+    sdk.save(moved, 1)
+    moved_version = rehearse(code, cases=code_version["cases"], revision=2)
+    confirm(code, moved_version)
+    assert moved_version["summary"] == code_version["summary"] == canvas_version["summary"]
+    assert sdk.publish(WORKFLOW, 2)["digest"] != frozen["digest"]

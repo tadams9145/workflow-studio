@@ -53,7 +53,7 @@ def audit(event, arguments):
 
 sys.addaudithook(audit)
 import httpx  # noqa: E402 - install the offline boundary before transport imports
-from eva_workflow_sdk import Client  # noqa: E402
+from workflow_studio_sdk import Client  # noqa: E402
 
 with httpx.Client(base_url=address, timeout=15, trust_env=False) as transport:
     client = Client(transport)

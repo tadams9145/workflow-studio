@@ -3,11 +3,10 @@
 import argparse
 from pathlib import Path
 
-from eva_workflow_sdk import Client, ReleaseResponse, Scenario, WorkflowBundle
-
-from studio_lab.finance_domain import business_operations as operations
-from studio_lab.finance_domain import business_workflow as workflow
-from studio_lab.finance_domain import example_dossier
+from workflow_studio_sdk import Client, ReleaseResponse, Scenario, WorkflowBundle
+from workflow_studio_server.finance_domain import business_operations as operations
+from workflow_studio_server.finance_domain import business_workflow as workflow
+from workflow_studio_server.finance_domain import example_dossier
 
 
 def _scenario(
@@ -71,8 +70,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    with args.output.open("x", encoding="utf-8") as output:
-        output.write(make_bundle().dumps())
+    make_bundle().write(args.output)
 
 
 if __name__ == "__main__":

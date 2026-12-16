@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 
 import pytest
-from eva_workflow_sdk import (
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from workflow_studio_sdk import (
     Client,
     ConnectorPack,
     FieldSpec,
@@ -17,16 +19,20 @@ from eva_workflow_sdk import (
     compatibility,
     validate,
 )
-from eva_workflow_sdk.cli import main as cli
-from eva_workflow_sdk.contracts import check_payload, digest, encoded, json_schema, loads_document
-from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from workflow_studio_sdk.cli import main as cli
+from workflow_studio_sdk.contracts import (
+    check_payload,
+    digest,
+    encoded,
+    json_schema,
+    loads_document,
+)
+from workflow_studio_server.api import create_app
+from workflow_studio_server.developer import run_bundle_tests
+from workflow_studio_server.runtime import Studio
 
 from examples.supplier_review.build_bundle import make_bundle, make_connector
 from examples.supplier_review.consumer import create_review_packet
-from studio_lab.api import create_app
-from studio_lab.developer import run_bundle_tests
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 
@@ -467,7 +473,7 @@ def test_execution_rechecks_nested_paths_if_admission_validator_fails(workspace,
                 "bad": {"source": "lookup", "field": "profile", "path": ["missing"]}
             }
     saved = client.save(spec, draft["revision"])
-    monkeypatch.setattr("studio_lab.runtime.validate", lambda *_: [])
+    monkeypatch.setattr("workflow_studio_server.runtime.validate", lambda *_: [])
     release = publish_active(client, spec["id"], saved["revision"])
     run = client.start_run(release["id"], bundle.content.workflow.example_input)
     assert run.status == "blocked" and run.result is None

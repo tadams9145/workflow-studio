@@ -1,1 +1,1 @@
-export type * from "../../packages/eva-workflow-client/src/types";
+export type * from "../../packages/workflow-studio-client/src/types";

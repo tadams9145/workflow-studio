@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest, StudioRequestError
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest, StudioRequestError
+from workflow_studio_server.api import create_app
+from workflow_studio_server.demo_identities import seed_demo
+from workflow_studio_server.runtime import Studio
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab.api import create_app
-from studio_lab.demo_identities import seed_demo
-from studio_lab.runtime import Studio
 
 ROLES = ("developer", "analyst", "release-owner", "requester", "reviewer")
 START = datetime(2026, 12, 3, 15, 0, tzinfo=UTC)
@@ -242,7 +242,7 @@ def test_api_description_covers_suspension_status_and_audit_routes(tmp_path):
     try:
         rows = {
             (row["method"], row["path"]): row
-            for row in create_app(studio).openapi()["x-eva-schema-audit"]["operations"]
+            for row in create_app(studio).openapi()["x-workflow-studio-schema-audit"]["operations"]
         }
     finally:
         studio.close()
@@ -405,7 +405,7 @@ def forget_role_table(studio: Studio) -> None:
 
 
 def test_role_records_seeded_by_an_earlier_version_are_upgraded(tmp_path):
-    from studio_lab.demo_identities import PERMISSIONS
+    from workflow_studio_server.demo_identities import PERMISSIONS
 
     earlier = {
         "developer": ["read", "submit"],
@@ -483,7 +483,7 @@ def test_a_release_without_verifiable_governance_is_listed_without_a_status(tmp_
 
 
 def test_role_upgrade_runs_once_and_never_restores_revoked_rights(tmp_path):
-    from studio_lab.demo_identities import PERMISSIONS
+    from workflow_studio_server.demo_identities import PERMISSIONS
 
     studio = Studio(tmp_path / "once.sqlite")
     studio.put(
@@ -548,7 +548,7 @@ def test_a_malformed_governance_record_is_refused_everywhere(tmp_path):
         space["release-owner"].client.activate(release_id)
         accepted = space["requester"].client.submit_run(release_id, inputs, key="malformed-0001")
         record = space.studio.get("release_governance", release_id, "lab")
-        space.studio.put("release_governance", release_id, "lab", {**record, "status": "retired"})
+        space.studio.put("release_governance", release_id, "lab", {**record, "status": "withdrawn"})
 
         listed = space["requester"].get("/api/releases")
         assert listed.status_code == 200, listed.text
@@ -568,7 +568,7 @@ def test_a_malformed_governance_record_is_refused_everywhere(tmp_path):
         for action in ("activate", "quarantine", "restore"):
             response = space["release-owner"].post(f"/api/releases/{release_id}/{action}")
             assert (response.status_code, response.json()["code"]) == (409, "release_inactive")
-        assert space.studio.get("release_governance", release_id, "lab")["status"] == "retired"
+        assert space.studio.get("release_governance", release_id, "lab")["status"] == "withdrawn"
 
 
 def test_an_exact_retry_must_match_the_release_its_run_was_accepted_against(tmp_path):
@@ -590,8 +590,9 @@ def test_an_exact_retry_must_match_the_release_its_run_was_accepted_against(tmp_
 
 @pytest.mark.parametrize("replaced", ["stored", "bound"])
 def test_an_exact_finance_retry_requires_the_pin_its_run_was_bound_to(tmp_path, replaced):
-    from studio_lab import finance, pricing_demo
-    from studio_lab.finance_models import CaseUpdate
+    from workflow_studio_server import finance, pricing_demo
+    from workflow_studio_server.finance_models import CaseUpdate
+
     from studio_tests.test_review_status import pricing_release
 
     with ExitStack() as stack:
@@ -627,8 +628,9 @@ def test_an_exact_finance_retry_requires_the_pin_its_run_was_bound_to(tmp_path, 
 
 
 def test_a_finance_run_that_lost_its_binding_is_not_returned_on_a_retry(tmp_path):
-    from studio_lab import finance, pricing_demo
-    from studio_lab.finance_models import CaseUpdate
+    from workflow_studio_server import finance, pricing_demo
+    from workflow_studio_server.finance_models import CaseUpdate
+
     from studio_tests.test_review_status import pricing_release
 
     with ExitStack() as stack:
@@ -654,8 +656,8 @@ def test_a_finance_run_that_lost_its_binding_is_not_returned_on_a_retry(tmp_path
 
 
 def test_a_role_table_record_no_version_wrote_is_refused(tmp_path):
-    from studio_lab.contracts import Denied
-    from studio_lab.demo_identities import seed_local_roles
+    from workflow_studio_server.contracts import Denied
+    from workflow_studio_server.demo_identities import seed_local_roles
 
     with ExitStack() as stack:
         space = workspace(tmp_path, stack, "role-table-zero")

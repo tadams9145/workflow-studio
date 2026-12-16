@@ -8,14 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import certified_types as types
-from eva_workflow_sdk import validation as sdk_validation
-from eva_workflow_sdk.bundles import BundleContent, WorkflowBundle
-from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable
-from eva_workflow_sdk.contracts import ReleaseMaterial, Wire, Workflow, digest
+from workflow_studio_sdk import certified_types as types
+from workflow_studio_sdk import validation as sdk_validation
+from workflow_studio_sdk.bundles import BundleContent, WorkflowBundle
+from workflow_studio_sdk.certified_types import CertifiedType, TypeUnavailable
+from workflow_studio_sdk.contracts import ReleaseMaterial, Wire, Workflow, digest
+from workflow_studio_server import fixtures, pricing_demo, pricing_validation, type_packs
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import fixtures, pricing_demo, pricing_validation, type_packs
 from studio_tests import sample_type
 from studio_tests import test_pricing_validation as pricing_tests
 
@@ -99,7 +99,8 @@ def test_the_generic_check_agrees_exactly_with_the_pricing_check(name, include_s
     assert expected and _dumped(types.structure(spec, PRICING)) == expected
 
 
-@pytest.mark.parametrize("kind", ["logic", "subworkflow", "extension"])
+# The subworkflow and extension blocks went with lane 7A (BU-06).
+@pytest.mark.parametrize("kind", ["logic"])
 def test_custom_blocks_are_refused_exactly_as_the_pricing_check_refuses_them(kind):
     extra = pricing_demo.Node.model_construct(**pricing_tests._extra_block(kind)["nodes"][-1])
     base = pricing_demo.workflow()
@@ -435,7 +436,7 @@ def _recorded(name: str, include_summary: bool) -> tuple[Workflow, list[dict[str
 def test_the_server_check_still_answers_each_refused_change_in_the_recorded_words(
     name, include_summary
 ):
-    from studio_lab.validation import validate as server_validate
+    from workflow_studio_server.validation import validate as server_validate
 
     spec, recorded = _recorded(name, include_summary)
     assert recorded and _dumped(server_validate(spec, pricing_tests.CATALOG)) == recorded
@@ -583,7 +584,9 @@ def test_the_sdk_ships_every_type_that_reserves_a_workflow_id_without_the_studio
     types._shipped.cache_clear()
     with monkeypatch.context() as without_studio:
         # An SDK installed on its own has no Studio to read the definitions from.
-        for name in [name for name in sys.modules if name.split(".")[0] == "studio_lab"]:
+        for name in [
+            name for name in sys.modules if name.split(".")[0] == "workflow_studio_server"
+        ]:
             without_studio.setitem(sys.modules, name, None)
         shipped = {kind.workflow_id: kind.pin() for kind in types.builtin()}
     assert shipped == offered

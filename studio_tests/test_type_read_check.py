@@ -5,9 +5,9 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from workflow_studio_server import type_packs
+from workflow_studio_server.contracts import Denied
 
-from studio_lab import type_packs
-from studio_lab.contracts import Denied
 from studio_tests import sample_type
 from studio_tests import test_certified_journey as journey
 from studio_tests import test_pricing_runtime as pricing_runtime
@@ -69,5 +69,5 @@ def test_the_read_check_is_skipped_for_the_pricing_review(tmp_path, monkeypatch)
             raise AssertionError("The Finance checks cover the pricing review.")
 
         offer(monkeypatch)
-        monkeypatch.setattr(type_packs, "get", lambda _: replace(pricing, authorize=refuse))
+        monkeypatch.setattr(type_packs, "get", lambda *_args: replace(pricing, authorize=refuse))
         service.type_read_check("lab", "reviewer", service.release("lab", release["id"]))

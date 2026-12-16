@@ -73,7 +73,7 @@ def main() -> None:
         children.append(child)
         return child
 
-    with tempfile.TemporaryDirectory(prefix="eva-finance-launcher-check-") as directory:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-finance-launcher-check-") as directory:
         root = Path(directory)
         studio_stop, desk_stop = root / "studio-stop", root / "desk-stop"
         studio = helper(launch, "Studio", 8843, studio_stop)

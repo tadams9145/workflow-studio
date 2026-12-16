@@ -198,11 +198,11 @@ const server = createServer(async (request, response) => {
   }
 });
 
-const workspace = await mkdtemp(join(tmpdir(), "eva-sdk-examples-"));
+const workspace = await mkdtemp(join(tmpdir(), "workflow-studio-sdk-examples-"));
 try {
-  const org = join(workspace, "node_modules", "@eva");
+  const org = join(workspace, "node_modules", "@workflow-studio");
   await mkdir(org, { recursive: true });
-  await symlink(tsPackage, join(org, "workflow-client"), "dir");
+  await symlink(tsPackage, join(org, "client"), "dir");
   await writeFile(join(workspace, "inputs.json"), JSON.stringify(inputs));
   await writeFile(
     join(workspace, `${draft.spec.id}.json`),
@@ -251,9 +251,9 @@ try {
   await once(server, "listening");
   const env = {
     PATH: process.env.PATH,
-    EVA_STUDIO_URL: `http://127.0.0.1:${server.address().port}`,
-    EVA_FIXTURE_ACCESS_CODE: code,
-    EVA_REQUEST_KEY: key,
+    STUDIO_URL: `http://127.0.0.1:${server.address().port}`,
+    STUDIO_FIXTURE_ACCESS_CODE: code,
+    STUDIO_REQUEST_KEY: key,
   };
   const common = ["GET /api/session", "POST /api/session/identity"];
   const cases = [

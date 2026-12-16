@@ -1,4 +1,0 @@
-
-> eva-workflow-studio-ui@0.1.0 typecheck
-> tsc -b
-

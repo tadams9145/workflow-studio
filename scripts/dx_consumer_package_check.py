@@ -36,13 +36,13 @@ def main() -> None:
         parser.error("Supply an unused loopback port from 1024 through 65535.")
 
     artifacts = args.artifacts.resolve()
-    core = artifacts / f"eva_workflow_sdk-{version}-py3-none-any.whl"
-    dev = artifacts / f"eva_workflow_dev-{version}-py3-none-any.whl"
-    ts = artifacts / f"eva-workflow-client-{version}.tgz"
+    core = artifacts / f"workflow_studio_sdk-{version}-py3-none-any.whl"
+    dev = artifacts / f"workflow_studio_server-{version}-py3-none-any.whl"
+    ts = artifacts / f"workflow-studio-client-{version}.tgz"
     if not all(path.is_file() for path in (core, dev, ts)):
         parser.error("The SDK wheel, runtime wheel and TypeScript tarball must be present.")
 
-    with tempfile.TemporaryDirectory(prefix="eva-dx-installed-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-dx-installed-") as scratch:
         directory = Path(scratch)
         environment = {
             "PATH": os.environ["PATH"],
@@ -54,7 +54,7 @@ def main() -> None:
         }
         venv = directory / "env"
         python = venv / "bin/python"
-        cli = venv / "bin/eva-workflow"
+        cli = venv / "bin/workflow-studio"
         uv = ["uv", "--cache-dir", str(directory / "uv-cache")]
 
         def run(label: str, arguments: list[str], stdin: str | None = None) -> str:
@@ -78,7 +78,7 @@ def main() -> None:
                 str(dev),
             ],
         )
-        provided = {"eva-workflow-sdk": version, "eva-workflow-dev": version}
+        provided = {"workflow-studio-sdk": version, "workflow-studio-server": version}
         dependencies = copy_dependencies(
             venv, wheel_requirements(core) + wheel_requirements(dev), provided
         )
@@ -110,7 +110,7 @@ def main() -> None:
         if args.asgi:
             report = verify("asgi", {})
         else:
-            with studio(cli, args.port, workspace, environment) as (origin, codes):
+            with studio(cli, args.port, workspace, environment, version=version) as (origin, codes):
                 report = verify(origin, codes)
         print(
             json.dumps(

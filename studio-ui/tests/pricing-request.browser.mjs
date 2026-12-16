@@ -87,10 +87,32 @@ await browserTest(async (newPage) => {
     .getByRole("alert")
     .filter({ hasText: "acknowledgement" })
     .waitFor();
+  // BU-13: the pricing form follows the typed forms' rules. The request with no answer is kept
+  // with its keys across a reload, comes back with only the same request offered, and its
+  // retry registers no second case.
+  requester.page.once("dialog", (dialog) => void dialog.accept());
+  await requester.page.reload();
+  await form
+    .getByText(
+      "This request was sent before the page was reloaded, and its answer was not seen. Retry the same request to recover its status, or check Run history.",
+    )
+    .waitFor();
+  assert.equal(await form.getByLabel("Requested price (USD)").isDisabled(), true);
+  assert.equal(
+    await form.getByRole("button", { name: "Submit pricing request" }).count(),
+    0,
+  );
+  await form.getByRole("button", { name: "Stop waiting for this request" }).waitFor();
   await form.getByRole("button", { name: "Retry same request" }).click();
   await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
   assert.deepEqual(submissions[0], submissions[1]);
   assert.equal(registrations.length, 1);
+  assert.equal(
+    await requester.page.evaluate(() =>
+      sessionStorage.getItem("workflow-studio.unanswered-requests.v1"),
+    ),
+    null,
+  );
 
   const readonly = await newPage("requester", ["read", "submit"], respond);
   await readonly.page.goto(`${origin}/#/reviews/${reviewId(1)}`);

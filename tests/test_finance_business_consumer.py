@@ -25,10 +25,6 @@ from types import ModuleType
 from typing import Any, cast
 
 import httpx
-from eva_workflow_sdk import Client, DecisionRequest, ReleaseContract, StudioRequestError
-from eva_workflow_sdk.bundles import WorkflowBundle
-from eva_workflow_sdk.codegen import generate_client
-from eva_workflow_sdk.release_comparison import compare_releases
 from fastapi.testclient import TestClient
 from test_finance_consumer_journey import (
     Desk,
@@ -39,9 +35,12 @@ from test_finance_consumer_journey import (
     load_packaged_host,
     success,
 )
-
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
+from workflow_studio_sdk import Client, DecisionRequest, ReleaseContract, StudioRequestError
+from workflow_studio_sdk.bundles import WorkflowBundle
+from workflow_studio_sdk.codegen import generate_client
+from workflow_studio_sdk.release_comparison import compare_releases
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
 type Object = dict[str, Any]
 type LineAnswer = tuple[str, str | None, bool | None, bool | None]
@@ -124,8 +123,8 @@ def generated_python(project: Path, contract: ReleaseContract, *, verify: bool =
 
 def installed_versions() -> dict[str, str]:
     packages = {
-        "eva-workflow-sdk": "eva_workflow_sdk",
-        "eva-workflow-dev": "studio_lab",
+        "workflow-studio-sdk": "workflow_studio_sdk",
+        "workflow-studio-server": "workflow_studio_server",
         "eva-finance-desk": "finance_desk.app",
     }
     prefix = Path(sys.prefix).resolve()
@@ -205,7 +204,7 @@ class Harness:
 
     def finance(self, role: str = "author") -> Any:
         # The legacy package runs this file too and has no FinanceClient.
-        from eva_workflow_sdk import FinanceClient
+        from workflow_studio_sdk import FinanceClient
 
         return FinanceClient(self.sdk(role))
 
@@ -1008,8 +1007,8 @@ def schema_corpus(example: Object) -> dict[str, tuple[str, bool]]:
 NODE_PROBE = """
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
-import { Client, FinanceClient } from "@eva/workflow-client";
-import { parseWireJson } from "./node_modules/@eva/workflow-client/dist/canonical.js";
+import { Client, FinanceClient } from "@workflow-studio/client";
+import { parseWireJson } from "./node_modules/@workflow-studio/client/dist/canonical.js";
 import { bind, manifest } from "./compiled/workflow.js";
 const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const read = async () => JSON.parse((await lines.next()).value);

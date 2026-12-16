@@ -3,12 +3,12 @@
 from dataclasses import replace
 
 import pytest
-from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable
-from eva_workflow_sdk.contracts import Workflow
+from workflow_studio_sdk.certified_types import CertifiedType, TypeUnavailable
+from workflow_studio_sdk.contracts import Workflow
+from workflow_studio_server import pricing_demo, type_packs
+from workflow_studio_server.fixtures import template
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import pricing_demo, type_packs
-from studio_lab.fixtures import template
 from studio_tests import sample_type
 from studio_tests import test_pricing_runtime as pricing_runtime
 
@@ -26,8 +26,9 @@ def test_other_workflows_belong_to_no_certified_type():
 
 
 def test_every_pack_module_is_offered_once_and_an_unknown_type_is_not():
-    offered = [pack.descriptor.id for pack in type_packs.packs()]
-    assert len(set(offered)) == len(offered) and "pricing-review" in offered
+    # A type may be offered at more than one version (pricing review 1 and 2), each once.
+    offered = [(pack.descriptor.id, pack.descriptor.version) for pack in type_packs.packs()]
+    assert len(set(offered)) == len(offered) and ("pricing-review", 1) in offered
     pricing = type_packs.get("pricing-review")
     assert type_packs.pinned(pricing.descriptor.pin()) is pricing
     assert type_packs.pinned(sample_type.TYPE.pin()) is None

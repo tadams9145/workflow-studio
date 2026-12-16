@@ -10,9 +10,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, cast
 
-from eva_workflow_sdk import Client, StudioRequestError, generate_client
-from eva_workflow_sdk.release_contract import ReleaseContract
 from offline_packages import install_typescript_tarball
+from workflow_studio_sdk import Client, StudioRequestError, generate_client
+from workflow_studio_sdk.release_contract import ReleaseContract
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,10 +54,10 @@ def main() -> None:
             results[name] = True
         except StudioRequestError:
             results[name] = False
-    with tempfile.TemporaryDirectory(prefix="eva-finance-typescript-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-finance-typescript-") as scratch:
         directory = Path(scratch)
         package = install_typescript_tarball(
-            project / "eva-workflow-client-0.8.1.tgz", directory, "0.8.1"
+            project / "workflow-studio-client-0.8.1.tgz", directory, "0.8.1"
         )
         (directory / "package.json").write_text('{"type":"module"}\n')
         shutil.copyfile(typescript_source, directory / "workflow.ts")
@@ -82,8 +82,8 @@ def main() -> None:
         script = directory / "check.mjs"
         script.write_text("""import { readFileSync } from "node:fs";
 import { bind } from "./compiled/workflow.js";
-import { Client } from "@eva/workflow-client";
-import { parseWireJson } from "./node_modules/@eva/workflow-client/dist/canonical.js";
+import { Client } from "@workflow-studio/client";
+import { parseWireJson } from "./node_modules/@workflow-studio/client/dist/canonical.js";
 let calls = 0;
 const bound = bind(new Client(async () => { calls++; throw Error("Unexpected transport call"); }));
 const results = {};

@@ -5,10 +5,9 @@ import json
 from copy import deepcopy
 
 import pytest
-
-from studio_lab.logic_assistance import OfflineProvider, import_candidate
-from studio_lab.logic_engine import evaluate_definition
-from studio_lab.logic_engine import test_definition as check_examples
+from workflow_studio_server.logic_assistance import import_candidate
+from workflow_studio_server.logic_engine import evaluate_definition
+from workflow_studio_server.logic_engine import test_definition as check_examples
 
 
 def base():
@@ -16,8 +15,8 @@ def base():
         "id": "routing-scale",
         "label": "Routing scale",
         "description": "",
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": [{"name": "age", "type": "integer"}],
         "output_fields": [{"name": "remaining", "type": "integer"}],
@@ -127,19 +126,6 @@ def test_csv_and_json_preview_typed_rows_and_conflicting_keys():
         import_candidate(d, "json_table", '[{"id":"a","Age":5,"Age":7,"Queue":"x"}]', m)["proposal"]
         is None
     )
-
-
-def test_provider_is_deterministic_never_changes_tests_and_requires_author_choice():
-    d = base()
-    provider = OfflineProvider()
-    a = provider.propose(d, "Set literal to 45", "target")
-    assert a == provider.propose(d, "Set literal to 45", "target")
-    assert a["status"] == "ready" and a["questions"] and a["provider"] == "offline-fixture/1"
-    assert a["proposal"]["cases"] == d["cases"] and d["derived"][0]["expr"]["value"] == 60
-    assert evaluate_definition(a["proposal"], {"age": 5})["outputs"] == {"remaining": 45}
-    assert not check_examples(a["proposal"])["passed"]
-    unresolved = provider.propose(d, "Improve it", "target")
-    assert unresolved["questions"] and unresolved["proposal"] is None
 
 
 @pytest.mark.parametrize("source", ["=IF(A1=B1,1,0)", "=IF(IF(TRUE,A1,B1)>B1,1,0)"])

@@ -1,7 +1,0 @@
-
-  ...0gp/T/eva-finance-ui-6sv3f0z2/tests/business-component.test.cjs   1.4mb ⚠️
-  ...k9lhsr0000gp/T/eva-finance-ui-6sv3f0z2/tests/component.test.cjs   1.4mb ⚠️
-  ...k9lhsr0000gp/T/eva-finance-ui-6sv3f0z2/tests/desk-read.test.cjs  72.9kb
-  ...hsr0000gp/T/eva-finance-ui-6sv3f0z2/tests/presentation.test.cjs   8.9kb
-
-⚡ Done in 252ms

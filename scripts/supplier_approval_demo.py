@@ -8,22 +8,22 @@ from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from studio_lab.offline import install_guard
+from workflow_studio_server.offline import install_guard
 
 attempts = install_guard()
 
 
 def demonstrate() -> dict[str, Any]:
-    from eva_workflow_sdk import Client, StudioRequestError
-    from eva_workflow_sdk.client import Transport
     from fastapi.testclient import TestClient
+    from workflow_studio_sdk import Client, StudioRequestError
+    from workflow_studio_sdk.client import Transport
+    from workflow_studio_server.api import create_app
+    from workflow_studio_server.developer import run_bundle_tests
+    from workflow_studio_server.runtime import Studio
 
     from examples.supplier_approval.build_bundle import make_bundle
     from examples.supplier_approval.consumer import SupplierApproval
     from examples.supplier_review.build_bundle import make_bundle as legacy_bundle
-    from studio_lab.api import create_app
-    from studio_lab.developer import run_bundle_tests
-    from studio_lab.runtime import Studio
 
     def identities() -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
         codes = {
@@ -35,7 +35,7 @@ def demonstrate() -> dict[str, Any]:
     bundle = make_bundle()
     scenarios = run_bundle_tests(bundle)
     assert scenarios["passed"]
-    with TemporaryDirectory(prefix="eva-supplier-approval-") as directory:
+    with TemporaryDirectory(prefix="workflow-studio-supplier-approval-") as directory:
         database = Path(directory) / "supplier.sqlite"
         codes, access = identities()
         service = Studio(database)

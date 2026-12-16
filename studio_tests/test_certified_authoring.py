@@ -3,15 +3,15 @@
 from contextlib import ExitStack
 
 import pytest
-from eva_workflow_sdk import Client, StudioRequestError
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, StudioRequestError
+from workflow_studio_server import pricing_demo, type_packs
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import Workflow
+from workflow_studio_server.demo_identities import PERMISSIONS, seed_demo
+from workflow_studio_server.runtime import Studio
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import pricing_demo, type_packs
-from studio_lab.api import create_app
-from studio_lab.contracts import Workflow
-from studio_lab.demo_identities import PERMISSIONS, seed_demo
-from studio_lab.runtime import Studio
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.test_pricing_hosted import ANALYST, DEVELOPER, NOBODY, api_routes
 from studio_tests.test_pricing_hosted import studio as hosted_studio  # noqa: F401
@@ -230,7 +230,7 @@ def test_hosted_developer_with_a_releasing_role_can_do_nothing(hosted_studio):  
 
 
 def test_suspending_a_version_is_not_a_release_power_that_excludes_building():
-    from studio_lab import entra
+    from workflow_studio_server import entra
 
     # Approving tools and activating keep builders out; suspending a version does not.
     assert "manage_releases" not in entra._RELEASING

@@ -1,8 +1,0 @@
-{
-  "verified_at": "2026-11-10T22:18:02.689762+00:00",
-  "source_archive_sha256": "2fb2581622ec413890aa453fda27e32c92b1463d6ebafc626047ecb0923724a8",
-  "source_archive_files": 105,
-  "loopback_port_8787_closed": true,
-  "browser_report": "passed",
-  "export_and_host_check": "passed"
-}

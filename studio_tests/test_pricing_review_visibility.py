@@ -1,10 +1,10 @@
 """Pricing-view access follows the viewer's current Finance division grant."""
 
 from fastapi.testclient import TestClient
+from workflow_studio_server import demo_identities, pricing_demo
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import demo_identities, pricing_demo
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.security_fixtures import enroll_test_principal
 

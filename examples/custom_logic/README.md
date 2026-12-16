@@ -21,7 +21,7 @@ expectations, supplies reasons for changed cases and adopts v2 only in Ticket in
 
 From this checkout, use a prepared local Python environment with the runtime’s
 dependencies, Node 24, the workspace TypeScript compiler, and a built SDK
-artifact directory containing both 0.10.0 wheels, the 0.10.0 npm tarball and
+artifact directory containing the SDK and server 1.0.0 wheels, the 1.0.0 npm tarball and
 `SHA256SUMS`. Choose a free loopback port before running the rehearsal.
 
 ```sh
@@ -32,20 +32,22 @@ artifact directory containing both 0.10.0 wheels, the 0.10.0 npm tarball and
 The script verifies the archive checksums, physically installs the local packages
 outside the checkout and starts a temporary Studio process on that port. It
 downloads the projects exposed by Studio’s Integration Workbench endpoint and
-runs the downloaded files without edits. The synthetic identities are passed on
-standard input. The script stops Studio and verifies that the port is free.
+runs the downloaded files without edits. A developer submits each version,
+a release owner activates it, a requester submits inputs and a reviewer decides
+the review. Each role signs in separately with its synthetic code. The script
+passes codes on standard input, stops Studio and verifies that the port is free.
 
 The report records the SHA-256 of every downloaded file, release and definition
 digests, run IDs and outcomes. Each generated worker persists the release,
 request key, input and server run ID. The intake v2 check drops an actual 202
-acknowledgement after acceptance, restarts the consumer, and replays the original
-intent. The server admits one run, and repeated consumption records one local
+acknowledgement after acceptance, restarts the consumer and recovers the original
+run by key. The server admits one run, and repeated consumption records one local
 effect. The same projects also exercise independent approval, rejection,
 inspection and the Division failure.
 
 ### Run a downloaded project
 
-In Studio, open **Ticket intake**, select its published version in **Integrate
+In Studio, open **Ticket intake**, select its active version in **Integrate
 this workflow**, and choose a project language. **View generated example** shows
 the same worker and workflow source included in **Download project**. Keep each
 release's files and SQLite database in its own directory.
@@ -56,7 +58,7 @@ release's files and SQLite database in its own directory.
    run the Python commands below. For TypeScript, use `node worker.mjs` in place
    of `python worker.py` after installing the local npm tarball. Replace
    `http://127.0.0.1:18876` with the running Studio origin. Supply the current
-   synthetic author code on standard input for each command.
+   synthetic requester code on standard input for each command.
 
    ```sh
    python worker.py --origin http://127.0.0.1:18876 --database worker.sqlite submit --key intake-approve-01 --input unseen.json
@@ -65,7 +67,7 @@ release's files and SQLite database in its own directory.
 
 3. The worker reports `awaiting_review` and the run ID. Sign into Studio as the
    independent reviewer, open that run's review, and approve the exact fields
-   with a reason. Sign in again as author and run the following twice. The
+   with a reason. Use the requester code to run the following twice. The
    first consumption records the approved result in the local worker database.
    The second reports `effect_recorded: false` for the same run ID.
 
@@ -74,39 +76,36 @@ release's files and SQLite database in its own directory.
    ```
 
 4. Submit the same input with a distinct key, `intake-reject-01`. Reject that
-   run as reviewer and then inspect or consume as author. The original
+   run as reviewer and then inspect or consume as requester. The original
    rejected run remains inspectable and records no local effect.
 5. If a submission returns `unknown`, preserve the generated project's
-   SQLite database. Use `inspect --key intake-approve-01` to check the local
-   record, check Studio Run history and then use
-   `replay --key intake-approve-01` for that original intent. The project
-   reuses the persisted release, input and request key.
+   SQLite database. With the same requester and origin, use
+   `recover --key intake-approve-01` to look up the accepted run. If the
+   outcome remains unknown, `replay --key intake-approve-01` checks again and
+   can resend the saved intent under the original key.
 
-Add `--dependencies` to the package rehearsal to exercise the pinned child,
-the bounded signed-integer WebAssembly extension and the local synthetic write.
-The disposable test server drops the selected synthetic adapter acknowledgements
-after the real local ledger commits. The original author uses the reconciliation
-endpoint, and the rehearsal checks the original ledger keys after shutdown.
 Add `--retain-projects /absolute/path/to/new-directory` to keep each exact
 download, its ZIP and the file hashes.
 
 ### Preview the seeded workflows in Studio
 
 From the checkout root, use `preview.py` with the UI build you intend to
-review. The script requires a new database path and an unused loopback port,
-and prints the published release IDs for that database.
+review. Configure a [local store signing key](../../docs/security/store-key-provider.md)
+and keep it available when reopening this database. The script requires a new
+database path and an unused loopback port. It prints the active release IDs.
 
 ```sh
-preview_dir=$(mktemp -d /tmp/eva-logic-preview.XXXXXX)
+preview_dir=$(mktemp -d /tmp/workflow-studio-logic-preview.XXXXXX)
 PYTHONPATH="$PWD" .venv/bin/python examples/custom_logic/preview.py \
   --ui-directory /absolute/path/to/final/ui --port 18877 \
   --database "$preview_dir/studio.sqlite" --upgrade-intake
 ```
 
 Open [Studio preview](http://127.0.0.1:18877) after the terminal reports it is
-listening. Use its current synthetic author and reviewer codes. Press Ctrl-C
-when you finish. Omit `--upgrade-intake` to start with intake v1 and try explicit
-adoption yourself. Add `--seed-only` to create the database without listening.
+listening. Use the developer code to inspect the Python-authored drafts in
+Builder. Use the requester and reviewer codes for separate submissions and
+decisions. Press Ctrl-C when you finish. Omit `--upgrade-intake` to start with
+intake v1. Add `--seed-only` to create the database without listening.
 
 Each newly seeded database has its own release IDs. Use the IDs printed for
 that specific database when selecting versions or reopening a generated project.
@@ -116,7 +115,7 @@ Existing release and run IDs remain valid, and the restarted server prints new
 synthetic access codes.
 
 ```sh
-.venv/bin/python -m studio_lab.server --review-fixtures \
+.venv/bin/python -m workflow_studio_server.server --review-fixtures \
   --ui-directory /absolute/path/to/final/ui --port 18877 \
   --database "$preview_dir/studio.sqlite"
 ```

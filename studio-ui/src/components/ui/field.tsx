@@ -35,6 +35,7 @@ export function Field({
 export function Choice({
   value,
   onChange,
+  onOpenChange,
   items,
   label,
   placeholder = "Select…",
@@ -45,6 +46,7 @@ export function Choice({
 }: {
   value: string;
   onChange: (value: string) => void;
+  onOpenChange?: (open: boolean) => void;
   items: { value: string; label: string }[];
   label: string;
   placeholder?: string;
@@ -56,7 +58,12 @@ export function Choice({
   describedBy?: string;
 }) {
   return (
-    <SelectRoot value={value} onValueChange={onChange} disabled={disabled}>
+    <SelectRoot
+      value={value}
+      onValueChange={onChange}
+      onOpenChange={onOpenChange}
+      disabled={disabled}
+    >
       <SelectTrigger
         aria-label={label}
         aria-required={required ? "true" : undefined}

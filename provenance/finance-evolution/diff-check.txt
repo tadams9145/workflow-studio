@@ -1,2 +1,0 @@
-Whole staged-tree git diff --check returned exit 2: trailing whitespace in unchanged upstream Radix license comments inside the exact built JavaScript and in preserved pytest failure output. Tested asset and raw failure evidence bytes were retained.
-Source/documentation check excluding provenance/finance-evolution returned exit 0 with no output.

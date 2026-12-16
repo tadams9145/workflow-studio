@@ -3,9 +3,9 @@
 from pathlib import Path
 
 import pytest
-from eva_workflow_sdk.certified_types import builtin
+from workflow_studio_sdk.certified_types import builtin
+from workflow_studio_server import type_packs
 
-from studio_lab import type_packs
 from studio_tests.test_pricing_runtime import _studio
 from studio_tests.test_type_parity import ROWS
 

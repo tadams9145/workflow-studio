@@ -1,38 +1,28 @@
-[project]
-name = "eva-force-backend-fixture"
-version = "0.1.0"
-description = "Disconnected synthetic EVA Force backend"
-requires-python = ">=3.12,<3.13"
-dependencies = ["langgraph==1.2.20","langchain-core==1.7.6","langsmith==0.14.17","pydantic==2.14.3"]
-[project.optional-dependencies]
-trusted = ["fastapi==0.162.0"]
-hosted = [
-    "uvicorn==0.55.0",
-]
+# The workspace only (06-SPECS section 12, AR-17): no project of its own. The server package
+# holds what the Studio needs; its `hosted` and `postgres` extras add the server and the driver.
 [dependency-groups]
-dev = ["eva-workflow-sdk==0.10.0", "eva-workflow-dev==0.10.0", "eva-finance-desk==0.3.1", "httpx==0.28.1","pytest==9.2.0","pytest-asyncio==1.4.1.post1","ruff","mypy"]
-[build-system]
-requires = ["uv_build==0.11.16"]
-build-backend = "uv_build"
-[tool.uv.build-backend]
-module-name = "eva_force"
+dev = ["workflow-studio-sdk==1.0.0", "workflow-studio-server[hosted]==1.0.0", "eva-finance-desk==0.3.1", "workflow-studio-synthetic==1.0.0", "httpx==0.28.1","pytest==9.2.0","pytest-asyncio==1.4.1.post1","ruff","mypy"]
 [tool.uv]
 default-groups = ["dev"]
 [tool.ruff]
 line-length = 100
+# Never read the protected inventory, even when a path is given explicitly (WK-10).
+extend-exclude = ["source-of-truth/AZURE_INVENTORY.md"]
+force-exclude = true
 [tool.ruff.lint]
 select = ["E4","E7","E9","F","I","B","UP"]
 [tool.mypy]
 strict = true
-files = ["src", "qualification"]
+files = ["packages/workflow-studio-server/src/workflow_studio_server", "packages/workflow-studio-sdk/src/workflow_studio_sdk", "packages/workflow-studio-synthetic/src/workflow_studio_synthetic"]
 [tool.pytest.ini_options]
-pythonpath = [".", "apps/finance-review-desk/backend"]
+pythonpath = [".", "apps/finance-review-desk/backend", "packages/workflow-studio-server/src", "packages/workflow-studio-synthetic/src"]
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.uv.workspace]
-members = ["packages/eva-workflow-sdk", "packages/eva-workflow-dev", "apps/finance-review-desk/backend"]
+members = ["packages/workflow-studio-sdk", "packages/workflow-studio-server", "apps/finance-review-desk/backend", "packages/workflow-studio-synthetic"]
 
 [tool.uv.sources]
-eva-workflow-sdk = { workspace = true }
-eva-workflow-dev = { workspace = true }
+workflow-studio-sdk = { workspace = true }
+workflow-studio-server = { workspace = true }
 eva-finance-desk = { workspace = true }
+workflow-studio-synthetic = { workspace = true }

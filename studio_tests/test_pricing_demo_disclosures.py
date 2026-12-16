@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
+
 from scripts.build_api_docs import HTML
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,6 +19,6 @@ def test_studio_identifies_simulated_data_model_sources_and_storage(tmp_path):
         studio.close()
     assert "Workflow Studio" in (ROOT / "studio-ui/index.html").read_text()
     assert "Workflow Studio" in HTML
-    disclosures = (ROOT / "docs/demo-simulated.md").read_text().lower()
+    disclosures = (ROOT / "docs/DEMO.md").read_text().lower()
     for term in ("scripted", "sap", "synthetic", "sqlite", "replica", "restart", "local studio"):
         assert term in disclosures

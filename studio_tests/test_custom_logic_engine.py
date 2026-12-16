@@ -2,15 +2,14 @@ from copy import deepcopy
 from decimal import ROUND_DOWN, Rounded, localcontext
 
 import pytest
-from eva_workflow_sdk.contracts import encoded
-
-from studio_lab.logic_engine import (
+from workflow_studio_sdk.contracts import encoded
+from workflow_studio_server.logic_engine import (
     analyze_table,
     evaluate_definition,
     parse_expression,
     validate_definition,
 )
-from studio_lab.logic_engine import (
+from workflow_studio_server.logic_engine import (
     test_definition as run_cases,
 )
 
@@ -23,8 +22,8 @@ def definition(source="0", *, inputs=None, kind="integer"):
         "id": "logic-test",
         "label": "Logic test",
         "description": "",
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": inputs or [],
         "output_fields": [output],
@@ -299,7 +298,7 @@ def test_error_expectations_do_not_credit_selected_row_coverage():
 
 def test_invalid_and_unavailable_definitions_do_not_execute():
     future = definition("true")
-    future["evaluator"] = "eva.eval/123"
+    future["evaluator"] = "workflow-studio.eval/123"
     assert validate_definition(future) == []
     assert evaluate_definition(future, {})["code"] == "unsupported_evaluator"
     assert analyze_table(future)["status"] == "inconclusive"

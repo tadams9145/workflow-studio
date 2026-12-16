@@ -5,17 +5,17 @@ from contextlib import closing
 from dataclasses import replace
 
 import pytest
-from eva_workflow_sdk import validation as sdk_validation
-from eva_workflow_sdk.certified_types import CertifiedType
-from eva_workflow_sdk.logic_contract import FrozenLogic
+from workflow_studio_sdk import validation as sdk_validation
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_sdk.logic_contract import FrozenLogic
+from workflow_studio_server import custom_logic, pricing_demo, pricing_validation, type_packs
+from workflow_studio_server import validation as server_validation
+from workflow_studio_server.contracts import Denied, Operation
+from workflow_studio_server.demo_identities import seed_demo
+from workflow_studio_server.packs import pricing as pricing_pack
+from workflow_studio_server.row_auth import disposable_store_key
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import custom_logic, pricing_demo, pricing_validation, type_packs
-from studio_lab import validation as server_validation
-from studio_lab.contracts import Denied, Operation
-from studio_lab.demo_identities import seed_demo
-from studio_lab.packs import pricing as pricing_pack
-from studio_lab.row_auth import disposable_store_key
-from studio_lab.runtime import Studio
 from studio_tests import sample_type
 from studio_tests import test_pricing_validation as pricing_tests
 

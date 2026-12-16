@@ -2,13 +2,12 @@
 
 import json
 
-from eva_workflow_sdk import WorkflowBundle
-from eva_workflow_sdk.bundles import Scenario
-from eva_workflow_sdk.cli import main
-from eva_workflow_sdk.contracts import digest
-from eva_workflow_sdk.testkit import ReviewSuite
-
-from studio_lab import pricing_demo
+from workflow_studio_sdk import WorkflowBundle
+from workflow_studio_sdk.bundles import Scenario
+from workflow_studio_sdk.cli import main
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_sdk.testkit import ReviewSuite
+from workflow_studio_server import pricing_demo
 
 
 def test_pricing_starter_scaffolds_the_canonical_bundle(tmp_path, capsys):
@@ -24,7 +23,7 @@ def test_pricing_starter_scaffolds_the_canonical_bundle(tmp_path, capsys):
     )
     bundle = WorkflowBundle.load((project / "workflow.bundle.json").read_bytes())
     assert bundle.digest == expected.digest
-    from studio_lab.validation import validate
+    from workflow_studio_server.validation import validate
 
     assert validate(bundle.content.workflow, {op.id: op for op in bundle.content.operations}) == []
     suite = ReviewSuite.load((project / "review-cases.json").read_bytes(), bundle)
@@ -65,7 +64,7 @@ def test_pricing_starter_runs_and_records_independent_review(tmp_path, monkeypat
 def test_rehearsal_refreshes_the_cited_dossier_without_modifying_the_saved_example():
     import copy
 
-    from studio_lab import finance_domain, pricing_demo
+    from workflow_studio_server import finance_domain, pricing_demo
 
     source = pricing_demo.example_cases()[1].inputs
     before = copy.deepcopy(source)

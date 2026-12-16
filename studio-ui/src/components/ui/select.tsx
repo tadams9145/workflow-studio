@@ -3,6 +3,7 @@ import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { hasEditingFocus } from "@/common/editing-focus";
 
 const Select = SelectPrimitive.Root;
 
@@ -17,7 +18,7 @@ const SelectTrigger = React.forwardRef<
   <SelectPrimitive.Trigger
     ref={ref}
     className={cn(
-      "studio-input studio-select flex min-h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-3 py-1.5 text-sm data-[placeholder]:text-muted-foreground",
+      "studio-input studio-select flex min-h-8 w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-3 py-1.5 text-sm data-[placeholder]:text-muted-foreground",
       className,
     )}
     {...props}
@@ -68,33 +69,50 @@ SelectScrollDownButton.displayName =
 const SelectContent = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(({ className, children, position = "popper", ...props }, ref) => (
-  <SelectPrimitive.Portal>
-    <SelectPrimitive.Content
-      ref={ref}
-      className={cn(
-        "studio-select-popup relative z-50 max-h-[var(--radix-select-content-available-height)] w-max min-w-32 max-w-[calc(100vw-24px)] overflow-y-auto overflow-x-hidden rounded-lg border border-border bg-popover text-popover-foreground origin-[--radix-select-content-transform-origin]",
-        position === "popper" &&
-          "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
-        className,
-      )}
-      position={position}
-      {...props}
-    >
-      <SelectScrollUpButton />
-      <SelectPrimitive.Viewport
+>(
+  (
+    { className, children, position = "popper", onCloseAutoFocus, ...props },
+    ref,
+  ) => (
+    <SelectPrimitive.Portal>
+      <SelectPrimitive.Content
+        ref={ref}
         className={cn(
-          "p-1",
+          "studio-select-popup relative z-50 max-h-[var(--radix-select-content-available-height)] w-max min-w-32 max-w-[calc(100vw-24px)] overflow-y-auto overflow-x-hidden rounded-lg border border-border bg-popover text-popover-foreground origin-(--radix-select-content-transform-origin)",
           position === "popper" &&
-            "h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)]",
+            "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
+          className,
         )}
+        position={position}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocus?.(event);
+          // Keep explicit focus on a field reached while the dropdown was closing.
+          const active = document.activeElement;
+          const popup = event.target;
+          if (
+            hasEditingFocus(active) &&
+            !(popup instanceof Node && popup.contains(active))
+          ) {
+            event.preventDefault();
+          }
+        }}
+        {...props}
       >
-        {children}
-      </SelectPrimitive.Viewport>
-      <SelectScrollDownButton />
-    </SelectPrimitive.Content>
-  </SelectPrimitive.Portal>
-));
+        <SelectScrollUpButton />
+        <SelectPrimitive.Viewport
+          className={cn(
+            "p-1",
+            position === "popper" &&
+              "h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)]",
+          )}
+        >
+          {children}
+        </SelectPrimitive.Viewport>
+        <SelectScrollDownButton />
+      </SelectPrimitive.Content>
+    </SelectPrimitive.Portal>
+  ),
+);
 SelectContent.displayName = SelectPrimitive.Content.displayName;
 
 const SelectLabel = React.forwardRef<
@@ -103,7 +121,7 @@ const SelectLabel = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Label
     ref={ref}
-    className={cn("px-2 py-1.5 text-sm font-semibold", className)}
+    className={cn("px-2 py-1.5 text-sm font-medium", className)}
     {...props}
   />
 ));

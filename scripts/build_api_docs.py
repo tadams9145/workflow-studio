@@ -8,8 +8,9 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from studio_lab.api import create_app  # noqa: E402
-from studio_lab.runtime import Studio  # noqa: E402
+from workflow_studio_server.api import create_app  # noqa: E402
+from workflow_studio_server.runtime import Studio  # noqa: E402
+from workflow_studio_server.type_packs import check_or_exit  # noqa: E402
 
 HTML = """<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -25,25 +26,108 @@ immutable release contract and runtime validation. This reference grants no perm
 <script src="reference.js"></script></html>
 """
 
-CSS = """*{box-sizing:border-box}body{margin:0;color:#18242c;background:#f7f8fa;
-font:16px/1.55 system-ui,sans-serif}main{max-width:1080px;margin:auto;padding:32px 24px}
-h1{font-size:32px}a{color:#164f91}label{display:block;font-weight:600}input{font:inherit;
-width:100%;padding:12px;border:1px solid #788591;border-radius:6px}input:focus-visible,
-summary:focus-visible,a:focus-visible{outline:3px solid #276ace;outline-offset:3px}
-details{margin:16px 0;padding:16px;border:1px solid #c6ccd4;border-radius:8px;background:white}
-summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}pre{white-space:pre-wrap;
-overflow-wrap:anywhere;font-size:13px}p{max-width:85ch}@media(max-width:480px){main{padding:20px 14px}}
+# The page wears the Studio's colours, fonts and four type sizes. It does not follow the Studio's
+# theme choice, so it is dark unless the operating system asks for light. The values are a copy
+# of DESIGN.md's, so the image builds the page without it; the palette test keeps them equal.
+PAGE_PALETTE = """/* DESIGN.md's palette and type as scripts/design_tokens.py page_tokens() renders them;
+   studio_tests/test_generated_page_palette.py keeps this copy equal to it. */
+:root {
+  color-scheme: dark;
+  --foreground: #f5f5f5;
+  --muted: #b8b8b8;
+  --focus: #6aa5ff;
+  --background: #171717;
+  --surface: #262626;
+  --border: #2e2e2e;
+  --input-border: #7a7a7a;
+  --studio-font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --studio-font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --type-title-size: 1.25rem;
+  --type-title-weight: 500;
+  --type-title-leading: 1.2;
+  --type-title-tracking: -0.01em;
+  --type-section-size: 1rem;
+  --type-section-weight: 500;
+  --type-section-leading: 1.3;
+  --type-section-tracking: 0em;
+  --type-body-size: 0.875rem;
+  --type-body-weight: 400;
+  --type-body-leading: 1.45;
+  --type-body-tracking: 0em;
+  --type-meta-size: 0.75rem;
+  --type-meta-weight: 400;
+  --type-meta-leading: 1.35;
+  --type-meta-tracking: 0em;
+  --radius-control: 0.5rem;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --foreground: #1f1f1f;
+    --muted: #5e5e5e;
+    --focus: #2a60bc;
+    --background: #f5f5f5;
+    --surface: #ffffff;
+    --border: #e3e3e3;
+    --input-border: #7d7d7d;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --border: #8a8a8a;
+    --input-border: #9e9e9e;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
+  :root {
+    --border: #757575;
+    --input-border: #4d4d4d;
+  }
+}
 """
+RULES = """*{box-sizing:border-box}
+body{margin:0;color:var(--foreground);background:var(--background);
+font-family:var(--studio-font-sans);font-size:var(--type-body-size);
+line-height:var(--type-body-leading);font-optical-sizing:auto}
+main{max-width:1080px;margin:auto;padding:32px 24px}
+main>p:first-child{margin:0 0 4px;color:var(--muted);font-size:var(--type-meta-size);
+line-height:var(--type-meta-leading)}
+h1{margin:0 0 12px;font-size:var(--type-title-size);font-weight:var(--type-title-weight);
+line-height:var(--type-title-leading);letter-spacing:var(--type-title-tracking)}
+p{max-width:85ch}a{color:var(--focus)}
+label{display:block;margin:24px 0 4px;font-weight:500}
+input{width:100%;min-height:2rem;padding:4px 12px;color:var(--foreground);
+background:var(--surface);border:1px solid var(--input-border);
+border-radius:var(--radius-control);font:inherit}
+input::placeholder{color:var(--muted);opacity:1}
+input:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--focus);
+outline-offset:2px}
+#count{color:var(--muted);font-size:var(--type-meta-size);line-height:var(--type-meta-leading)}
+details{margin:8px 0;padding:12px 16px;border:1px solid var(--border);
+border-radius:var(--radius-control);background:var(--surface)}
+summary{cursor:pointer;font-weight:500;overflow-wrap:anywhere}
+pre{margin:12px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;
+font-family:var(--studio-font-mono);font-size:var(--type-meta-size);
+line-height:var(--type-meta-leading)}
+@media(max-width:480px){main{padding:20px 16px}}
+@media(prefers-contrast:more){input:focus-visible,summary:focus-visible,a:focus-visible{
+outline-width:3px}}
+@media(forced-colors:active){input,details{border-color:CanvasText}}
+"""
+CSS = PAGE_PALETTE + RULES
 
 
 def documents() -> dict[str, str]:
-    with TemporaryDirectory(prefix="eva-openapi-") as directory:
+    with TemporaryDirectory(prefix="workflow-studio-openapi-") as directory:
         studio = Studio(Path(directory) / "schema.sqlite")
         try:
             schema = create_app(studio).openapi()
         finally:
             studio.close()
-    audit = schema.get("x-eva-schema-audit", {"schema_version": 1, "status": "not_audited"})
+    audit = schema.get(
+        "x-workflow-studio-schema-audit", {"schema_version": 1, "status": "not_audited"}
+    )
     records = []
     for path, methods in sorted(schema["paths"].items()):
         for method, operation in sorted(methods.items()):
@@ -80,6 +164,7 @@ def main() -> None:
         "--check", action="store_true", help="Read-only schema/document drift check"
     )
     args = parser.parse_args()
+    check_or_exit()
     generated = documents()
     if args.check:
         drift = [

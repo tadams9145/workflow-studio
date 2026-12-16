@@ -1,0 +1,34 @@
+{
+  "comment": "Test (IN-02, IN-04, IN-05, IN-07). Sizes and switches only. Test differs from production only in values anyone can see (06-SPECS.md section 11): its sources may be synthetic, its model may be none, and it may accept a provisional certification record. Its part that needs a source waits for lane 9A's mock, which starts switched off. Test takes the sandbox's shape only by the owner's decision (IN-02), and not from this file. NO SOURCE IS DECLARED until the mock source's own image exists (06-SPECS.md section 7: test has no source until the mock exists). When it does, the lead sets `shared.deployMockSource` to true and declares the one `pricing` source here as `http-contract` with data `synthetic`, together: `pipeline_support.py check-sources` refuses either without the other, and refuses a source with no address and no mock.",
+  "environment": "test",
+  "shared": {
+    "separateBrokerEnvironment": true,
+    "deployMockSource": false
+  },
+  "foundation": {
+    "sandboxShape": false,
+    "createPipelineIdentity": false,
+    "registrySku": "Premium",
+    "postgresSkuTier": "GeneralPurpose",
+    "postgresSkuName": "Standard_D2ds_v5",
+    "postgresStorageSizeGb": 64,
+    "auditRetentionInDays": 365
+  },
+  "access": {
+    "grantPipelineResourceGroupRole": false
+  },
+  "applications": {
+    "profile": "production",
+    "studioCpu": "1",
+    "studioMemory": "2Gi",
+    "brokerCpu": "0.5",
+    "brokerMemory": "1Gi",
+    "brokerMinReplicas": 1,
+    "brokerMaxReplicas": 2,
+    "modelAdapter": "none",
+    "certification": "provisional",
+    "allowUncertified": false,
+    "telemetry": "azure-monitor",
+    "sources": []
+  }
+}

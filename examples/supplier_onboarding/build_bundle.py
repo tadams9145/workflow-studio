@@ -1,10 +1,9 @@
 """Build the portable supplier starter from the definition offered by Studio."""
 
-from eva_workflow_sdk import Scenario, WorkflowBundle
-from eva_workflow_sdk.testkit import ReviewCase, ReviewSuite
-
-from studio_lab.packs.supplier_onboarding import PACK
-from studio_lab.type_packs import build
+from workflow_studio_sdk import Scenario, WorkflowBundle
+from workflow_studio_sdk.testkit import ReviewCase, ReviewSuite
+from workflow_studio_server.packs.supplier_onboarding import PACK
+from workflow_studio_server.type_packs import build
 
 # The registry, rule and request are time independent. Keep generation reproducible.
 EXAMPLE_TIME = "2026-01-01T00:00:00+00:00"

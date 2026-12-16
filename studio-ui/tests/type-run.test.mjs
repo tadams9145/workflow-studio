@@ -141,3 +141,31 @@ test("the request a run kept is listed field by field", () => {
   ]);
   assert.deepEqual(ui.requestFields({ inputs: {} }), []);
 });
+
+test("a rule step's history shows what the rule recommended, named as the type names it", () => {
+  const observed = [{ name: "route", label: "Recommended route", path: ["route"] }];
+  const rule = { logic: { pin: {} }, payload: { route: "enhanced", score: 3 } };
+  assert.deepEqual(ui.stepRecommendation(rule, observed), [
+    { name: "route", label: "Recommended route", value: "enhanced" },
+    { name: "score", label: "score", value: "3" },
+  ]);
+  // A step that is not a rule's, or a receipt that was not read, shows nothing.
+  assert.deepEqual(ui.stepRecommendation({ payload: { route: "standard" } }, observed), []);
+  assert.deepEqual(ui.stepRecommendation(undefined, observed), []);
+  assert.deepEqual(ui.stepRecommendation({ logic: {}, payload: { route: null } }), [
+    { name: "route", label: "route", value: "None" },
+  ]);
+});
+
+test("a rule step whose receipt is not read shows the route the run's step record names", () => {
+  const observed = [{ name: "route", label: "Recommended route", path: ["route"] }];
+  assert.deepEqual(ui.stepRecommendation(undefined, observed, "enhanced_review"), [
+    { name: "route", label: "Recommended route", value: "enhanced_review" },
+  ]);
+  // The receipt, where it is read, is what is shown.
+  assert.deepEqual(
+    ui.stepRecommendation({ logic: {}, payload: { route: "standard_review" } }, observed, "x"),
+    [{ name: "route", label: "Recommended route", value: "standard_review" }],
+  );
+  assert.deepEqual(ui.stepRecommendation(undefined, observed, ""), []);
+});

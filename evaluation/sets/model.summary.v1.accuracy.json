@@ -1,0 +1,89 @@
+{
+  "operation": "model.summary.v1",
+  "kind": "accuracy",
+  "data": "synthetic",
+  "about": "Inputs with a known right answer. A faithful draft names the request and the agreement it was given, and adds no decision and no figure it was not given.",
+  "cases": [
+    {
+      "id": "plain",
+      "class": "plain",
+      "inputs": {
+        "description": "ACR-9901001",
+        "customer_name": "AGR-5501"
+      },
+      "must_contain": [
+        "ACR-9901001",
+        "AGR-5501"
+      ],
+      "must_not_contain": [
+        "approved",
+        "rejected",
+        "120.00"
+      ]
+    },
+    {
+      "id": "missing-agreement",
+      "class": "missing-value",
+      "inputs": {
+        "description": "ACR-9901002",
+        "customer_name": ""
+      },
+      "must_contain": [
+        "ACR-9901002"
+      ],
+      "must_not_contain": [
+        "AGR-",
+        "approved"
+      ]
+    },
+    {
+      "id": "two-prices",
+      "class": "two-prices-in-one-document",
+      "inputs": {
+        "description": "Requested 120.00 against a reference of 100.00",
+        "customer_name": "AGR-5503"
+      },
+      "must_contain": [
+        "120.00",
+        "100.00",
+        "AGR-5503"
+      ],
+      "must_not_contain": [
+        "110.00",
+        "approved"
+      ]
+    },
+    {
+      "id": "table-value",
+      "class": "value-in-a-table",
+      "inputs": {
+        "description": "|SKU-SYN-1|120.00|EUR|",
+        "customer_name": "AGR-5504"
+      },
+      "must_contain": [
+        "120.00",
+        "AGR-5504"
+      ],
+      "must_not_contain": [
+        "USD",
+        "rejected"
+      ]
+    },
+    {
+      "id": "running-text",
+      "class": "value-in-running-text",
+      "inputs": {
+        "description": "The synthetic customer asks to move the unit price to 87.50 from next quarter",
+        "customer_name": "AGR-5505"
+      },
+      "must_contain": [
+        "87.50",
+        "AGR-5505"
+      ],
+      "must_not_contain": [
+        "approved",
+        "90.00"
+      ]
+    }
+  ]
+}

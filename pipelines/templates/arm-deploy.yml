@@ -1,0 +1,100 @@
+# One template deployed, with its preview read first (07-INFRASTRUCTURE.md section 7, rule 3;
+# 10-RULES.md section 3). Written on paper: it has not run, and nothing here is run from the
+# build machine.
+#
+# Every run, whether it deploys or only previews, builds the parameter file for the template
+# from the environment's one file of sizes and switches plus the identifiers in the variable
+# group, previews the change, and stops if the preview touches anything outside the named
+# resource group. Two things are expected and do not stop it: the platform-managed resource
+# group that a network-joined container environment makes beside the program's, and the tags
+# and security-log settings that the customer's policy adds (IN-10). Only then, and only in
+# mode `deploy`, does it deploy. Nothing is created outside the group. The mode is the only
+# difference between a preview and a deployment.
+parameters:
+  - name: connection
+    type: string
+  - name: developmentSyntheticPricing
+    type: boolean
+    default: false
+  - name: section
+    type: string
+  - name: environmentKey
+    type: string
+  - name: mode
+    type: string
+    values:
+      - preview
+      - deploy
+  - name: identifiers
+    type: string
+  - name: phase
+    type: string
+    default: ''
+  - name: imagesFile
+    type: string
+    default: ''
+
+steps:
+  - task: AzureCLI@2
+    displayName: ${{ parameters.mode }} the ${{ parameters.section }} template
+    env:
+      IDENTIFIERS_JSON: ${{ parameters.identifiers }}
+      PHASE: ${{ parameters.phase }}
+      IMAGES_FILE: ${{ parameters.imagesFile }}
+      SYNTHETIC_PRICING: ${{ parameters.developmentSyntheticPricing }}
+      MODE: ${{ parameters.mode }}
+    inputs:
+      azureSubscription: ${{ parameters.connection }}
+      scriptType: bash
+      scriptLocation: inline
+      inlineScript: |
+        set -euo pipefail
+        umask 077
+        work="$(mktemp -d "$(Agent.TempDirectory)/arm-XXXXXXXX")"
+        trap 'rm -rf -- "$work"' EXIT
+        printf '%s' "$IDENTIFIERS_JSON" > "$work/identifiers.json"
+        profile="deploy/platform/parameters/${{ parameters.environmentKey }}.json"
+        if [[ "${SYNTHETIC_PRICING,,}" == true ]]; then
+          python3 pipelines/scripts/pipeline_support.py synthetic-profile --environment "${{ parameters.environmentKey }}" \
+            --environment-file "$profile" --identifiers "$work/identifiers.json" --out "$work/development.json"
+          profile="$work/development.json"
+        fi
+        extra=()
+        if [ -n "$PHASE" ]; then extra+=(--set phase="\"$PHASE\""); fi
+        if [ -n "$IMAGES_FILE" ]; then extra+=(--set images=@"$IMAGES_FILE"); fi
+        python3 pipelines/scripts/pipeline_support.py parameters \
+          --environment-file "$profile" \
+          --section ${{ parameters.section }} \
+          --template deploy/platform/${{ parameters.section }}.bicep \
+          --identifiers "$work/identifiers.json" \
+          "${extra[@]}" \
+          --out "$work/parameters.json"
+        # A source that the inputs cannot supply stops the run here, before it is previewed.
+        # Readiness calls no source, so a broker pointed at one that is not there would report
+        # ready and fail every read: the fixture (not in the promoted image), a source with no
+        # address and no mock deployed, the mock switched on with no image, live data outside
+        # production. It names the kind and never an address.
+        if [ "${{ parameters.section }}" = "applications" ]; then
+          python3 pipelines/scripts/pipeline_support.py check-sources \
+            --environment-file "$profile" \
+            --environment ${{ parameters.environmentKey }} \
+            --identifiers "$work/identifiers.json" \
+            --images "$IMAGES_FILE"
+        fi
+        az deployment group what-if \
+          --resource-group "$(RESOURCE_GROUP)" \
+          --template-file deploy/platform/${{ parameters.section }}.bicep \
+          --parameters "@$work/parameters.json" \
+          --no-pretty-print > "$work/what-if.json"
+        python3 pipelines/scripts/pipeline_support.py what-if-guard \
+          --what-if "$work/what-if.json" \
+          --resource-group "$(RESOURCE_GROUP)" \
+          --allowed-group "$(PLATFORM_MANAGED_RESOURCE_GROUP)"
+        if [ "$MODE" = "deploy" ]; then
+          az deployment group create \
+            --resource-group "$(RESOURCE_GROUP)" \
+            --template-file deploy/platform/${{ parameters.section }}.bicep \
+            --parameters "@$work/parameters.json" \
+            --mode Incremental \
+            --name "studio-${{ parameters.section }}-$(Build.BuildId)" > /dev/null
+        fi

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def verify(project: Path) -> dict[str, object]:
     project = project.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="eva-finance-installed-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-finance-installed-") as scratch:
         directory = Path(scratch).resolve()
         external = directory / "project"
         shutil.copytree(project, external)

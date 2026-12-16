@@ -3,10 +3,10 @@
 from contextlib import closing
 
 import pytest
+from workflow_studio_server import finance
+from workflow_studio_server.demo_identities import PERMISSIONS, ROLE_TABLE_VERSION, seed_demo
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import finance
-from studio_lab.demo_identities import PERMISSIONS, seed_demo
-from studio_lab.runtime import Studio
 from studio_tests.test_pricing_hosted import ANALYST, DEVELOPER
 from studio_tests.test_pricing_hosted import studio as hosted_studio  # noqa: F401
 
@@ -39,7 +39,7 @@ def test_version_two_workspaces_upgrade_and_gain_a_rule_owner(tmp_path):
         assert rights(studio, "author") == {*V2_AUTHOR, "author_rule"}
         assert rights(studio, "rule-owner") == {"read", "author_rule"}
         for table in ("studio", "demo"):
-            assert studio.get("role_table", table, "lab") == {"version": 3}
+            assert studio.get("role_table", table, "lab") == {"version": ROLE_TABLE_VERSION}
 
 
 @pytest.mark.parametrize("developer", [["read", "submit"], ["read", "review"]])
@@ -51,7 +51,7 @@ def test_version_two_custom_rights_are_preserved(tmp_path, developer):
         seed_demo(studio, "lab")
         assert rights(studio, "developer") == set(developer)
         assert rights(studio, "author") == set(author)
-        assert studio.get("role_table", "demo", "lab") == {"version": 3}
+        assert studio.get("role_table", "demo", "lab") == {"version": ROLE_TABLE_VERSION}
 
 
 def test_revocation_after_upgrade_survives_reopening(tmp_path):
@@ -69,7 +69,7 @@ def test_revocation_after_upgrade_survives_reopening(tmp_path):
 def test_new_workspace_starts_with_rule_roles(tmp_path):
     with closing(Studio(tmp_path / "new.sqlite")) as studio:
         seed_demo(studio, "lab")
-        assert studio.get("role_table", "demo", "lab") == {"version": 3}
+        assert studio.get("role_table", "demo", "lab") == {"version": ROLE_TABLE_VERSION}
         assert rights(studio, "rule-owner") == {"read", "author_rule"}
         assert "author_rule" not in rights(studio, "analyst")
 
@@ -93,3 +93,19 @@ def test_a_rule_owner_holds_no_finance_grant_and_displaces_no_one_in_the_desk_ro
             assert studio.get("finance_grant", role, "lab", False) is not None
         listed = {role.subject for role in finance.policy(studio, "lab", "reviewer").roles}
         assert "supervisor" in listed and "rule-owner" not in listed
+
+
+def test_version_three_release_owners_gain_the_audit_right_and_custom_rights_stay(tmp_path):
+    """Lane 7C with 7E: the release owner reads the audit record from role table version 4."""
+    v3_owner = ["read", "approve_tool", "activate", "manage_releases"]
+    for custom, expected in ((None, {*v3_owner, "read_audit"}), (["read"], {"read"})):
+        path = tmp_path / f"v3-{bool(custom)}.sqlite"
+        with closing(Studio(path)) as studio:
+            seed_demo(studio, "lab")
+            studio.put("role_table", "demo", "lab", {"version": 3})
+            studio.put("principal", "release-owner", "lab", principal(custom or v3_owner))
+        with closing(Studio(path)) as studio:
+            seed_demo(studio, "lab")
+            assert rights(studio, "release-owner") == expected
+            assert studio.get("role_table", "demo", "lab") == {"version": ROLE_TABLE_VERSION}
+    assert ROLE_TABLE_VERSION == 4

@@ -4,12 +4,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import Client, FinanceClient, StudioRequestError
 from test_finance_business_runtime import TIME, begin, changed, decision, workspace
+from workflow_studio_sdk import Client, FinanceClient, StudioRequestError
+from workflow_studio_server import finance_domain, finance_events
+from workflow_studio_server.runtime import Studio
 
 from examples.finance_review.business import install
-from studio_lab import finance_domain, finance_events
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import install_fixture
 
 
@@ -82,7 +82,13 @@ def test_return_corrected_reassessment_route_and_external_report(tmp_path: Path)
             )
         assert terminal.value.code == "finance_event_transition"
         observer = FinanceClient(clients["observer"])
-        assert observer.case(acr)["downstream"]["status"] == "posting_failed"
+        # The observer follows the downstream state from the case list; the case's own
+        # dossier is request content it may not open (06-SPECS.md section 14).
+        [listed] = [row for row in observer.cases()["cases"] if row["acr_id"] == acr]
+        assert listed["downstream"]["status"] == "posting_failed"
+        with pytest.raises(StudioRequestError) as withheld:
+            observer.case(acr)
+        assert withheld.value.status_code == 403
         assert len(observer.events(acr)["events"]) == 7
 
 

@@ -3,13 +3,13 @@
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import certified_types as types
-from eva_workflow_sdk.bundles import ConnectorPack
-from eva_workflow_sdk.contracts import Operation, Workflow
-from eva_workflow_sdk.origins import classify_origin
-from eva_workflow_sdk.validation import validate, validate_graph
+from workflow_studio_sdk import certified_types as types
+from workflow_studio_sdk.bundles import ConnectorPack
+from workflow_studio_sdk.contracts import Operation, Workflow
+from workflow_studio_sdk.origins import classify_origin
+from workflow_studio_sdk.validation import validate, validate_graph
+from workflow_studio_server import fixtures, pricing_demo, type_packs
 
-from studio_lab import fixtures, pricing_demo, type_packs
 from studio_tests import sample_type
 
 BUILT_IN = next(op for op in fixtures.operations() if op.id == "model.summary.v1")

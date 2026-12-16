@@ -5,15 +5,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest
-from eva_workflow_sdk.event_models import EventPage
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest
+from workflow_studio_sdk.event_models import EventPage
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import digest
+from workflow_studio_server.fixtures import review_template
+from workflow_studio_server.run_events import MAX_RETAINED_EVENTS, append_event
+from workflow_studio_server.runtime import Studio, now
 
-from studio_lab.api import create_app
-from studio_lab.contracts import digest
-from studio_lab.fixtures import review_template
-from studio_lab.run_events import MAX_RETAINED_EVENTS, append_event
-from studio_lab.runtime import Studio, now
 from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 REVIEW_CODE = "synthetic-event-reviewer-code"

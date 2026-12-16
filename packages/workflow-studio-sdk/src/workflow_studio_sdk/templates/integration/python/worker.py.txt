@@ -1,0 +1,153 @@
+"""Submit, inspect, replay, give up, or consume a pinned Workflow Studio release."""
+
+import argparse
+import json
+import re
+import sqlite3
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import TextIO
+
+from workflow_studio_sdk import Client, StudioRequestError, StudioWaitTimeout
+from events import read_events
+from store import Store, binding_conflict, matches
+from workflow import bind, manifest, release_contract_json
+
+_REQUIRES_REVIEW = REVIEW_REQUIRED_BY_RELEASE
+_EVENT_ACTIONS = ("events", "reconcile-events")
+
+
+def execute(
+    workflow,
+    store: Store,
+    action: str,
+    key: str,
+    inputs: object = None,
+    *,
+    consumer: str = "",
+    limit: int = 25,
+    _claimed_first_send: bool = False,
+    lookup=None,
+    event=None,
+) -> dict[str, object]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", key):
+        raise ValueError(
+            "Use an application request key of 8 to 80 letters, digits, underscores or hyphens."
+        )
+    recovery = action == "replay"
+    if action == "submit" and not _claimed_first_send:
+        row, dispatch = store.claim(key, workflow.validate_inputs(inputs), event)
+    else:
+        row = store.read(key)
+        if row is None:
+            raise ValueError("No intent for that request key.")
+        dispatch = row["run_id"] is None and (recovery or _claimed_first_send)
+
+    if lookup is None:
+        lookup = getattr(workflow, "get_request_status", None)
+
+    def check_run(run, run_id):
+        if run.id != run_id or not matches(row["inputs"], run.inputs):
+            raise ValueError("The accepted request differs from the saved intent.")
+
+    def confirm(run_id):
+        confirmed = store.confirmed_run(key)
+        if confirmed is not None and confirmed != run_id:
+            raise binding_conflict(key)
+        if confirmed != run_id or row["run_id"] != run_id:
+            check_run(workflow.reopen(run_id).inspect(), run_id)
+            store.confirm_run(row, run_id)
+
+    def recorded():
+        if lookup is None:
+            raise ValueError("Supply client.get_request_status to verify the request.")
+        try:
+            return lookup(key)
+        except StudioRequestError:
+            return None
+
+    unknown = {"state": "unknown", "request_key": key, "effect_recorded": False}
+    if store.abandoned(key):
+        return {"state": "abandoned", "request_key": key, "effect_recorded": False}
+    if action == "give-up":
+        status = workflow.give_up_request(key)
+        if status.state == "accepted":
+            confirm(status.run_id)
+        elif status.state == "abandoned":
+            store.abandon(key)
+        return {"request_key": key, **status.model_dump()}
+
+    run_id = row["run_id"]
+    if (
+        run_id is not None
+        or action in {"recover", "replay", "consume"}
+        or (event is not None and not dispatch)
+    ):
+        status = recorded()
+        if status is None:
+            return unknown
+        if status.state == "accepted":
+            confirm(status.run_id)
+            run_id, dispatch = status.run_id, False
+        elif status.state == "abandoned":
+            if run_id is not None:
+                raise binding_conflict(key)
+            store.abandon(key)
+            return {"state": "abandoned", "request_key": key, "effect_recorded": False}
+        elif status.state != "unrecorded":
+            raise ValueError("Invalid by-key status.")
+        elif not dispatch:
+            return unknown
+    if dispatch:
+        try:
+            handle = workflow.submit(json.loads(row["inputs"]), request_key=key, recovery=recovery)
+        except StudioRequestError as error:
+            if error.outcome != "unknown":
+                raise
+            if not recovery:
+                return {"state": "unknown", "request_key": key}
+            return {
+                "state": "unknown",
+                "request_key": key,
+                "message": "Replay remains uncertain. Keep the key and replay later.",
+                "effect_recorded": False,
+            }
+        # Two submissions can have identical inputs on this pin. The POST reply
+        # alone cannot prove which run belongs to this caller's request key.
+        status = recorded()
+        if status is None or status.state == "unrecorded":
+            return unknown
+        if status.state != "accepted" or status.run_id != handle.id:
+            raise binding_conflict(key)
+        run_id = status.run_id
+        confirm(run_id)
+
+    if run_id is None:
+        return {"state": "unknown", "request_key": key}
+    handle = workflow.reopen(run_id)
+    if action in {"events", "reconcile-events"}:
+        return read_events(handle, store, action, consumer, limit)
+    try:
+        outcome = handle.observe(timeout=10)
+    except StudioWaitTimeout:
+        return {"state": "waiting", "run_id": run_id, "request_key": key}
+
+    check_run(outcome.run, run_id)
+    approval = outcome.run.approval
+    result = {
+        "state": outcome.state,
+        "run_id": run_id,
+        "request_key": key,
+        "approved": outcome.approved,
+        "review_id": approval.review_id if approval else None,
+        "effect_recorded": False,
+    }
+    if (
+        action == "consume"
+        and outcome.state == "completed"
+        and outcome.fields is not None
+        and (outcome.approved or not _REQUIRES_REVIEW)
+    ):
+        result["effect_recorded"] = store.record_effect(run_id, outcome.fields)
+    return result

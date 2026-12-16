@@ -1,6 +1,6 @@
 """Walk every screen of a seeded demo workspace as each role and keep screenshots.
 
-Usage: EVA_STORE_MAC_KEY=<the seeding key> python scripts/demo_walkthrough.py \
+Usage: STUDIO_STORE_MAC_KEY=<the seeding key> python scripts/demo_walkthrough.py \
     --database <seeded file> --evidence .demo-tmp/<new directory> [--port 8795]
 
 One foreground process: it starts the Studio on the seeded database, runs the headless
@@ -22,18 +22,18 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
-import studio_lab  # noqa: E402
+import workflow_studio_server  # noqa: E402
 
-if ROOT not in Path(studio_lab.__file__).resolve().parents:
+if ROOT not in Path(workflow_studio_server.__file__).resolve().parents:
     raise SystemExit(
-        "studio_lab was imported from another checkout. Set PYTHONPATH to this checkout's "
-        "packages/eva-workflow-sdk/src, packages/eva-workflow-dev/src and root."
+        "workflow_studio_server was imported from another checkout. Set PYTHONPATH to this checkout's "
+        "packages/workflow-studio-sdk/src, packages/workflow-studio-server/src and root."
     )
 
 from pricing_demo_rehearsal import FixtureStartup, run_command  # noqa: E402
-
-from studio_lab.demo_identities import PERMISSIONS  # noqa: E402
-from studio_lab.server import run_server  # noqa: E402
+from workflow_studio_server.demo_identities import PERMISSIONS  # noqa: E402
+from workflow_studio_server.server import run_server  # noqa: E402
+from workflow_studio_server.type_packs import check_or_exit  # noqa: E402
 
 
 def main() -> None:
@@ -42,6 +42,7 @@ def main() -> None:
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     args = parser.parse_args()
+    check_or_exit()
     evidence = args.evidence.resolve()
     if ROOT / ".demo-tmp" not in evidence.parents:
         parser.error("Use a new evidence directory under .demo-tmp.")
@@ -64,12 +65,15 @@ def main() -> None:
         try:
             if not startup.ready.wait(timeout=30):
                 raise RuntimeError("Studio did not finish fixture startup")
-            # The start-up signal waits for the rehearsal's roles; this walk needs every role.
+            # The start-up signal waits for the rehearsal's roles; this walk needs every demo
+            # role. The Studio may offer more, such as the auditor, which this walk does not
+            # sign in as and whose code it is not given.
             deadline = time.monotonic() + 10
-            while set(startup.codes) != set(PERMISSIONS) and time.monotonic() < deadline:
+            while not set(PERMISSIONS) <= set(startup.codes) and time.monotonic() < deadline:
                 time.sleep(0.05)
-            if set(startup.codes) != set(PERMISSIONS):
+            if not set(PERMISSIONS) <= set(startup.codes):
                 raise RuntimeError("Studio did not issue a code for every role")
+            walked = {role: startup.codes[role] for role in PERMISSIONS}
             result = run_command(
                 [
                     "node",
@@ -77,7 +81,7 @@ def main() -> None:
                     f"http://127.0.0.1:{args.port}",
                     str(evidence),
                 ],
-                json.dumps(startup.codes),
+                json.dumps(walked),
                 stopped,
                 timeout=540,
             )

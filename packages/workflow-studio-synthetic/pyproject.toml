@@ -1,0 +1,11 @@
+[project]
+name = "workflow-studio-synthetic"
+version = "1.0.0"
+description = "Synthetic pricing cases, their answer key and their source records; never in a production image"
+requires-python = ">=3.12,<3.13"
+readme = "README.md"
+dependencies = ["workflow-studio-sdk==1.0.0"]
+
+[build-system]
+requires = ["uv_build==0.11.16"]
+build-backend = "uv_build"

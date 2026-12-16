@@ -10,8 +10,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    with args.output.open("x", encoding="utf-8") as output:
-        output.write(make_bundle().dumps())
+    make_bundle().write(args.output)
 
 
 if __name__ == "__main__":

@@ -7,21 +7,21 @@ from secrets import token_urlsafe
 from typing import Literal
 
 import pytest
-from eva_workflow_sdk import (
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from workflow_studio_sdk import (
     Client,
     DecisionRequest,
     ReleaseResponse,
     StudioRequestError,
     WorkflowBundle,
 )
-from eva_workflow_sdk.contracts import digest
-from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_server.api import create_app
+from workflow_studio_server.developer import run_bundle_tests
+from workflow_studio_server.runtime import Studio
 
 from examples.finance_review.catalog import install, make_bundle, queue_records
-from studio_lab.api import create_app
-from studio_lab.developer import run_bundle_tests
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import install_fixture
 
 _BUNDLE_PATH = Path(__file__).resolve().parents[1] / "examples/finance_review/workflow.bundle.json"
@@ -157,8 +157,24 @@ def test_source_failure_stops_before_review(
     run = author.submit_run(release["id"], case.inputs, "finance-blocked-001")
     assert studio.work_next()
     run = author.get_run(run.id)
-    assert run.status == "blocked" and run.reason is not None and run.reason.code == case.reason
-    assert run.steps[-1].node_id == blocked_node
+    if blocked_node == "agreement":
+        # A refusal later in the run, after the lookup admitted it, holds the run as waiting
+        # for the source (06-SPECS.md 4.4) until the source answers or 24 hours pass.
+        from datetime import UTC, datetime, timedelta
+
+        from workflow_studio_server.runtime import SOURCE_WAIT_CLOSED
+
+        assert run.status == "queued" and run.result is None and run.approval is None
+        assert studio.get("run", run.id, "lab")["_source_hold"]["code"] == case.reason
+        studio.hold_clock = lambda: datetime.now(UTC) + timedelta(hours=25)
+        studio.work_next()
+        run = author.get_run(run.id)
+        assert run.status == "blocked" and run.reason is not None
+        assert run.reason.code == SOURCE_WAIT_CLOSED
+    else:
+        assert run.status == "blocked" and run.reason is not None
+        assert run.reason.code == case.reason
+        assert run.steps[-1].node_id == blocked_node
     assert run.result is None and run.approval is None
     assert reviewer.reviews() == []
 

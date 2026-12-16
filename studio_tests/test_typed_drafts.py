@@ -3,15 +3,15 @@
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import BoundWorkflow, ReleaseContract, StudioRequestError
-from eva_workflow_sdk.certified_types import TypeUnavailable, saved_fields
-from eva_workflow_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest
-from eva_workflow_sdk.models import Result, RunStep, RunView
-from eva_workflow_sdk.reviews import ReviewDecision, ReviewPacket, ReviewRecord, ReviewSummary
-from eva_workflow_sdk.validation import approved_result, review_annotation
+from workflow_studio_sdk import BoundWorkflow, ReleaseContract, StudioRequestError
+from workflow_studio_sdk.certified_types import TypeUnavailable, saved_fields
+from workflow_studio_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest
+from workflow_studio_sdk.models import Result, RunStep, RunView
+from workflow_studio_sdk.reviews import ReviewDecision, ReviewPacket, ReviewRecord, ReviewSummary
+from workflow_studio_sdk.validation import approved_result, review_annotation
+from workflow_studio_server import fixtures, pricing_demo, type_packs
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import fixtures, pricing_demo, type_packs
 from studio_tests import sample_type
 from studio_tests import test_pricing_validation as pricing_tests
 

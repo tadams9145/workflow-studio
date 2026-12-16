@@ -3,14 +3,14 @@
 from contextlib import ExitStack
 
 import pytest
-from eva_workflow_sdk import Client, StudioRequestError
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, StudioRequestError
+from workflow_studio_server import custom_logic
+from workflow_studio_server.api import create_app
+from workflow_studio_server.demo_identities import seed_demo
+from workflow_studio_server.runtime import Studio
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import custom_logic
-from studio_lab.api import create_app
-from studio_lab.demo_identities import seed_demo
-from studio_lab.runtime import Studio
 from studio_tests.sample_type import rule
 from studio_tests.test_release_suspension import (
     decision,

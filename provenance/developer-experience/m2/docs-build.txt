@@ -1,1 +1,0 @@
-{"files": ["audit.json", "index.html", "openapi.json", "reference.css", "reference.js"], "output": "provenance/developer-experience/m2/ui-final/api-docs"}

@@ -31,6 +31,50 @@ export class RequestGate {
 /** The gate of this page. */
 export const pageGate = new RequestGate();
 
+export function sessionExpired(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    "statusCode" in error &&
+    error.statusCode === 401 &&
+    "code" in error &&
+    error.code === "session_expired"
+  );
+}
+
+/** A sibling tab can finish opening the page while this tab reads its identity.
+ * Repeat only the startup read, through the same request gate on every attempt. */
+export async function readOpeningSession<T>(
+  read: () => Promise<T>,
+  pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+): Promise<T> {
+  // Let the browser apply the first anonymous session before a second tab
+  // reads its identity. Release the origin lock between attempts and on error.
+  const opening = async (): Promise<T> => {
+    if (typeof navigator === "undefined" || !navigator.locks) return read();
+    const opened = await navigator.locks.request("workflow-studio.open-session", async () =>
+      pageGate.closed ? null : { session: await read() },
+    );
+    // A switch may close the page gate while waiting for a sibling. Suppress
+    // the read outside the lock so another tab can still start immediately.
+    return opened ? opened.session : new Promise<T>(() => {});
+  };
+  // A slow navigation in another tab can outlast an ordinary API deadline.
+  // After one minute of backoff, offer a fresh page navigation.
+  const initial = [50, 150, 300, 500, 1000];
+  for (let waited = 0, attempt = 0; waited < 60_000; attempt++) {
+    try {
+      return await opening();
+    } catch (error) {
+      if (!sessionExpired(error)) throw error;
+      const delay = initial[attempt] ?? 2000;
+      waited += delay;
+      await pause(delay);
+    }
+  }
+  return opening();
+}
+
 const OUTCOME = "identity";
 
 /**

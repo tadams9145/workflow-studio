@@ -1,0 +1,10 @@
+{
+  "name": "@workflow-studio/client",
+  "version": "1.0.0",
+  "description": "Injected-transport TypeScript client for the synthetic Workflow Studio API",
+  "type": "module",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist", "README.md"],
+  "engines": { "node": ">=22" },
+  "private": true
+}

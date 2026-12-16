@@ -1,6 +1,8 @@
-/* Forced colors suppress the inset shadow that marks the current run. */
+/* Forced colors replace the selection's fill and edge colour, so the current run's card
+   takes the highlight colour, thicker at its start. */
 @media (forced-colors: active) {
   .history-row[aria-current="true"] {
+    border-color: Highlight;
     border-inline-start: 3px solid Highlight;
   }
 }

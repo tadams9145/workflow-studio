@@ -1,9 +1,9 @@
 import json
 
 import pytest
-from eva_workflow_sdk.bundles import WorkflowBundle
-from eva_workflow_sdk.codegen import generate_types
-from eva_workflow_sdk.workflow_diff import compare_workflows, format_workflow_diff
+from workflow_studio_sdk.bundles import WorkflowBundle
+from workflow_studio_sdk.codegen import generate_types
+from workflow_studio_sdk.workflow_diff import compare_workflows, format_workflow_diff
 
 
 def branching_bundle() -> WorkflowBundle:
@@ -59,7 +59,7 @@ def branching_bundle() -> WorkflowBundle:
             {"source": "decision", "target": "right", "port": "no"},
         ],
     }
-    from eva_workflow_sdk.contracts import Workflow
+    from workflow_studio_sdk.contracts import Workflow
 
     return WorkflowBundle.build(Workflow.model_validate(data), [])
 

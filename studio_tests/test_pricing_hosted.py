@@ -12,9 +12,8 @@ from contextlib import ExitStack
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-
-from studio_lab import entra, finance, hosted, pricing_demo
-from studio_lab.runtime import Studio
+from workflow_studio_server import entra, finance, hosted, pricing_demo
+from workflow_studio_server.runtime import Studio
 
 PUBLIC = "https://studio.example.test"
 OID = "http://schemas.microsoft.com/identity/claims/objectidentifier"
@@ -193,7 +192,12 @@ def test_the_subject_is_the_object_id_and_roles_are_read_on_every_request(studio
     ).is_success
 
 
-@pytest.mark.parametrize("roles", [(), ("Auditor",), ("Analyst", "ReleaseOwner")])
+@pytest.mark.parametrize(
+    # The Auditor is a specified role from lane 7C; unknown and application roles take its
+    # place as roles that grant nothing.
+    "roles",
+    [(), ("UnrecognizedRole",), ("BrokerCaller",), ("Administrator",), ("Analyst", "ReleaseOwner")],
+)
 def test_no_role_or_a_conflicting_role_set_can_do_nothing(studio, roles):
     service, app, sign_in = studio
     nobody = sign_in(NOBODY, *roles)
@@ -208,6 +212,24 @@ def test_no_role_or_a_conflicting_role_set_can_do_nothing(studio, roles):
     assert service.get("finance_grant", NOBODY, "lab", required=False) is None
     assert service.get("draft", pricing_demo.WORKFLOW_ID, "lab", required=False) is None
     assert not service.items("release", "lab")
+
+
+def test_hosted_auditor_can_read_and_verify_audit_without_operator_rights(studio):
+    service, _app, sign_in = studio
+    auditor = sign_in(NOBODY, "Auditor")
+    # 06-SPECS.md sections 5 and 14: the Auditor reads the audit record and, within scope,
+    # request content, and holds no right that acts on a request.
+    assert auditor.get("/api/session").json()["permissions"] == [
+        "read",
+        "read_audit",
+        "read_evidence",
+    ]
+    assert auditor.get("/api/audit").is_success
+    assert auditor.post("/api/audit/verify").json()["status"] == "ok"
+    assert auditor.post("/api/audit/reconcile").status_code == 403
+    assert auditor.post("/api/audit/acknowledge").status_code == 403
+    assert auditor.get("/api/audit/key-status").status_code == 403
+    assert service.get("finance_grant", NOBODY, "lab", required=False) is None
 
 
 def test_fixture_sign_in_and_grant_routes_are_absent(studio):
@@ -418,3 +440,17 @@ def test_hosted_refusals_use_deployment_neutral_messages(studio):
         assert response.status_code in (401, 403), response.text
         message = response.json()["message"].lower()
         assert "fixture" not in message and "local" not in message, message
+
+
+def test_outside_local_mode_the_synchronous_route_refuses_at_entry(studio):
+    service, _app, sign_in = studio
+    requester = sign_in(REQUESTER, "Requester")
+    before = service.db.total_changes
+    for body in ({}, {"release_id": "rel_000000000000000000000000", "inputs": {}}):
+        refused = requester.post("/api/runs", json=body)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["code"] == "durable_required"
+        assert "local" not in refused.json()["message"].lower()
+    assert service.db.total_changes == before
+    # Reading run history on the same path is unchanged.
+    assert requester.get("/api/runs").status_code == 200

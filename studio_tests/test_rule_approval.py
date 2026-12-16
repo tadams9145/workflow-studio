@@ -4,13 +4,13 @@ from contextlib import ExitStack
 
 import pytest
 from fastapi.testclient import TestClient
+from workflow_studio_server import custom_logic
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import Denied
+from workflow_studio_server.demo_identities import PERMISSIONS, seed_demo
+from workflow_studio_server.runtime import Studio
 
 from examples.custom_logic import fixtures as logic_fixtures
-from studio_lab import custom_logic
-from studio_lab.api import create_app
-from studio_lab.contracts import Denied
-from studio_lab.demo_identities import PERMISSIONS, seed_demo
-from studio_lab.runtime import Studio
 from studio_tests.certified_support import offer
 from studio_tests.sample_type import rule
 from studio_tests.test_pricing_hosted import DEVELOPER
@@ -218,7 +218,7 @@ def test_shipped_rules_check_both_principals_and_qualification_before_writing(la
             install(studio, author=author, approver=approver)
         assert denied.value.code == code
         assert counts(studio) == start
-    from eva_workflow_sdk.logic_contract import FrozenLogic, definition_digest
+    from workflow_studio_sdk.logic_contract import FrozenLogic, definition_digest
 
     invalid = {**RULE.definition, "cases": []}
     pin = FrozenLogic.model_validate(
@@ -254,7 +254,7 @@ def test_uncertified_workflow_runs_with_an_unapproved_rule(lab):
     assert response.status_code == 200, response.text
     release = response.json()["id"]
     clients["release-owner"].post(f"/api/releases/{release}/activate").raise_for_status()
-    from eva_workflow_sdk import Client
+    from workflow_studio_sdk import Client
 
     accepted = Client(clients["requester"]).submit_run(
         release, spec["example_input"], key="unapproved-ticket-01"

@@ -1,3 +1,0 @@
-Building wheel (uv build backend)...
-Successfully built /Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab/build/finance-acr-business-20261116-r2/project/wheelhouse/eva_finance_desk-0.3.0-py3-none-any.whl
-{"project": "/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab/build/finance-acr-business-20261116-r2/project", "archive": "/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab/build/finance-acr-business-20261116-r2/eva-finance-desk-0.3.0-project.tar.gz", "release_id": "rel_c496bde01d3b4c939a69c5f9", "files": 65, "offline_dependencies": 42}

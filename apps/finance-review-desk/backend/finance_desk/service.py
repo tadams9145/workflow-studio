@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Callable
 from typing import Any
 
-from eva_workflow_sdk import (
+from workflow_studio_sdk import (
     BoundWorkflow,
     Client,
     DecisionRequest,
@@ -14,8 +14,8 @@ from eva_workflow_sdk import (
     RunHandle,
     StudioRequestError,
 )
-from eva_workflow_sdk.contracts import digest
-from eva_workflow_sdk.models import RunView
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_sdk.models import RunView
 
 from .session import Identity
 from .storage import Store, encode, now
@@ -89,7 +89,9 @@ class Desk:
             principal.team,
             unacknowledged_subject=principal.subject if self.business_mode else None,
         )
-        summaries = [self.store.view(row) for row in rows]
+        # Request content goes to its submitter, reviewers and auditors only (06-SPECS.md
+        # section 14); the desk lists nobody else's cached inputs.
+        summaries = [self.store.view(row) for row in rows if _may_read(principal, row)]
         runs = {item["run_id"]: item for item in summaries if item["run_id"]}
         if runs and "review" in principal.permissions:
             for review in client.reviews():
@@ -114,9 +116,9 @@ class Desk:
 
     def get(self, principal: Identity, assessment_id: str) -> sqlite3.Row:
         row = self.store.get(principal.team, assessment_id)
-        if row is None or (
-            self.business_mode and row["run_id"] is None and row["subject"] != principal.subject
-        ):
+        # An unsubmitted intent holds request content that only its writer has seen. A
+        # submitted one is read from the Studio, which applies the same rule.
+        if row is None or (row["run_id"] is None and row["subject"] != principal.subject):
             raise unavailable()
         return row
 
@@ -203,7 +205,19 @@ class Desk:
         self.store.record_observation(row, run.status, review.status if review else None, started)
         return handle, run, review
 
+    def readable(self, principal: Identity, row: sqlite3.Row) -> sqlite3.Row:
+        """Refuse a drilldown to a reader the Studio would refuse, before asking it."""
+        if not _may_read(principal, row):
+            raise DeskError(
+                403,
+                "content_not_permitted",
+                "Only the person who submitted this request, a reviewer, or an auditor can see "
+                "its content.",
+            )
+        return row
+
     def view(self, client: Client, principal: Identity, row: sqlite3.Row) -> dict[str, Any]:
+        self.readable(principal, row)
         if row["run_id"] is None:
             return self.store.view(row, subject=principal.subject)
         _, run, review = self.inspect(client, row)
@@ -342,6 +356,7 @@ class Desk:
         limit: int,
         reconcile: bool,
     ) -> dict[str, Any]:
+        self.readable(principal, row)
         if row["reconciliation_required"] and not reconcile:
             raise DeskError(
                 410, "cursor_expired", "Reconcile against the current run before pulling."
@@ -376,3 +391,10 @@ class Desk:
         except (sqlite3.IntegrityError, ValueError):
             raise integrity() from None
         return self.view(client, principal, row)
+
+
+def _may_read(principal: Identity, row: sqlite3.Row) -> bool:
+    """The Studio's content rule, for what the desk keeps itself."""
+    return row["subject"] == principal.subject or bool(
+        {"review", "read_evidence"} & set(principal.permissions)
+    )

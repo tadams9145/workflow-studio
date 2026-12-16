@@ -11,11 +11,11 @@ import math
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import ReleaseContract, WorkflowBundle
-from eva_workflow_sdk import certified_types as types
-from eva_workflow_sdk.bundles import BundleContent
-from eva_workflow_sdk.certified_types import CertifiedType, portable
-from eva_workflow_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest, encoded
+from workflow_studio_sdk import ReleaseContract, WorkflowBundle
+from workflow_studio_sdk import certified_types as types
+from workflow_studio_sdk.bundles import BundleContent
+from workflow_studio_sdk.certified_types import CertifiedType, portable
+from workflow_studio_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest, encoded
 
 from examples.supplier_approval.build_bundle import make_bundle
 from scripts import build_type_parity as table
@@ -83,7 +83,7 @@ def test_a_bundle_that_carries_a_type_expects_no_number_outside_that_range(value
     with pytest.raises(ValueError, match="outside the portable JSON range"):
         BundleContent.model_validate(_supplier(True, value))
     content = _supplier(True, value)
-    wire = {"format": "eva.workflow.bundle", "version": 1, "content": content}
+    wire = {"format": "workflow-studio.bundle", "version": 1, "content": content}
     with pytest.raises(ValueError, match="Invalid workflow bundle"):
         WorkflowBundle.load(json.dumps({**wire, "digest": digest(content)}))
     # A bundle with no type is read as it always was.

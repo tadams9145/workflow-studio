@@ -3,12 +3,12 @@
 from contextlib import closing
 
 import pytest
+from workflow_studio_server import custom_logic, type_packs
+from workflow_studio_server.contracts import Denied
+from workflow_studio_server.demo_identities import seed_demo
+from workflow_studio_server.row_auth import disposable_store_key
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import custom_logic, type_packs
-from studio_lab.contracts import Denied
-from studio_lab.demo_identities import seed_demo
-from studio_lab.row_auth import disposable_store_key
-from studio_lab.runtime import Studio
 from studio_tests import sample_type
 from studio_tests.certified_support import documents
 from studio_tests.test_certified_journey import (
@@ -17,7 +17,7 @@ from studio_tests.test_certified_journey import (
 
 
 def test_a_refused_install_leaves_the_workspace_exactly_as_it_was(tmp_path):
-    from eva_workflow_sdk.logic_contract import FrozenLogic
+    from workflow_studio_sdk.logic_contract import FrozenLogic
 
     with closing(Studio(tmp_path / "packs.sqlite", key_provider=disposable_store_key())) as studio:
         seed_demo(studio, TEAM)

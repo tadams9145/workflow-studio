@@ -21,13 +21,12 @@ from typing import Any, Protocol, cast
 from urllib.parse import urlsplit
 
 import httpx
-from eva_workflow_sdk import Client
-from eva_workflow_sdk.codegen import generate_client
-from eva_workflow_sdk.release_contract import ReleaseContract
 from fastapi.testclient import TestClient
-
-from studio_lab.api import create_app as studio_app
-from studio_lab.runtime import Studio
+from workflow_studio_sdk import Client
+from workflow_studio_sdk.codegen import generate_client
+from workflow_studio_sdk.release_contract import ReleaseContract
+from workflow_studio_server.api import create_app as studio_app
+from workflow_studio_server.runtime import Studio
 
 type JSONObject = dict[str, Any]
 
@@ -702,8 +701,8 @@ class Journey:
 
 def installed_journey(project: Path, directory: Path) -> dict[str, object]:
     packages = {
-        "eva-workflow-sdk": "eva_workflow_sdk",
-        "eva-workflow-dev": "studio_lab",
+        "workflow-studio-sdk": "workflow_studio_sdk",
+        "workflow-studio-server": "workflow_studio_server",
         "eva-finance-desk": "finance_desk.app",
     }
     prefix = Path(sys.prefix).resolve()

@@ -1,2 +1,0 @@
-All checks passed!
-24 files already formatted

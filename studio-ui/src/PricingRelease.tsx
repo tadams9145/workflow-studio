@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { LoadMore } from "./common/LoadMore";
 import { ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,10 +19,39 @@ import {
   versionStatusWords,
   type ListedVersion,
 } from "./version-status";
-import { cannotOpen, readRefused } from "./type-refusals";
+import { cannotOpen } from "./type-refusals";
+import { TypeCaseResults } from "./TypeCases";
+import type { ObservedField } from "./workflow-types";
+import type { TypeCaseRun } from "./type-cases";
+import { pricingWorkflowId } from "./common/pricing-workflow";
+import type { History } from "./compare-active";
+import { isWireTimestamp } from "../../packages/workflow-studio-client/src/wire";
+import {
+  changeAndRead,
+  checkedReplays,
+  matchesGovernance,
+  matchesSubmission,
+  useFrozenEvidence,
+  type ReleaseTarget,
+  type EvidenceRead,
+} from "./frozen-submission";
+import {
+  activationCasesLine,
+  lifecycleActions,
+  type ActivationCases,
+  type VersionEntry,
+} from "./release-lifecycle";
+import { ActivationReplays, VersionChanges } from "./VersionChanges";
 import "./pricing-cases.css";
 
 export interface ReleaseGovernance {
+  release_id: string;
+  workflow_id: string;
+  version: number;
+  submission_policy: "required" | "untyped-development" | "untyped-production";
+  activatable: boolean;
+  current: (ReleaseTarget & { status: "active" }) | null;
+  activation_cases: Receipt | null;
   release_digest: string;
   authors: string[];
   publisher: string;
@@ -43,6 +73,25 @@ export interface ReleaseEvidence<Run = CaseRun, Case = PricingCase> {
   summary: PricingSummary;
   access: string[];
   recorded_at: string;
+  /** Current export guidance is separate from the confirmed submission. */
+  export_blocker?: string;
+}
+
+/** Older presentation data only carried a digest. Never ignore version fields
+ * when present. Live controls separately require the complete projection. */
+function sameDisplayedVersion(
+  governance: ReleaseGovernance,
+  evidence: ReleaseEvidence<unknown, unknown>,
+) {
+  return (
+    governance.release_digest === evidence.release_digest &&
+    ((governance.release_id === undefined &&
+      governance.workflow_id === undefined &&
+      governance.version === undefined) ||
+      (governance.release_id === evidence.release_id &&
+        governance.workflow_id === evidence.workflow_id &&
+        governance.version === evidence.version))
+  );
 }
 
 /** Activate shows only with the permission, on a submitted release, for matching evidence. */
@@ -51,11 +100,50 @@ export function activateVisible(
   governance: ReleaseGovernance | null,
   evidence: ReleaseEvidence<unknown, unknown> | null,
 ): boolean {
+  // The lifecycle's own table says from which state Activate may be offered, and to whom.
   return (
-    canActivate &&
-    governance?.status === "published" &&
+    lifecycleActions(
+      governance?.status,
+      canActivate ? ["activate"] : [],
+    ).includes("activate") &&
     !!evidence &&
-    evidence.release_digest === governance.release_digest
+    !!governance &&
+    sameDisplayedVersion(governance, evidence)
+  );
+}
+
+/** Only evidence returned by useFrozenEvidence can reach either Activate control. */
+export function canActivateSubmission(
+  allowed: boolean,
+  target: ReleaseTarget,
+  governance: ReleaseGovernance | null,
+  evidence: EvidenceRead,
+) {
+  return (
+    matchesSubmission(target, evidence) &&
+    matchesGovernance(target, governance) &&
+    governance.submission_policy === "required" &&
+    governance.activatable &&
+    activateVisible(allowed, governance, evidence)
+  );
+}
+
+/** Only Releases handles untyped workflows. A 404 alone never identifies one. */
+export function canActivateVersion(
+  allowed: boolean,
+  target: ReleaseTarget,
+  governance: ReleaseGovernance | null,
+  evidence: EvidenceRead,
+) {
+  return (
+    canActivateSubmission(allowed, target, governance, evidence) ||
+    (allowed &&
+      matchesGovernance(target, governance) &&
+      governance.status === "published" &&
+      governance.activatable &&
+      governance.submission_policy === "untyped-development" &&
+      target.workflow_id !== pricingWorkflowId &&
+      evidence === "absent")
   );
 }
 
@@ -98,7 +186,7 @@ export function GovernanceView({
  */
 export interface TypedRelease {
   evidencePath: (releaseId: string) => string;
-  results: (run: unknown) => ReactNode;
+  observed: readonly ObservedField[];
   subject: string;
 }
 
@@ -112,7 +200,7 @@ export function ReleaseEvidenceView<Run = CaseRun>({
   /** How the case results are shown; by default, the pricing review's table. */
   results?: (run: Run) => ReactNode;
 }) {
-  const matches = evidence.release_digest === governance.release_digest;
+  const matches = sameDisplayedVersion(governance, evidence);
   return (
     <div className="pricing-release-evidence">
       <GovernanceView governance={governance} version={evidence.version} />
@@ -128,14 +216,19 @@ export function ReleaseEvidenceView<Run = CaseRun>({
         {evidence.confirmation.confirmed_by} at{" "}
         {evidence.confirmation.confirmed_at}.
       </p>
-      <section>
-        <h4>Access it needs</h4>
-        <ul>
-          {evidence.access.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      </section>
+      {(results ||
+        !evidence.access.every((line) =>
+          evidence.summary.access.includes(line),
+        )) && (
+        <section>
+          <h4>Access it needs</h4>
+          <ul>
+            {evidence.access.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       <section>
         <h4>Case results</h4>
         {results ? (
@@ -144,8 +237,196 @@ export function ReleaseEvidenceView<Run = CaseRun>({
           <CaseResults run={evidence.run as CaseRun} />
         )}
       </section>
+      {matches && evidence.export_blocker && (
+        <p className="pricing-notice" role="note">
+          {evidence.export_blocker}
+        </p>
+      )}
       <SummaryView summary={evidence.summary} />
     </div>
+  );
+}
+
+/** The two activation surfaces use the same frozen fields. A currently offered
+ * type can supply labels, but never remove fields from a historical result. */
+function submittedResults(run: TypeCaseRun, labels: readonly ObservedField[]) {
+  const names = new Set(
+    run.results.flatMap((row) => [
+      ...Object.keys(row.observed),
+      ...Object.keys(row.expected),
+    ]),
+  );
+  const observed = labels.filter((field) => names.delete(field.name));
+  for (const name of names)
+    observed.push({ name, label: name, choices: [], path: [] });
+  return <TypeCaseResults run={run} observed={observed} />;
+}
+
+export function FrozenSubmissionPanel({
+  evidence,
+  governance,
+  target,
+  labels = [],
+}: {
+  evidence: EvidenceRead;
+  governance: ReleaseGovernance | null;
+  target: ReleaseTarget;
+  labels?: readonly ObservedField[];
+}) {
+  if (!governance) return null;
+  if (!matchesGovernance(target, governance))
+    return (
+      <p className="pricing-error" role="alert">
+        The governance record does not match this version. Reload to try again.
+      </p>
+    );
+  const mismatch =
+    evidence === "mismatch" ||
+    (evidence === "absent" &&
+      (governance.submission_policy === "required" ||
+        target.workflow_id === pricingWorkflowId)) ||
+    (!!evidence &&
+      typeof evidence === "object" &&
+      !matchesSubmission(target, evidence));
+  if (!mismatch && evidence && typeof evidence === "object") {
+    return (
+      <>
+        <h3>At submission</h3>
+        <p className="pricing-meta break-all">
+          Release <code>{target.id}</code> · Digest <code>{target.digest}</code>
+        </p>
+        <ReleaseEvidenceView
+          governance={governance}
+          evidence={evidence}
+          results={
+            target.workflow_id === pricingWorkflowId
+              ? undefined
+              : (run) => submittedResults(run as TypeCaseRun, labels)
+          }
+        />
+      </>
+    );
+  }
+  return (
+    <div className="pricing-release-evidence">
+      <GovernanceView governance={governance} version={target.version} />
+      {mismatch ? (
+        <p className="pricing-error" role="alert">
+          The submitted evidence is incomplete or does not match this version.
+          Activation is unavailable. Reload to check the version again.
+        </p>
+      ) : evidence === "absent" ? (
+        <p className="pricing-notice" role="note">
+          {governance.submission_policy === "untyped-development"
+            ? "This development workflow has no certified type or submitted example cases."
+            : "This workflow has no certified type. It cannot be activated in production."}
+        </p>
+      ) : evidence === "refused" ? (
+        <p>{cannotOpen("The case evidence for this version")}</p>
+      ) : evidence === "failed" ? (
+        <p className="pricing-error" role="alert">
+          The case evidence for this version could not be loaded. A version
+          cannot be activated without it. Reload the page to try again.
+        </p>
+      ) : (
+        <p className="pricing-meta" role="status">
+          Loading case evidence…
+        </p>
+      )}
+    </div>
+  );
+}
+
+type Receipt = ActivationCases & { release_id: string; release_digest: string };
+type HistoryEntry = VersionEntry & { activation_history?: Receipt[] };
+
+/** Old servers expose only the last total. Never infer missing activations or
+ * substitute the example results for what was replayed. */
+export function ActivationHistory({ entry }: { entry: HistoryEntry }) {
+  const history = entry.activation_history;
+  const records =
+    history ??
+    (entry.activation_cases ? [entry.activation_cases as Receipt] : []);
+  if (!Array.isArray(records) || !records.length)
+    return entry.status === "active" ? (
+      <p role="status">Activation history is unavailable.</p>
+    ) : null;
+  return (
+    <section aria-label="Activation history" className="space-y-1">
+      <h3>{history ? "Activation history" : "Latest recorded activation"}</h3>
+      <ol>
+        {records.map((row, index) => (
+          <li key={index}>
+            {row?.release_id === entry.release_id &&
+            row.release_digest === entry.digest &&
+            Number.isSafeInteger(row.total) &&
+            row.total > 0 &&
+            Number.isSafeInteger(row.passed) &&
+            row.passed >= 0 &&
+            row.passed <= row.total &&
+            isWireTimestamp(row.ran_at) &&
+            typeof row.ran_by === "string" &&
+            !!row.ran_by.trim() &&
+            typeof row.rerun === "boolean" ? (
+              <>
+                {history && <strong>Activation {index + 1} · </strong>}
+                {activationCasesLine(row)} {row.ran_by} · {row.ran_at}
+              </>
+            ) : (
+              <span role="alert">
+                An activation record could not be verified.
+              </span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** A receipt is only meaningful alongside the submission it replayed. */
+export function VerifiedActivationReplays({
+  api,
+  target,
+  governance,
+  evidence,
+}: {
+  api: Api;
+  target: ReleaseTarget;
+  governance: ReleaseGovernance;
+  evidence: EvidenceRead;
+}) {
+  const latest = governance.activation_cases;
+  if (
+    !matchesGovernance(target, governance) ||
+    latest?.release_id !== target.id ||
+    latest.release_digest !== target.digest ||
+    !matchesSubmission(target, evidence)
+  )
+    return null;
+  const read = async <T,>(path: string) => {
+    const page = await api<History>(path);
+    const before = new URLSearchParams(path.split("?")[1]).get("before");
+    return (await checkedReplays(
+      page,
+      target,
+      evidence,
+      before ? Number(before) : undefined,
+      latest,
+    )) as T;
+  };
+  return (
+    <ActivationReplays
+      key={JSON.stringify([
+        target.id,
+        target.digest,
+        governance.status,
+        governance.changed_at,
+      ])}
+      api={read}
+      releaseId={target.id}
+      digest={target.digest}
+    />
   );
 }
 
@@ -171,8 +452,7 @@ const notChanged: Record<Change, string> = {
  */
 function ReleaseVersion({
   api,
-  releaseId,
-  version,
+  target,
   canActivate,
   canManage,
   onActivated,
@@ -180,11 +460,13 @@ function ReleaseVersion({
   onChanging,
   onChanged,
   typed,
+  subject,
 }: {
   api: Api;
-  releaseId: string;
-  version: number;
+  target: ReleaseTarget;
   typed?: TypedRelease;
+  /** Who is signed in, where the panel is told; the typed panel's own subject wins. */
+  subject?: string;
   canActivate: boolean;
   canManage: boolean;
   onActivated?: (governance: ReleaseGovernance) => void;
@@ -194,10 +476,9 @@ function ReleaseVersion({
   onChanged?: () => void;
 }) {
   const [governance, setGovernance] = useState<ReleaseGovernance | null>(null);
-  const [evidence, setEvidence] = useState<ReleaseEvidence<unknown, unknown> | null>(null);
-  const [evidenceFailed, setEvidenceFailed] = useState(false);
-  // True when a typed version's evidence was refused for the person signed in.
-  const [evidenceRefused, setEvidenceRefused] = useState(false);
+  const { id: releaseId, version } = target;
+  const read = useFrozenEvidence(api, target);
+  const evidence = typeof read === "object" ? read : null;
   const [error, setError] = useState("");
   // True when the status could not be read after a change, so no further change is offered.
   const [unchecked, setUnchecked] = useState(false);
@@ -210,36 +491,52 @@ function ReleaseVersion({
   const keepControl = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const base = `/releases/${encodeURIComponent(releaseId)}`;
+  // Whoever edited, first submitted or confirmed the version may not activate it, on the
+  // pricing review's panel as on a typed one: the server refuses each of them, from the
+  // authors and submitter its governance record returns and the confirmer the evidence names.
+  const confirmer = evidence?.confirmation?.confirmed_by ?? null;
+  const who = typed?.subject ?? subject;
+  const person = who ? { subject: who } : undefined;
+  const personNote = person
+    ? activationNote(canActivate, person.subject, governance, confirmer)
+    : null;
+  const canActivateThis =
+    !!person &&
+    activationOffered(
+      canActivateSubmission(canActivate, target, governance, read),
+      person,
+      governance,
+      confirmer,
+    );
   const show = (next: ReleaseGovernance) => {
+    if (!matchesGovernance(target, next)) {
+      setGovernance(null);
+      setError(
+        "The governance record does not match this version. Reload to try again.",
+      );
+      return;
+    }
     setGovernance(next);
     onStatus?.(releaseId, next.status);
   };
 
   useEffect(() => {
     shown.current = true;
+    let current = true;
     // Nothing has been read for this version since it was put on screen.
+    setGovernance(null);
+    setError("");
     onStatus?.(releaseId, undefined);
     api<ReleaseGovernance>(`${base}/governance`).then(
       (read) => {
-        if (shown.current) show(read);
+        if (current) show(read);
       },
       (failure: Error) => {
-        if (shown.current) setError(failure.message);
-      },
-    );
-    api<ReleaseEvidence<unknown, unknown>>(
-      typed ? typed.evidencePath(releaseId) : `${base}/pricing-cases`,
-    ).then(
-      (read) => {
-        if (shown.current) setEvidence(read);
-      },
-      (failure: unknown) => {
-        if (!shown.current) return;
-        setEvidenceFailed(true);
-        if (typed && readRefused(failure)) setEvidenceRefused(true);
+        if (current) setError(failure.message);
       },
     );
     return () => {
+      current = false;
       shown.current = false;
     };
   }, [api, base]);
@@ -260,6 +557,8 @@ function ReleaseVersion({
 
   /** Sends one change. No other version can be chosen until it has finished. */
   const send = async (change: Change) => {
+    if (busy || unchecked || (change === "activate" && !canActivateThis))
+      return;
     onChanging(true);
     try {
       await sendAndShow(change);
@@ -273,36 +572,32 @@ function ReleaseVersion({
     setError("");
     setOutcome("");
     setNote("");
-    let answer: ReleaseGovernance | null = null;
-    let refusal = "";
-    try {
-      answer = await api<ReleaseGovernance>(`${base}/${change}`, "POST");
-    } catch (failure) {
-      refusal = failure instanceof Error ? failure.message : notChanged[change];
-    }
+    const { answer, latest, failure } = await changeAndRead(
+      api,
+      target,
+      change,
+    );
     // Which version is active may have changed, whatever was answered.
     onChanged?.();
     if (!shown.current) return;
-    // The answer to a change is the version's new record. It is shown without waiting.
-    const answered = typeof answer?.status === "string" ? answer : null;
-    if (answered) show(answered);
+    const checked = latest ?? answer;
+    if (checked) show(checked);
     if (answer) setOutcome(changed[change]);
-    else setError(refusal);
-    // Someone else may have changed the version, so its record is read again either way.
-    const latest = await api<ReleaseGovernance>(`${base}/governance`).catch(
-      () => null,
-    );
-    if (!shown.current) return;
-    if (latest) show(latest);
-    else if (answered)
+    else if (change === "activate" && latest?.status === "active")
+      setOutcome("Studio confirmed this version is active.");
+    else
+      setError(failure instanceof Error ? failure.message : notChanged[change]);
+    if (!latest && answer)
       setNote(
         "The latest status could not be read again. Reload the page to check it.",
       );
-    setUnchecked(!latest && !answered);
+    setUnchecked(!latest && (!answer || change === "activate"));
     setBusy("");
     if (change === "quarantine") closeConfirmation();
-    if (answer && change === "activate") onActivated?.(answer);
+    if (change === "activate" && latest?.status === "active")
+      onActivated?.(latest);
   };
+  const compare = governance?.current;
   const control = suspensionControl(canManage, governance?.status);
   const stopped = !!busy || unchecked;
 
@@ -318,27 +613,38 @@ function ReleaseVersion({
       )}
       {governance && (
         <>
-          {evidence ? (
-            <ReleaseEvidenceView
+          {evidence && compare && compare.id !== target.id && (
+            <VersionChanges
+              api={api}
+              target={compare}
+              candidate={target}
               evidence={evidence}
-              governance={governance}
-              results={typed?.results}
             />
-          ) : (
-            <div className="pricing-release-evidence">
-              <GovernanceView governance={governance} version={version} />
-              {evidenceRefused ? (
-                <p>{cannotOpen("The case evidence for this version")}</p>
-              ) : evidenceFailed ? (
-                <p className="pricing-error" role="alert">
-                  The case evidence for this version could not be loaded. A
-                  version cannot be activated without it. Reload the page to try
-                  again.
-                </p>
-              ) : (
-                <p className="pricing-meta">Loading case evidence…</p>
-              )}
-            </div>
+          )}
+          <FrozenSubmissionPanel
+            evidence={read}
+            governance={governance}
+            target={target}
+            labels={typed?.observed}
+          />
+          {(governance.status === "active" || governance.changed_at) && (
+            <>
+              <ActivationHistory
+                entry={{
+                  release_id: target.id,
+                  version: target.version,
+                  digest: target.digest,
+                  status: governance.status,
+                  activation_cases: governance.activation_cases,
+                }}
+              />
+              <VerifiedActivationReplays
+                api={api}
+                target={target}
+                governance={governance}
+                evidence={read}
+              />
+            </>
           )}
           {unchecked && (
             <p className="pricing-error" role="alert">
@@ -356,16 +662,12 @@ function ReleaseVersion({
               {note}
             </p>
           )}
-          {typed && activationNote(canActivate, typed.subject, governance) && (
+          {person && personNote && (
             <p className="pricing-notice" role="note">
-              {activationNote(canActivate, typed.subject, governance)}
+              {personNote}
             </p>
           )}
-          {activationOffered(
-            activateVisible(canActivate, governance, evidence),
-            typed,
-            governance,
-          ) && (
+          {canActivateThis && (
             <Button
               type="button"
               disabled={stopped}
@@ -450,6 +752,7 @@ function ReleaseVersion({
 export function PricingRelease({
   api,
   versions,
+  loadMore,
   selected,
   onSelect,
   canActivate,
@@ -458,13 +761,17 @@ export function PricingRelease({
   onStatus,
   onChanged,
   typed,
+  subject,
 }: {
   api: Api;
   typed?: TypedRelease;
-  /** Every version of the workflow, newest first. */
-  versions: readonly ListedVersion[];
+  /** Who is signed in, so that Activate is not offered to a person the server refuses. */
+  subject?: string;
+  /** Loaded versions of the workflow, newest first. */
+  versions: readonly (ListedVersion & ReleaseTarget)[];
+  loadMore?: () => Promise<void>;
   /** The version shown. */
-  selected: ListedVersion;
+  selected: ListedVersion & ReleaseTarget;
   onSelect: (releaseId: string) => void;
   canActivate: boolean;
   canManage?: boolean;
@@ -522,11 +829,17 @@ export function PricingRelease({
           )}
         </div>
       )}
+      <LoadMore load={loadMore} disabled={changing} />
       <ReleaseVersion
-        key={selected.id}
+        key={JSON.stringify([
+          selected.id,
+          selected.workflow_id,
+          selected.version,
+          selected.digest,
+          typed?.subject ?? subject,
+        ])}
         api={api}
-        releaseId={selected.id}
-        version={selected.version}
+        target={selected}
         canActivate={canActivate}
         canManage={canManage}
         onActivated={onActivated}
@@ -534,6 +847,7 @@ export function PricingRelease({
         onChanging={setChanging}
         onChanged={onChanged}
         typed={typed}
+        subject={subject}
       />
     </section>
   );

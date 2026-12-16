@@ -211,6 +211,23 @@ function rebind(spec: Workflow, blueprint: PricingBlueprint): Workflow {
   };
 }
 
+// Room one drawn block needs, with its problems list and a margin, so two never overlap.
+const FOOTPRINT = { width: 264, height: 112 };
+
+/** `at`, or the nearest place below it that no placed block already covers. */
+function clearPlace(spec: Workflow, at: Position): Position {
+  const covered = (place: Position) =>
+    spec.nodes.some(
+      (n) =>
+        Math.abs(n.position.x - place.x) < FOOTPRINT.width &&
+        Math.abs(n.position.y - place.y) < FOOTPRINT.height,
+    );
+  let place: Position = { x: at.x, y: at.y };
+  for (let tries = 0; tries <= spec.nodes.length && covered(place); tries += 1)
+    place = { x: place.x + 32, y: place.y + FOOTPRINT.height + 8 };
+  return place;
+}
+
 export function placeBlock(
   spec: Workflow,
   blueprint: PricingBlueprint,
@@ -219,11 +236,18 @@ export function placeBlock(
   position?: Position,
 ): Workflow {
   const count = spec.nodes.length;
-  const at = position ?? {
-    x: 60 + (count % 4) * 280,
-    y: 60 + Math.floor(count / 4) * 220 + (count % 2) * 60,
-  };
   const template = entry.role ? templates(blueprint).get(entry.role) : null;
+  // A block of the pricing review goes where the review draws it, whatever the order it
+  // is added in. A registered operation has no drawn place and starts from the grid.
+  const at =
+    position ??
+    clearPlace(
+      spec,
+      template?.position ?? {
+        x: 60 + (count % 4) * 280,
+        y: 60 + Math.floor(count / 4) * 220 + (count % 2) * 60,
+      },
+    );
   const node: Step = template
     ? { ...clone(template), id, position: at }
     : {
@@ -264,6 +288,40 @@ export function outputPorts(node: Step, blueprint: PricingBlueprint): Port[] {
         .map((e) => e.port),
     ),
   ];
+}
+
+/** The ways out of a block that lead nowhere yet, in the order the block lists them. */
+export function openExits(
+  node: Step,
+  spec: Workflow,
+  blueprint: PricingBlueprint,
+): Port[] {
+  return outputPorts(node, blueprint).filter(
+    (port) =>
+      !spec.edges.some((edge) => edge.source === node.id && edge.port === port),
+  );
+}
+
+/**
+ * Places a block and connects one exit of an existing block to it, as one change. It is
+ * the same placing and the same connecting as doing the two by hand, so the server
+ * judges the result exactly as it would have.
+ */
+export function addNextBlock(
+  spec: Workflow,
+  blueprint: PricingBlueprint,
+  entry: PaletteEntry,
+  id: string,
+  source: string,
+  port: Port,
+): Workflow {
+  return connectBlocks(
+    placeBlock(spec, blueprint, entry, id),
+    blueprint,
+    source,
+    port,
+    id,
+  );
 }
 
 export function connectBlocks(
@@ -319,6 +377,27 @@ export function moveBlocks(
 
 const humanize = (name: string) =>
   (name.charAt(0).toUpperCase() + name.slice(1)).replaceAll("_", " ");
+
+/** One plain fact about a block, for the line under its name on the canvas. */
+export function blockFact(node: Step, role: PricingRole | null): string {
+  if (node.kind === "review")
+    return `Decision window ${Math.round((node.review?.expires_after_seconds ?? 3600) / 60)} min`;
+  if (node.kind === "publish") {
+    const count = Object.keys(node.bindings).length;
+    return `Saves ${count} ${count === 1 ? "field" : "fields"}`;
+  }
+  const read = requestFieldsRead(node);
+  if (node.kind === "condition")
+    return read.length ? `Checks ${read.join(" and ")}` : "Checks the request";
+  if (role === null) return "Registered operation";
+  if (!read.length) return "Reads earlier results";
+  const whole = Object.values(node.bindings).some(
+    (binding) => binding.source === "input" && !binding.path?.length,
+  );
+  return whole
+    ? "Reads the request"
+    : `Reads ${read.length} request ${read.length === 1 ? "field" : "fields"}`;
+}
 
 /** The request fields a block reads, in plain words. Fixed by the blueprint. */
 export function requestFieldsRead(node: Step): string[] {

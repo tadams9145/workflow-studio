@@ -148,7 +148,7 @@ export function runFor(sequence, status = "pending") {
   };
 }
 
-export async function browserTest(run) {
+export async function browserTest(run, { serverOrigin = origin, serveAssets = false } = {}) {
   const browser = await chromium.launch({
     executablePath: process.env.STUDIO_BROWSER_EXECUTABLE,
     args: [
@@ -188,8 +188,9 @@ export async function browserTest(run) {
       await page.route("**/*", async (route) => {
         const request = route.request();
         const url = new URL(request.url());
-        if (url.origin !== origin) return route.abort();
+        if (url.origin !== serverOrigin) return route.abort();
         if (!url.pathname.startsWith("/api/")) {
+          if (serveAssets) return route.continue();
           const asset = url.pathname === "/" ? "/index.html" : url.pathname;
           return route.fulfill({
             path: fileURLToPath(new URL(`../dist${asset}`, import.meta.url)),

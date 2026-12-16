@@ -19,7 +19,7 @@ test("a version's status reads in the words people use", () => {
   assert.equal(versionStatusWords("published"), submittedWords);
   assert.equal(versionStatusWords("active"), "Active");
   assert.equal(versionStatusWords("quarantined"), "Suspended");
-  for (const status of [undefined, null, "", "retired", 3, "toString"])
+  for (const status of [undefined, null, "", "archived", 3, "toString"])
     assert.equal(versionStatusWords(status), null, String(status));
 });
 
@@ -35,7 +35,7 @@ test("the heading keeps its earlier label while a status has not been read", () 
 });
 
 test("a status this screen does not know is called unavailable, never submitted", () => {
-  for (const status of ["", "retired", 3, "toString"]) {
+  for (const status of ["", "archived", 3, "toString"]) {
     assert.equal(versionBadge(2, status), "Status unavailable · v2");
     assert.deepEqual(headingVersion(false, { version: 5 }, status), {
       label: "Status unavailable · v5",
@@ -245,4 +245,59 @@ test("the heading for a release panel never uses a status read on an earlier vis
   assert.deepEqual(panelHeading(listed, undefined).release, listed);
   // The general builder's heading keeps its earlier wording while nothing has been read.
   assert.equal(headingVersion(false, { version: 2 }).label, "Published · v2");
+});
+
+test("a person shown no draft reads the state of the version requests go to, never Draft", () => {
+  const { versionsHeading } = versionStatus;
+  const listed = [
+    { id: "a", workflow_id: "w", version: 1, status: "active" },
+    { id: "b", workflow_id: "w", version: 2, status: "published" },
+    { id: "c", workflow_id: "other", version: 9, status: "active" },
+  ];
+  assert.deepEqual(versionsHeading(listed, "w"), { label: "Active · v1", state: "active" });
+  assert.deepEqual(versionsHeading(listed.slice(1), "w"), {
+    label: "Submitted, waiting for activation · v2",
+    state: "submitted",
+  });
+  assert.deepEqual(
+    versionsHeading([{ id: "d", workflow_id: "w", version: 3, status: "quarantined" }], "w"),
+    { label: "Suspended · v3", state: "suspended" },
+  );
+  assert.deepEqual(versionsHeading([{ id: "e", workflow_id: "w", version: 4 }], "w"), {
+    label: "Status unavailable · v4",
+    state: "unavailable",
+  });
+  assert.deepEqual(versionsHeading([], "w"), { label: "No version yet", state: "none" });
+  assert.deepEqual(versionsHeading(null, "w"), {
+    label: "Version status unavailable",
+    state: "unavailable",
+  });
+  for (const listing of [listed, [], null])
+    assert.doesNotMatch(versionsHeading(listing, "w").label, /Draft/);
+});
+
+test("a declined or retired version reads as such and offers no change (lane 9D)", () => {
+  assert.equal(versionStatusWords("declined"), "Declined");
+  assert.equal(versionStatusWords("retired"), "Retired");
+  assert.deepEqual(headingVersion(false, { version: 3 }, "retired"), {
+    label: "Retired · v3",
+    state: "retired",
+  });
+  assert.deepEqual(headingVersion(false, { version: 4 }, "declined"), {
+    label: "Declined · v4",
+    state: "declined",
+  });
+  assert.equal(suspensionControl(true, "retired"), null);
+  assert.equal(suspensionControl(true, "declined"), null);
+  const retired = releaseStanding({ status: "retired", changed_by: "release-owner", changed_at: "t" });
+  assert.equal(retired.status, "Retired");
+  assert.equal(retired.changeLabel, "Retired by");
+  const declined = releaseStanding({ status: "declined", changed_by: "release-owner", changed_at: "t" });
+  assert.equal(declined.status, "Declined");
+  assert.equal(declined.changeLabel, "Declined by");
+  // A requester shown no draft reads the newest version's real state.
+  assert.deepEqual(
+    versionStatus.versionsHeading([{ id: "a", workflow_id: "w", version: 2, status: "retired" }], "w"),
+    { label: "Retired · v2", state: "retired" },
+  );
 });

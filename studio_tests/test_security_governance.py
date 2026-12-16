@@ -1,12 +1,12 @@
 """ST-04: independent approval, explicit activation and atomic authority audit."""
 
 import pytest
-from eva_workflow_sdk import Client, StudioRequestError
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, StudioRequestError
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import Denied, Operation
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.api import create_app
-from studio_lab.contracts import Denied, Operation
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import enroll_test_principal
 
 
@@ -99,7 +99,7 @@ def test_st04_even_dual_grant_cannot_self_approve(tmp_path):
 
 
 def test_st04_release_author_with_activation_permission_cannot_activate(tmp_path):
-    from studio_lab import governance
+    from workflow_studio_server import governance
 
     s = Studio(tmp_path / "independent.sqlite")
     try:
@@ -133,7 +133,7 @@ def test_st04_release_author_with_activation_permission_cannot_activate(tmp_path
 
 @pytest.mark.parametrize("command", ["publish", "grant", "revoke", "quarantine", "restore"])
 def test_st04_authority_commands_roll_back_if_audit_fails(tmp_path, monkeypatch, command):
-    from studio_lab import governance
+    from workflow_studio_server import governance
 
     s = Studio(tmp_path / "commands.sqlite")
     try:
@@ -143,7 +143,7 @@ def test_st04_authority_commands_roll_back_if_audit_fails(tmp_path, monkeypatch,
             s.quarantine("lab", rel["id"], actor="publisher")
         if command == "publish":
             draft = s.get("draft", "service-brief", "lab")
-            from studio_lab.contracts import Workflow
+            from workflow_studio_server.contracts import Workflow
 
             spec = Workflow.model_validate(draft["spec"]).model_copy(
                 update={"name": "Changed fixture"}

@@ -1,6 +1,6 @@
 # Store authentication key
 
-The Studio constructor accepts `key_provider: Callable[[], bytes]`. If omitted it reads exactly one of `EVA_STORE_MAC_KEY` (hex) or `EVA_STORE_MAC_KEY_FILE` (absolute, non-symlink file containing hex). The key must contain at least 32 bytes. Missing, conflicting or malformed configuration refuses startup before the database is created. Never put the key in SQLite, a workflow, a request, a committed configuration file, or the database backup set.
+The Studio constructor accepts `key_provider: Callable[[], bytes]`. If omitted it reads exactly one of `STUDIO_STORE_MAC_KEY` (hex) or `STUDIO_STORE_MAC_KEY_FILE` (absolute, non-symlink file containing hex). The key must contain at least 32 bytes. Missing, conflicting or malformed configuration refuses startup before the database is created. Never put the key in SQLite, a workflow, a request, a committed configuration file, or the database backup set.
 
 For disconnected tests, the root conftest supplies an ephemeral synthetic key independently of the database. Tests of the provider explicitly replace or remove it. Local operators must provision their own key outside the store through their approved secret mechanism. This change does not automatically generate a persistent secret or install a service.
 

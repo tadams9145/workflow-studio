@@ -4,14 +4,14 @@ import json
 from dataclasses import asdict
 
 import pytest
-from eva_workflow_sdk import Client, StudioRequestError
-from eva_workflow_sdk.diagnostics import inspect_diagnostics
-from eva_workflow_sdk.testkit import simulate_event_delivery
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, StudioRequestError
+from workflow_studio_sdk.diagnostics import inspect_diagnostics
+from workflow_studio_sdk.testkit import simulate_event_delivery
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
 from examples.custom_logic.fixtures import workflow
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 
@@ -28,8 +28,8 @@ def test_exact_logic_value_stays_out_of_diagnostics_events_and_failing_span_hook
         "id": "annotation-copy",
         "label": "Copy a note",
         "description": "",
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": [{"name": "note", "type": "string"}],
         "output_fields": [{"name": "copied", "type": "string"}],
@@ -48,7 +48,7 @@ def test_exact_logic_value_stays_out_of_diagnostics_events_and_failing_span_hook
     sentinel = "PRIVATE-SYNTHETIC-FIELD-98712"
     request_key = "original-key-not-observable"
     store = Studio(tmp_path / "scope.sqlite")
-    monkeypatch.setattr("studio_lab.run_events.MAX_RETAINED_EVENTS", 1)
+    monkeypatch.setattr("workflow_studio_server.run_events.MAX_RETAINED_EVENTS", 1)
     try:
         with TestClient(create_app(store)) as transport:
             enroll_test_principal(transport)

@@ -16,6 +16,7 @@ import { newWorkflow, validWorkflowId } from "./workflow-authoring";
 import type { WorkflowType } from "./workflow-types";
 import { optionalRoles, roleLabel, startingOptional } from "./type-builder";
 import type { Refusal } from "./type-refusals";
+import { GuideHint } from "./GuideLinks";
 
 export function NewWorkflowDialog({
   open,
@@ -57,6 +58,10 @@ export function NewWorkflowDialog({
   const [optional, setOptional] = useState<string[]>([]);
   const nameRef = useRef<HTMLInputElement>(null);
   const idRef = useRef<HTMLInputElement>(null);
+  // One choice per offered type version: two versions of one type, such as pricing review
+  // versions 2 and 3, are two choices.
+  const choiceOf = (item: { definition: { id: string; version: number } }) =>
+    `type:${item.definition.id}@${item.definition.version}`;
   const offeredTypes = onCreateTyped ? types : [];
   const anyCertified = !!onCreatePricing || offeredTypes.length > 0;
   const certifiedOnly = !allowBlank && anyCertified;
@@ -65,12 +70,12 @@ export function NewWorkflowDialog({
     certifiedOnly && type === "blank"
       ? onCreatePricing
         ? "pricing"
-        : `type:${offeredTypes[0]?.definition.id}`
+        : offeredTypes[0]
+          ? choiceOf(offeredTypes[0])
+          : "type:"
       : type;
   const pricing = !!onCreatePricing && chosen === "pricing";
-  const typed = offeredTypes.find(
-    (item) => `type:${item.definition.id}` === chosen,
-  );
+  const typed = offeredTypes.find((item) => choiceOf(item) === chosen);
   const reserved = typed?.definition.workflow_id ?? null;
   // Nothing can be started when neither a blank workflow nor a certified type is offered.
   const nothingOffered = !allowBlank && !anyCertified;
@@ -79,7 +84,7 @@ export function NewWorkflowDialog({
   const choose = (next: string) => {
     setType(next);
     setInvalid(null);
-    const item = offeredTypes.find((t) => `type:${t.definition.id}` === next);
+    const item = offeredTypes.find((t) => choiceOf(t) === next);
     setOptional(item ? startingOptional(item.definition) : []);
   };
   useEffect(() => {
@@ -98,7 +103,7 @@ export function NewWorkflowDialog({
       setOptional(startingOptional(typed.definition));
     // Only when the dialog opens or the offered types arrive.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, typed?.definition.id]);
+  }, [open, typed?.definition.id, typed?.definition.version]);
   return (
     <Dialog
       open={open}
@@ -121,6 +126,7 @@ export function NewWorkflowDialog({
                 ? "Your role cannot start a workflow."
                 : "Create a local draft with a Save result step. Add inputs and connect steps before publishing."}
           </DialogDescription>
+          {!nothingOffered && <GuideHint guide="analyst" />}
         </DialogHeader>
         <form
           noValidate
@@ -199,8 +205,8 @@ export function NewWorkflowDialog({
                 </>
               )}
               {offeredTypes.map((item) => {
-                const value = `type:${item.definition.id}`;
-                const help = `new-workflow-type-${item.definition.id}-help`;
+                const value = choiceOf(item);
+                const help = `new-workflow-type-${item.definition.id}-${item.definition.version}-help`;
                 return (
                   <div key={value}>
                     <label>

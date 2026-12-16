@@ -134,7 +134,7 @@ class DropReceipt:
 
 def live(project: Path, workspace: Path, ports: tuple[int, int]) -> dict[str, Any]:
     import httpx
-    from eva_workflow_sdk import Client, FinanceClient
+    import workflow_studio_server
     from test_finance_business_consumer import (
         CHANGE_REASON,
         REASON,
@@ -147,8 +147,7 @@ def live(project: Path, workspace: Path, ports: tuple[int, int]) -> dict[str, An
         sdk_denial,
     )
     from test_finance_consumer_journey import Desk, failure, success
-
-    import studio_lab
+    from workflow_studio_sdk import Client, FinanceClient
 
     contract = package_contract(project)
     generated = generated_python(project, contract)
@@ -201,8 +200,8 @@ def live(project: Path, workspace: Path, ports: tuple[int, int]) -> dict[str, An
             assets[asset] = hashlib.sha256(response.content).hexdigest()
         assert any(asset.endswith(".js") for asset in assets)
         assert any(asset.endswith(".css") for asset in assets)
-        assert studio_lab.__file__ is not None
-        studio_ui = Path(studio_lab.__file__).parent / "ui"
+        assert workflow_studio_server.__file__ is not None
+        studio_ui = Path(workflow_studio_server.__file__).parent / "ui"
         studio_assets = {}
         with httpx.Client(base_url=studio_url, trust_env=False, timeout=5) as studio_browser:
             response = studio_browser.get("/")
@@ -374,7 +373,7 @@ def main() -> None:
         print(json.dumps(live(project, args.installed_workspace, ports), indent=2))
         return
     free_ports(ports)
-    with tempfile.TemporaryDirectory(prefix="eva-acr-live-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-acr-live-") as scratch:
         directory = Path(scratch).resolve()
         external = directory / "project"
         shutil.copytree(project, external)

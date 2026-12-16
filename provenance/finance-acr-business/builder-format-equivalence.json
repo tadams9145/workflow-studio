@@ -1,8 +1,0 @@
-{
-  "executed_builder": "provenance/finance-acr-business/build_finance_desk.executed-r2.py",
-  "executed_sha256": "badb213b26ef1b8e5cecc455cb4972e9f9c2e077b3b84cc657ba8a76b059b69e",
-  "current_builder": "scripts/build_finance_desk.py",
-  "formatted_sha256": "c014db93816e15b5b771798b29128c341e5dca93f016c5d5b84099ceb32e8869",
-  "ast_identical": true,
-  "difference": "Ruff joined reference + string onto one line after the verified r2 build; no product code or artifact changed."
-}

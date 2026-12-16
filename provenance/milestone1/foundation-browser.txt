@@ -1,6 +1,0 @@
-PASS Hostile import is rejected without losing input; valid bundle previews and imports
-PASS Imported operations require explicit local fixture approval
-PASS Nested mapping executes and result provenance traces to the source receipt
-PASS Alternate route and stale-source block preserve their correct outcomes
-PASS Export preserves the portable contract and tests; unsaved edits are protected
-PASS Narrow import dialog and keyboard focus restoration remain accessible

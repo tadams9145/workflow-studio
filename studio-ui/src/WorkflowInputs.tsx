@@ -1,3 +1,4 @@
+import type { InputEdits } from "./common/draft-recovery";
 import { useEffect, useId, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,8 @@ export function WorkflowInputs({
   onOpenChange,
   onApply,
   onPendingChange,
+  initialEdits,
+  onEditsChange,
   restoreFocus,
 }: {
   spec: Workflow;
@@ -42,21 +45,23 @@ export function WorkflowInputs({
   onOpenChange: (open: boolean) => void;
   onApply: (fields: FieldSpec[], example: Workflow["example_input"]) => void;
   onPendingChange: (pending: boolean) => void;
+  initialEdits: InputEdits | null;
+  onEditsChange: (edits: InputEdits | null) => void;
   restoreFocus: () => void;
 }) {
   const id = useId();
-  const rowKey = useRef(spec.inputs.length);
+  const rowKey = useRef(initialEdits?.fields.length ?? spec.inputs.length);
   const [rows, setRows] = useState<Row[]>(() =>
-    spec.inputs.map((field, key) => ({ field, key })),
+    (initialEdits?.fields ?? spec.inputs).map((field, key) => ({ field, key })),
   );
-  const [example, setExample] = useState(() =>
-    formatAuthoringJson(spec.example_input),
+  const [example, setExample] = useState(
+    () => initialEdits?.example ?? formatAuthoringJson(spec.example_input),
   );
-  const [schemaText, setSchemaText] = useState<string | null>(null);
-  const [advanced, setAdvanced] = useState(false);
+  const [schemaText, setSchemaText] = useState(initialEdits?.schema ?? null);
+  const [advanced, setAdvanced] = useState(initialEdits?.schema != null);
   const [error, setError] = useState<InputError | null>(null);
   const [conflicts, setConflicts] = useState<string[]>([]);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState(!!initialEdits);
   const [focusRow, setFocusRow] = useState<number | null>(null);
   const fieldsHeading = useRef<HTMLHeadingElement>(null);
   const schemaRef = useRef<HTMLTextAreaElement>(null);
@@ -80,6 +85,18 @@ export function WorkflowInputs({
     setExample(formatAuthoringJson(spec.example_input));
     setSchemaText(null);
   }, [spec.inputs, spec.example_input, pending]);
+
+  useEffect(() => {
+    onEditsChange(
+      pending
+        ? {
+            fields: rows.map(({ field }) => field),
+            example,
+            schema: schemaText,
+          }
+        : null,
+    );
+  }, [rows, example, schemaText, pending, onEditsChange]);
 
   const edited = () => {
     setPending(true);

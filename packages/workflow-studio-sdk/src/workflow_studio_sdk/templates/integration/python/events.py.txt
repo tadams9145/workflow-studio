@@ -1,0 +1,37 @@
+"""Persist a page of metadata effects and its cursor together."""
+
+import re
+
+from workflow_studio_sdk import StudioRequestError
+from store import Store
+
+
+def read_events(handle, store: Store, action: str, consumer: str, limit: int) -> dict[str, object]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", consumer):
+        raise ValueError("Use a consumer name of 1 to 64 letters, digits, underscores or hyphens.")
+    previous = store.checkpoint(consumer, handle.id)
+    identity = {"run_id": handle.id, "consumer": consumer}
+    try:
+        page = handle.get_events(cursor=previous[0], limit=limit)
+    except StudioRequestError as error:
+        if error.status_code != 410 or error.code != "cursor_expired":
+            raise
+        if action == "events":
+            return {**identity, "state": "cursor_expired"}
+        snapshot = handle.inspect()
+        if not store.reconcile_events(consumer, handle.id, previous, snapshot.status):
+            return {**identity, "state": "checkpoint_changed"}
+        return {**identity, "state": "reconciled", "run_status": snapshot.status}
+
+    if action == "reconcile-events":
+        return {**identity, "state": "cursor_current"}
+    count = store.record_event_page(
+        consumer,
+        handle.id,
+        previous,
+        [(event.event_id, event.sequence, event.type, event.status) for event in page.events],
+        page.next_cursor,
+    )
+    if count is None:
+        return {**identity, "state": "checkpoint_changed"}
+    return {**identity, "state": "events", "recorded": count, "has_more": page.has_more}

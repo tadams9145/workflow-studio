@@ -3,8 +3,8 @@
 import argparse
 from pathlib import Path
 
-import studio_lab
-from studio_lab.server import DevServerError, run_server
+import workflow_studio_server
+from workflow_studio_server.server import DevServerError, run_server
 
 
 def main() -> None:
@@ -17,7 +17,7 @@ def main() -> None:
     try:
         run_server(
             args.port,
-            Path(studio_lab.__file__).parent / "ui",
+            Path(workflow_studio_server.__file__).parent / "ui",
             args.database,
             review_fixtures=True,
         )

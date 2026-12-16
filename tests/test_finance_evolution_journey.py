@@ -17,14 +17,6 @@ from threading import Barrier
 from types import ModuleType
 from typing import Any, Literal
 
-from eva_workflow_sdk import (
-    Client,
-    ReleaseContract,
-    ReleaseResponse,
-    StudioRequestError,
-    compare_releases,
-    generate_client,
-)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_finance_consumer_journey import (
@@ -35,14 +27,21 @@ from test_finance_consumer_journey import (
     load_packaged_host,
     success,
 )
-
-from studio_lab.runtime import Studio
+from workflow_studio_sdk import (
+    Client,
+    ReleaseContract,
+    ReleaseResponse,
+    StudioRequestError,
+    compare_releases,
+    generate_client,
+)
+from workflow_studio_server.runtime import Studio
 
 type Document = dict[str, Any]
 
 PACKAGES = {
-    "eva-workflow-sdk": "eva_workflow_sdk",
-    "eva-workflow-dev": "studio_lab",
+    "workflow-studio-sdk": "workflow_studio_sdk",
+    "workflow-studio-server": "workflow_studio_server",
     "eva-finance-desk": "finance_desk.app",
 }
 
@@ -54,8 +53,8 @@ def installed_versions(desk_version: str) -> dict[str, str]:
         assert location is not None and Path(location).resolve().is_relative_to(prefix)
     versions = {name: version(name) for name in PACKAGES}
     assert versions == {
-        "eva-workflow-sdk": "0.8.1",
-        "eva-workflow-dev": "0.8.1",
+        "workflow-studio-sdk": "0.8.1",
+        "workflow-studio-server": "0.8.1",
         "eva-finance-desk": desk_version,
     }
     return versions

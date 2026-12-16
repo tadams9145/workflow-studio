@@ -1,3 +1,4 @@
+import { inRecordedRank } from "./ranked-list";
 import type { Run, Workflow } from "./types";
 import type { WorkflowType } from "./workflow-types";
 
@@ -17,9 +18,13 @@ export function savedFields(
 ): { name: string; value: string }[] {
   const fields = run.status === "completed" ? run.result?.fields : undefined;
   if (!fields) return [];
+  // A ranked list reads in the rank the rule recorded; the saved result itself is unchanged.
   return Object.entries(fields).map(([name, value]) => ({
     name,
-    value: typeof value === "string" ? value : JSON.stringify(value),
+    value:
+      typeof value === "string"
+        ? value
+        : JSON.stringify(inRecordedRank(value) ?? value),
   }));
 }
 
@@ -76,5 +81,45 @@ export function requestFields(run: { inputs: Record<string, unknown> }) {
   return Object.entries(run.inputs).map(([name, value]) => ({
     name,
     value: typeof value === "string" ? value : JSON.stringify(value),
+  }));
+}
+
+/**
+ * What a rule step recommended, as its step in the history shows it: each value the rule's
+ * receipt holds, named as the type names that value where it does ("Recommended route"), and
+ * by the rule's own name for it otherwise. Nothing for a step that is not a rule's.
+ */
+export function stepRecommendation(
+  receipt:
+    | { logic?: unknown; payload?: Record<string, unknown> | null }
+    | undefined,
+  observed: readonly { name: string; label: string; path?: readonly string[] }[] = [],
+  /** The route the run's own step record names, where the server records one. */
+  recordedRoute?: unknown,
+): { name: string; label: string; value: string }[] {
+  const labels = new Map<string, string>();
+  for (const field of observed) {
+    const key = field.path?.length === 1 ? field.path[0] : field.name;
+    if (!labels.has(key)) labels.set(key, field.label);
+  }
+  if (!receipt?.logic || !receipt.payload)
+    return typeof recordedRoute === "string" && recordedRoute
+      ? [
+          {
+            name: "route",
+            label: labels.get("route") ?? "Recommended route",
+            value: recordedRoute,
+          },
+        ]
+      : [];
+  return Object.entries(receipt.payload).map(([name, value]) => ({
+    name,
+    label: labels.get(name) ?? name,
+    value:
+      typeof value === "string"
+        ? value
+        : value === null || value === undefined
+          ? "None"
+          : JSON.stringify(value),
   }));
 }

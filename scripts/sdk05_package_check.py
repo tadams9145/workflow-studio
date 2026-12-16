@@ -15,6 +15,7 @@ import time
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from email.parser import BytesParser
 from importlib.metadata import distribution
 from pathlib import Path
@@ -25,6 +26,65 @@ from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.5.0"
+
+
+@dataclass(frozen=True)
+class PackageLayout:
+    sdk: str
+    runtime: str
+    cli: str
+    client: str
+
+    def archives(self, directory: Path, version: str) -> tuple[Path, Path, Path]:
+        client = self.client.removeprefix("@").replace("/", "-")
+        return (
+            directory / f"{self.sdk}-{version}-py3-none-any.whl",
+            directory / f"{self.runtime}-{version}-py3-none-any.whl",
+            directory / f"{client}-{version}.tgz",
+        )
+
+
+CURRENT = PackageLayout(
+    "workflow_studio_sdk", "workflow_studio_server", "workflow-studio", "@workflow-studio/client"
+)
+ARCHIVED = PackageLayout(
+    "eva_workflow_sdk", "eva_workflow_dev", "eva-workflow", "@eva/workflow-client"
+)
+
+
+def consumer_source(source: str, layout: PackageLayout) -> str:
+    if layout == CURRENT:
+        return source
+    return (
+        source.replace(CURRENT.sdk, ARCHIVED.sdk)
+        .replace("'workflow_studio_server'", "'studio_lab', 'eva_force'")
+        .replace(CURRENT.client, ARCHIVED.client)
+    )
+
+
+def examples_checker(directory: Path, layout: PackageLayout) -> Path:
+    """Restore the 0.5 snippet imports and fixture names only in the disposable consumer."""
+    script = Path("scripts/sdk_examples_check.mjs")
+    if layout == CURRENT:
+        return ROOT / script
+    for relative in (script, Path("studio-ui/src/sdk-examples.ts")):
+        source = consumer_source((ROOT / relative).read_text(), layout)
+        for old, new in (
+            ('"@workflow-studio"', '"@eva"'),
+            ('join(org, "client")', 'join(org, "workflow-client")'),
+            ("workflow-studio-sdk-examples-", "eva-sdk-examples-"),
+            ("workflow-studio ", "eva-workflow "),
+            ("STUDIO_URL", "EVA_STUDIO_URL"),
+            ("STUDIO_FIXTURE_ACCESS_CODE", "EVA_FIXTURE_ACCESS_CODE"),
+            ("STUDIO_REQUEST_KEY", "EVA_REQUEST_KEY"),
+        ):
+            source = source.replace(old, new)
+        target = directory / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source)
+    (directory / "studio-ui/node_modules").symlink_to(ROOT / "studio-ui/node_modules")
+    (directory / "examples").symlink_to(ROOT / "examples")
+    return directory / script
 
 
 def stop(process: subprocess.Popen[str], initial_signal: int) -> None:
@@ -75,10 +135,18 @@ def command(
         return stdout
 
 
-def wheel_requirements(wheel: Path) -> list[str]:
+def wheel_requirements(wheel: Path, *, expected: tuple[str, str] | None = None) -> list[str]:
     with ZipFile(wheel) as archive:
-        metadata = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
-        return BytesParser().parsebytes(archive.read(metadata)).get_all("Requires-Dist", [])
+        (path,) = (name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+        metadata = BytesParser().parsebytes(archive.read(path))
+    if expected is not None:
+        name, version = expected
+        if (
+            canonicalize_name(metadata.get("Name", "")) != canonicalize_name(name)
+            or metadata.get("Version") != version
+        ):
+            raise ValueError("Unexpected wheel name or version.")
+    return metadata.get_all("Requires-Dist", [])
 
 
 def copy_dependencies(
@@ -125,8 +193,11 @@ def copy_dependencies(
     return versions
 
 
-def install_client(tarball: Path, directory: Path, version: str = VERSION) -> Path:
-    organization = directory / "node_modules/@eva"
+def install_client(
+    tarball: Path, directory: Path, version: str = VERSION, *, layout: PackageLayout = CURRENT
+) -> Path:
+    scope, name = layout.client.split("/")
+    organization = directory / "node_modules" / scope
     organization.mkdir(parents=True)
     with tarfile.open(tarball, "r:gz") as archive:
         members = archive.getmembers()
@@ -136,10 +207,11 @@ def install_client(tarball: Path, directory: Path, version: str = VERSION) -> Pa
         ):
             raise ValueError("Unexpected TypeScript tarball layout.")
         archive.extractall(organization, members, filter="data")
-    package = organization / "workflow-client"
+    package = organization / name
     (organization / "package").rename(package)
     metadata = json.loads((package / "package.json").read_text())
-    assert metadata["name"] == "@eva/workflow-client" and metadata["version"] == version
+    if metadata.get("name") != layout.client or metadata.get("version") != version:
+        raise ValueError("Unexpected TypeScript package name or version.")
     return package
 
 
@@ -154,14 +226,21 @@ def port_free(port: int) -> None:
 
 @contextmanager
 def studio(
-    cli: Path, port: int, directory: Path, environment: dict[str, str]
+    cli: Path, port: int, directory: Path, environment: dict[str, str], *, version: str = VERSION
 ) -> Iterator[tuple[str, dict[str, str]]]:
     port_free(port)
+    if version == VERSION:
+        roles = {"author", "observer", "reviewer"}
+        database = ["--database", "studio.sqlite"]
+    else:
+        roles = {"developer", "release-owner", "requester", "reviewer"}
+        # Plain dev imports the starter. A disposable workspace needs no persistent signing key.
+        database = []
     log = directory / "studio.log"
     with (
         log.open("w") as stream,
         subprocess.Popen(
-            [str(cli), "dev", "--port", str(port), "--database", "studio.sqlite"],
+            [str(cli), "dev", "--port", str(port), *database],
             cwd=directory,
             env=environment,
             text=True,
@@ -174,13 +253,14 @@ def studio(
             deadline = time.monotonic() + 20
             while process.poll() is None and time.monotonic() < deadline:
                 output = log.read_text()
-                codes = dict(
-                    re.findall(
-                        r"Synthetic (author|reviewer|observer) access code \(this process only\): ([\w-]+)",
-                        output,
+                codes = {
+                    role: code
+                    for role, code in re.findall(
+                        r"Synthetic ([\w-]+) access code \(this process only\): ([\w-]+)", output
                     )
-                )
-                if len(codes) == 3:
+                    if role in roles
+                }
+                if codes.keys() == roles:
                     break
                 time.sleep(0.1)
             else:
@@ -194,46 +274,58 @@ def studio(
 PYTHON_CORE = """
 from importlib.util import find_spec
 from pathlib import Path
-import eva_workflow_sdk
+import workflow_studio_sdk
 
-assert Path(eva_workflow_sdk.__file__).is_relative_to(Path(__import__('sys').prefix))
-for name in ('studio_lab', 'langgraph', 'fastapi', 'eva_force'):
+assert Path(workflow_studio_sdk.__file__).is_relative_to(Path(__import__('sys').prefix))
+for name in ('workflow_studio_server', 'langgraph', 'fastapi'):
     assert find_spec(name) is None
 import runpy
 types = runpy.run_path('workflow_types.py')
 assert types['WorkflowInput'].__required_keys__ == {'request_id'}
 assert types['WorkflowOutput'].__required_keys__
 
-from eva_workflow_sdk import WorkflowBundle
+from workflow_studio_sdk import WorkflowBundle
 before = WorkflowBundle.load(Path('workflow.bundle.json').read_bytes())
 workflow = before.content.workflow
 workflow.name = 'Installed verifier revision'
 after = WorkflowBundle.build(workflow, before.content.operations, before.content.tests)
-Path('revised.bundle.json').write_text(after.dumps())
+Path('revised.bundle.json').write_bytes(after.dumps().encode("utf-8"))
 """
 
 PYTHON_LOOPBACK = """
 import asyncio, json, sys
+from contextlib import ExitStack
 from pathlib import Path
-from eva_workflow_sdk import AsyncClient, Client, WorkflowBundle
+from workflow_studio_sdk import AsyncClient, Client, WorkflowBundle
 
 origin = sys.argv[1]
-author = sys.stdin.readline().strip()
+codes = json.load(sys.stdin)
 bundle = WorkflowBundle.load(Path('workflow.bundle.json').read_bytes())
 workflow = bundle.content.workflow
-with Client.loopback(origin) as client:
-    client.sign_in_fixture(author)
-    draft = next(item for item in client.workflows() if item['spec']['id'] == workflow.id)
+legacy = "author" in codes
+requester = "author" if legacy else "requester"
+with ExitStack() as clients:
+    def signed_in(role):
+        client = clients.enter_context(Client.loopback(origin))
+        client.sign_in_fixture(codes[role])
+        return client
+
+    owner = signed_in("author" if legacy else "release-owner")
     for operation in bundle.content.operations:
-        client.approve(operation.id)
-    release = client.publish(workflow.id, draft['revision'])
+        owner.approve(operation.id)
+    author = owner if legacy else signed_in("developer")
+    draft = next(item for item in author.workflows() if item['spec']['id'] == workflow.id)
+    release = author.publish(workflow.id, draft['revision'])
+    if not legacy:
+        assert owner.activate(release['id'])["status"] == "active"
+    client = author if legacy else signed_in(requester)
     run = client.submit_run(release['id'], workflow.example_input, 'sdk05-installed')
     pending = client.wait_for_run(run.id, timeout=10)
     assert pending.status == 'awaiting_review' and pending.approval is not None
 
 async def observe():
     async with await AsyncClient.loopback(origin) as client:
-        await client.sign_in_fixture(author)
+        await client.sign_in_fixture(codes[requester])
         observations = [
             item async for item in client.watch_run(run.id, timeout=10)
         ]
@@ -249,7 +341,7 @@ print(json.dumps({'release_id': release['id'], 'run_id': run.id,
 
 TYPESCRIPT_LOOPBACK = """
 import assert from "node:assert/strict";
-import { Client, createLoopbackTransport } from "@eva/workflow-client";
+import { Client, createLoopbackTransport } from "@workflow-studio/client";
 
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
@@ -312,14 +404,19 @@ def main() -> None:
     if not 1024 <= args.port <= 65535:
         parser.error("Use a loopback port from 1024 through 65535.")
     artifacts = args.artifacts.resolve()
-    core = artifacts / f"eva_workflow_sdk-{version}-py3-none-any.whl"
-    dev = artifacts / f"eva_workflow_dev-{version}-py3-none-any.whl"
-    ts = artifacts / f"eva-workflow-client-{version}.tgz"
+    layout = CURRENT
+    if version == VERSION and any(path.is_file() for path in ARCHIVED.archives(artifacts, version)):
+        if any(path.is_file() for path in CURRENT.archives(artifacts, version)):
+            parser.error("Supply a single complete package layout for SDK 0.5.0.")
+        layout = ARCHIVED
+    core, dev, ts = layout.archives(artifacts, version)
     if not all(path.is_file() for path in (core, dev, ts)):
         parser.error(
             "Supply a directory containing the SDK wheel, runtime wheel and client tarball."
         )
-    with tempfile.TemporaryDirectory(prefix="eva-sdk05-installed-") as name:
+    core_requirements = wheel_requirements(core, expected=(layout.sdk, version))
+    dev_requirements = wheel_requirements(dev, expected=(layout.runtime, version))
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-sdk05-installed-") as name:
         directory = Path(name)
         environment = {
             "PATH": os.environ["PATH"],
@@ -331,7 +428,7 @@ def main() -> None:
         }
         python_env = directory / "python-env"
         python = python_env / "bin/python"
-        cli = python_env / "bin/eva-workflow"
+        cli = python_env / "bin" / layout.cli
         uv = ["uv", "--cache-dir", str(directory / "uv-cache")]
 
         def run(
@@ -346,9 +443,11 @@ def main() -> None:
         )
         install = uv + ["pip", "install", "--offline", "--no-deps", "--python", str(python)]
         run("install SDK wheel", install + [str(core)])
-        provided = {"eva-workflow-sdk": version, "eva-workflow-dev": version}
-        core_dependencies = copy_dependencies(python_env, wheel_requirements(core), provided)
-        package = install_client(ts, directory, version)
+        provided: dict[str, str] = {
+            canonicalize_name(name): version for name in (layout.sdk, layout.runtime)
+        }
+        core_dependencies = copy_dependencies(python_env, core_requirements, provided)
+        package = install_client(ts, directory, version, layout=layout)
         core_doctor = json.loads(run("core doctor", [str(cli), "doctor"]))
         assert core_doctor["authoring"] == "ready"
         assert core_doctor["test"] == core_doctor["dev"] == "unavailable"
@@ -377,7 +476,7 @@ def main() -> None:
             )
         run(
             "verify isolated Python imports and generated types",
-            [str(python), "-I", "-c", PYTHON_CORE],
+            [str(python), "-I", "-c", consumer_source(PYTHON_CORE, layout)],
         )
         revised = json.loads(
             run(
@@ -404,7 +503,7 @@ def main() -> None:
                 "check Studio SDK examples",
                 [
                     "node",
-                    str(ROOT / "scripts/sdk_examples_check.mjs"),
+                    str(examples_checker(directory, layout)),
                     "--python",
                     str(python),
                     "--client-package",
@@ -413,7 +512,7 @@ def main() -> None:
             )
 
         run("install optional runtime wheel", install + [str(dev)])
-        dev_dependencies = copy_dependencies(python_env, wheel_requirements(dev), provided)
+        dev_dependencies = copy_dependencies(python_env, dev_requirements, provided)
         doctor = json.loads(run("runtime doctor", [str(cli), "doctor"]))
         assert doctor["dev"] == doctor["test"] == "ready" and doctor["ui_available"]
         rehearsal = json.loads(run("rehearse starter", [str(cli), "test"]))
@@ -444,7 +543,7 @@ def main() -> None:
             )
             return
 
-        with studio(cli, args.port, project, environment) as (origin, codes):
+        with studio(cli, args.port, project, environment, version=version) as (origin, codes):
             run(
                 "read installed Studio UI",
                 [
@@ -455,11 +554,18 @@ def main() -> None:
                     origin,
                 ],
             )
+            roles: tuple[str, ...]
+            if version == VERSION:
+                roles = ("author",)
+                consumer_input = None
+            else:
+                roles = ("developer", "release-owner", "requester")
+                consumer_input = codes["requester"] + "\n"
             pending = json.loads(
                 run(
                     "observe installed Studio from Python",
-                    [str(python), "-I", "-c", PYTHON_LOOPBACK, origin],
-                    stdin=codes["author"] + "\n",
+                    [str(python), "-I", "-c", consumer_source(PYTHON_LOOPBACK, layout), origin],
+                    stdin=json.dumps({role: codes[role] for role in roles}),
                 )
             )
             for language, consumer in (
@@ -476,6 +582,7 @@ def main() -> None:
                             pending["release_id"],
                             "sdk05-scaffold-" + language.lower(),
                         ],
+                        stdin=consumer_input,
                     )
                 )
                 assert submitted["status"] == "awaiting_review"
@@ -485,11 +592,12 @@ def main() -> None:
                     run(
                         f"inspect with scaffolded {language} consumer",
                         consumer + [origin, "inspect", submitted["id"]],
+                        stdin=consumer_input,
                     )
                 )
                 assert inspected == submitted
 
-            (project / "loopback.mjs").write_text(TYPESCRIPT_LOOPBACK)
+            (project / "loopback.mjs").write_text(consumer_source(TYPESCRIPT_LOOPBACK, layout))
             run(
                 "review and trace from TypeScript",
                 ["node", "loopback.mjs", origin],

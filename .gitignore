@@ -6,3 +6,7 @@ __pycache__/
 build/
 dist/
 *.sqlite*
+
+# Keep local reports and private environment inputs outside the handoff.
+/premium-audit.json
+/source-of-truth/

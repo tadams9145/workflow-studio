@@ -1,10 +1,10 @@
-"""The security audit is readable, newest first, by anyone with read access to the workspace."""
+"""Only the release owner and auditor can read ordered workspace audit metadata."""
 
 from contextlib import ExitStack
 
 from fastapi.testclient import TestClient
+from workflow_studio_server import recording
 
-from studio_lab import governance
 from studio_tests.test_release_suspension import supplier_release, workspace
 
 
@@ -12,13 +12,13 @@ def test_audit_lists_governance_actions_newest_first(tmp_path):
     with ExitStack() as stack:
         space = workspace(tmp_path, stack, "audit")
         release_id, _ = supplier_release(space)
-        space["release-owner"].client.activate(release_id)
-        space["release-owner"].client.quarantine(release_id)
+        owner = space["release-owner"]
+        owner.client.activate(release_id)
+        owner.client.quarantine(release_id)
 
-        response = space["requester"].get("/api/audit")
+        response = owner.get("/api/audit")
         assert response.status_code == 200, response.text
         records = response.json()
-        assert all(set(r) == {"actor", "action", "target", "digest", "time"} for r in records)
         recent = [(r["action"], r["actor"]) for r in records[:5]]
         assert recent[:3] == [
             ("quarantine", "release-owner"),
@@ -27,53 +27,74 @@ def test_audit_lists_governance_actions_newest_first(tmp_path):
         ]
         assert set(recent[3:]) == {("approve", "release-owner")}
         assert {r["target"] for r in records[:3]} == {release_id}
-        assert records[3]["target"] != records[4]["target"]
+        assert records[0]["previous_hash"] == records[1]["hash"]
+        assert records[0]["sequence"] == records[1]["sequence"] + 1
 
-        limited = space["reviewer"].get("/api/audit?limit=2")
+        limited = owner.get("/api/audit?limit=2")
         assert limited.json() == records[:2]
-        assert len(space["reviewer"].get("/api/audit?limit=100").json()) == len(records)
         for bad in ("0", "101", "many"):
-            refused = space["reviewer"].get(f"/api/audit?limit={bad}")
+            refused = owner.get(f"/api/audit?limit={bad}")
             assert (refused.status_code, refused.json()["code"]) == (422, "invalid_request")
 
-        space.studio.put("principal", "nobody", "lab", {"enabled": True, "permissions": []})
-        app = space["reviewer"].http.app
-        nobody = stack.enter_context(TestClient(app))
-        token, _ = app.state.sessions.mint("lab", "nobody")
-        nobody.cookies.set("studio_session", token)
-        denied = nobody.get("/api/audit")
-        assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied")
+        for role in ("requester", "reviewer", "analyst", "developer"):
+            denied = space[role].get("/api/audit")
+            assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied")
+            assert space[role].post("/api/audit/verify").status_code == 403
+
+        app = owner.http.app
+        auditor = stack.enter_context(TestClient(app))
+        token, session = app.state.sessions.mint("lab", "auditor")
+        auditor.cookies.set("studio_session", token)
+        assert auditor.get("/api/audit").json() == records
+        assert (
+            auditor.post("/api/audit/verify", headers={"x-studio-csrf": session["csrf"]}).json()[
+                "status"
+            ]
+            == "ok"
+        )
+        assert (
+            auditor.post(
+                "/api/audit/reconcile", headers={"x-studio-csrf": session["csrf"]}
+            ).status_code
+            == 403
+        )
 
 
 def test_audit_is_scoped_to_the_callers_workspace(tmp_path):
     with ExitStack() as stack:
         space = workspace(tmp_path, stack, "scoped")
         release_id, _ = supplier_release(space)
-        governance.audit(space.studio, "other", "publisher", "activate", "rel_other", "0" * 64)
-        space.studio.db.commit()
-        targets = {r["target"] for r in space["requester"].get("/api/audit").json()}
-        assert "rel_other" not in targets and release_id in targets
+        other = space.studio.publish("other", "service-brief", 1)
+        records = space["release-owner"].get("/api/audit?limit=100").json()
+        targets = {r["target"] for r in records}
+        assert other["id"] not in targets and release_id in targets
 
 
-def test_audit_returns_exactly_the_newest_records_up_to_the_limit(tmp_path):
+def test_audit_filters_before_selecting_a_page(tmp_path):
     with ExitStack() as stack:
         space = workspace(tmp_path, stack, "many")
-        existing = len(space.studio.items("security_audit", "lab", 1000))
-        with space.studio.lock, space.studio.db:
+        owner = space["release-owner"]
+        with space.studio.joined():
             for number in range(120):
-                governance.audit(
+                space.clock.at(number)
+                recording.change(
                     space.studio,
                     "lab",
-                    "release-owner",
-                    "quarantine",
-                    f"rel_{number:024x}",
+                    "studio",
+                    "retention",
+                    "task",
+                    f"synthetic-retention-{number}",
                     f"{number:064x}",
+                    actor_kind="system",
                 )
-        newest = [f"rel_{number:024x}" for number in reversed(range(120))]
-        assert existing + 120 > 100
-
-        default = space["reviewer"].get("/api/audit").json()
-        assert [r["target"] for r in default] == newest[:50]
-        widest = space["reviewer"].get("/api/audit?limit=100").json()
-        assert [r["target"] for r in widest] == newest[:100]
-        assert widest[:50] == default
+        query = "/api/audit?action=retention&actor=studio"
+        newest = [f"synthetic-retention-{number}" for number in reversed(range(120))]
+        first = owner.get(query).json()
+        assert [r["target"] for r in first] == newest[:50]
+        older = owner.get(f"{query}&before={first[-1]['sequence']}").json()
+        assert [r["target"] for r in older] == newest[50:100]
+        narrowed = owner.http.get(
+            query,
+            params={"object": newest[-1], "end": "2026-12-03T15:00:00Z"},
+        ).json()
+        assert [r["target"] for r in narrowed] == newest[-1:]

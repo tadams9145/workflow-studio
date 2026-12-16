@@ -6,25 +6,25 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from studio_lab.offline import install_guard
+from workflow_studio_server.offline import install_guard
 
 attempts = install_guard()
 
 
 def demonstrate() -> dict:
-    from eva_workflow_sdk import Client
     from fastapi.testclient import TestClient
+    from workflow_studio_sdk import Client
+    from workflow_studio_server.api import create_app
+    from workflow_studio_server.developer import run_bundle_tests
+    from workflow_studio_server.runtime import Studio
 
     from examples.supplier_review.build_bundle import make_bundle, make_connector
     from examples.supplier_review.consumer import create_review_packet
-    from studio_lab.api import create_app
-    from studio_lab.developer import run_bundle_tests
-    from studio_lab.runtime import Studio
 
     bundle = make_bundle()
     report = run_bundle_tests(bundle)
     assert report["passed"]
-    with TemporaryDirectory(prefix="eva-sdk-consumer-") as temporary:
+    with TemporaryDirectory(prefix="workflow-studio-sdk-consumer-") as temporary:
         service = Studio(Path(temporary) / "consumer.sqlite")
         try:
             with TestClient(create_app(service)) as transport:

@@ -1,0 +1,6 @@
+{
+  "name": "workflow-studio-human-review-starter",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" }
+}

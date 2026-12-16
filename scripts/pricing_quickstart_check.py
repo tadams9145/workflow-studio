@@ -11,10 +11,10 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ROOT / ".demo-tmp"
 QUICKSTART = """uv venv --offline --python 3.12 .venv
-uv pip install --offline --no-index --find-links vendor --python .venv/bin/python vendor/eva_workflow_sdk-*.whl vendor/eva_workflow_dev-*.whl
-.venv/bin/eva-workflow init pricing-review --template pricing-review
+uv pip install --offline --no-index --find-links vendor --python .venv/bin/python vendor/workflow_studio_sdk-*.whl vendor/workflow_studio_server-*.whl
+.venv/bin/workflow-studio init pricing-review --template pricing-review
 cd pricing-review
-../.venv/bin/eva-workflow test
+../.venv/bin/workflow-studio test
 """
 EXPECTED = [
     ("above-reference", "approve", "route", "approved", "completed"),
@@ -36,12 +36,12 @@ def main() -> None:
     )
     args = parser.parse_args()
     wheels = []
-    for package in ("eva_workflow_sdk", "eva_workflow_dev"):
+    for package in ("workflow_studio_sdk", "workflow_studio_server"):
         matches = list(args.artifacts.glob(f"{package}-*-py3-none-any.whl"))
         if len(matches) != 1:
             parser.error(f"Expected exactly one built {package} wheel.")
         wheels.extend(matches)
-    quickstart_page = ROOT / "docs/quickstart-pricing-review.md"
+    quickstart_page = ROOT / "docs/reference/quickstart-pricing-review.md"
     if f"```sh\n{QUICKSTART}```" not in quickstart_page.read_text(encoding="utf-8"):
         raise RuntimeError("The scripted commands differ from the pricing quickstart.")
     dependencies = sorted(args.wheelhouse.glob("*.whl"))

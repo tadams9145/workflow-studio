@@ -24,7 +24,7 @@ def sha256(path: Path) -> str:
 
 
 def verify(project: Path, legacy_project: Path, compiler: Path) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="eva-acr-business-consumer-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-acr-business-consumer-") as scratch:
         directory = Path(scratch).resolve()
         environment = {
             "PATH": os.environ["PATH"],
@@ -71,7 +71,7 @@ def verify(project: Path, legacy_project: Path, compiler: Path) -> dict[str, Any
         ts_project.mkdir()
         sdk_version = candidate_manifest["sdk_version"]
         install_typescript_tarball(
-            candidate / f"eva-workflow-client-{sdk_version}.tgz", ts_project, sdk_version
+            candidate / f"workflow-studio-client-{sdk_version}.tgz", ts_project, sdk_version
         )
         (ts_project / "package.json").write_text('{"type":"module"}\n')
         shutil.copyfile(candidate / "generated/workflow.ts", ts_project / "workflow.ts")

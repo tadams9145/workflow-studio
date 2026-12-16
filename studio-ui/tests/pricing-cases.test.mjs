@@ -129,7 +129,7 @@ test("case forms read the request fields back from a stored case", () => {
       .formProblems([
         base,
         { ...base, name: "b" },
-        { ...base, name: "c", requested: "12" },
+        { ...base, name: "c", requested: "12x" },
       ])
       .some((p) => p.includes("120.00")),
   );

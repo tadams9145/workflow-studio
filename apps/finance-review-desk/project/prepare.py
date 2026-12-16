@@ -5,8 +5,8 @@ import json
 import sys
 from pathlib import Path
 
-from eva_workflow_sdk import Client, ReleaseContract, StudioRequestError, generate_client
-from eva_workflow_sdk.release_comparison import compare_releases
+from workflow_studio_sdk import Client, ReleaseContract, StudioRequestError, generate_client
+from workflow_studio_sdk.release_comparison import compare_releases
 
 
 def prepare_candidate(

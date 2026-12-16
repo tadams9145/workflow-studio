@@ -8,18 +8,18 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest, FinanceClient, StudioRequestError
-from eva_workflow_sdk.contracts import digest
-from eva_workflow_sdk.reviews import ReviewRecord
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest, FinanceClient, StudioRequestError
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_sdk.reviews import ReviewRecord
+from workflow_studio_server import finance, finance_domain
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import Denied
+from workflow_studio_server.developer import run_bundle_tests
+from workflow_studio_server.finance_models import CaseUpdate
+from workflow_studio_server.runtime import Studio
 
 from examples.finance_review.business import install, make_bundle
-from studio_lab import finance, finance_domain
-from studio_lab.api import create_app
-from studio_lab.contracts import Denied
-from studio_lab.developer import run_bundle_tests
-from studio_lab.finance_models import CaseUpdate
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import install_fixture, publish_active
 
 TIME = "2026-11-16T12:00:00Z"

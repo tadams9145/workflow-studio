@@ -4,6 +4,7 @@ import argparse
 import ast
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,9 +15,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def release_manifest(source: dict) -> dict:
+    """Permit publication only from staging. A bare npm publish has no working registry.
+
+    npm 11 gives an explicit CLI registry precedence over publishConfig. The release
+    job supplies one only after validating the organization's configured Azure feed.
+    No environment address is embedded in the package or passed into the gate.
+    """
+    if (
+        source.get("private") is not True
+        or source.get("name") != "@workflow-studio/client"
+        or set(source)
+        - {"name", "version", "description", "type", "exports", "files", "engines", "private"}
+        or source.get("files") != ["dist", "README.md"]
+        or source.get("exports")
+        != {".": {"types": "./dist/index.d.ts", "import": "./dist/index.js"}}
+    ):
+        raise ValueError("Expected the private, dependency-free Studio client.")
+    staged = dict(source)
+    del staged["private"]
+    staged["publishConfig"] = {"registry": "https://private-feed.invalid/", "access": "restricted"}
+    return staged
+
+
 def runtime_packages() -> list[Path]:
     """Every package of the runtime, so a new one is installed without being listed here."""
-    runtime = ROOT / "studio_lab"
+    runtime = ROOT / "packages/workflow-studio-server/src/workflow_studio_server"
     return sorted(path.parent for path in runtime.rglob("__init__.py"))
 
 
@@ -27,6 +51,10 @@ def run(arguments: list[str], cwd: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ui-directory", required=True, type=Path)
+    parser.add_argument(
+        "--release", action="store_true", help="Stage only wheels and the restricted client."
+    )
+    parser.add_argument("--compiled-client", type=Path, help="Reuse the gate's fresh tsc output.")
     parser.add_argument(
         "--output", required=True, type=Path, help="A new, empty artifact directory"
     )
@@ -42,17 +70,24 @@ def main() -> None:
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         parser.error("Choose a new or empty output directory; existing artifacts are preserved.")
     output.mkdir(parents=True, exist_ok=True)
-    core = ROOT / "packages/eva-workflow-sdk"
-    dev = ROOT / "packages/eva-workflow-dev"
-    client = ROOT / "packages/eva-workflow-client"
+    core = ROOT / "packages/workflow-studio-sdk"
+    dev = ROOT / "packages/workflow-studio-server"
+    client = ROOT / "packages/workflow-studio-client"
+    # The synthetic pricing data (06-SPECS section 12): a wheel of its own, never in production.
+    synthetic = ROOT / "packages/workflow-studio-synthetic"
     version = tomllib.loads((core / "pyproject.toml").read_text())["project"]["version"]
     if (
         tomllib.loads((dev / "pyproject.toml").read_text())["project"]["version"] != version
+        or tomllib.loads((synthetic / "pyproject.toml").read_text())["project"]["version"]
+        != version
         or json.loads((client / "package.json").read_text())["version"] != version
     ):
-        parser.error("All three package versions must match.")
+        parser.error("All four package versions must match.")
     if tuple(int(part) for part in version.split(".")) >= (0, 7, 0):
-        for source in (ROOT / "studio_lab/__init__.py", core / "src/eva_workflow_sdk/__init__.py"):
+        for source in (
+            ROOT / "packages/workflow-studio-server/src/workflow_studio_server/__init__.py",
+            core / "src/workflow_studio_sdk/__init__.py",
+        ):
             declared = [
                 node.value.value
                 for node in ast.parse(source.read_text()).body
@@ -75,6 +110,16 @@ def main() -> None:
             ],
             ROOT,
         )
+        run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/build_guides.py"),
+                "--output",
+                str(ui / "guides"),
+                "--check",
+            ],
+            ROOT,
+        )
     manifest: dict[str, str] = {}
     ui_manifest: dict[str, str] = {}
 
@@ -82,6 +127,8 @@ def main() -> None:
         manifest[str(source.relative_to(ROOT))] = hashlib.sha256(source.read_bytes()).hexdigest()
 
     ui_sources = [path for path in (ROOT / "studio-ui/src").rglob("*") if path.is_file()]
+    ui_sources.extend((ROOT / "docs/guides").glob("*.md"))
+    ui_sources.append(ROOT / "scripts/build_guides.py")
     # Studio imports the release validator as executable code, not only SDK types.
     ui_sources.extend(path for path in (client / "src").rglob("*.ts") if path.is_file())
     ui_sources.append(client / "package.json")
@@ -102,11 +149,11 @@ def main() -> None:
         record(source)
         ui_manifest[str(source.relative_to(ROOT))] = manifest[str(source.relative_to(ROOT))]
 
-    with tempfile.TemporaryDirectory(prefix="eva-sdk-build-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-sdk-build-") as temporary:
         staging = Path(temporary)
         runtime = staging / "dev"
-        package = runtime / "src/studio_lab"
-        runtime_sources = ROOT / "studio_lab"
+        package = runtime / "src/workflow_studio_server"
+        runtime_sources = ROOT / "packages/workflow-studio-server/src/workflow_studio_server"
         for source_dir in runtime_packages():
             target_dir = package / source_dir.relative_to(runtime_sources)
             target_dir.mkdir(parents=True)
@@ -115,6 +162,15 @@ def main() -> None:
                     parser.error(f"Supply regular Python sources: {source}")
                 shutil.copyfile(source, target_dir / source.name)
                 record(source)
+        # store.migrate loads the numbered SQL documents next to the installed module.
+        migrations = runtime_sources / "store/migrations"
+        target = package / "store/migrations"
+        target.mkdir(exist_ok=True)
+        for source in sorted(migrations.glob("*.sql")):
+            if migrations.is_symlink() or source.is_symlink() or not source.is_file():
+                parser.error(f"Supply regular migrations: {source}")
+            shutil.copyfile(source, target / source.name)
+            record(source)
         shutil.copytree(ui, package / "ui")
         for source in sorted(ui.rglob("*")):
             if source.is_file():
@@ -132,24 +188,43 @@ def main() -> None:
                 record(source)
         # uv has a built-in backend matching this project's pinned version. --no-cache
         # leaves the workstation's cache untouched; --offline disallows resolution online.
-        for project in (core, runtime):
-            run(["uv", "build", "--offline", "--no-cache", "--out-dir", str(output)], project)
+        for source in sorted(synthetic.rglob("*")):
+            if source.is_file() and "__pycache__" not in source.parts:
+                record(source)
+        for project in (core, runtime, synthetic):
+            options = ["--wheel"] if args.release else []
+            run(
+                ["uv", "build", *options, "--offline", "--no-cache", "--out-dir", str(output)],
+                project,
+            )
         # Compile/package in task-owned staging; preserve accepted dist directories.
         staged_client = staging / "client"
         staged_client.mkdir()
-        for name in ("package.json", "README.md"):
-            shutil.copyfile(client / name, staged_client / name)
-        run(
-            [
-                str(ROOT / "studio-ui/node_modules/.bin/tsc"),
-                "-p",
-                str(client),
-                "--noEmitOnError",
-                "--outDir",
-                str(staged_client / "dist"),
-            ],
-            ROOT,
-        )
+        shutil.copyfile(client / "README.md", staged_client / "README.md")
+        if args.release:
+            staged = release_manifest(json.loads((client / "package.json").read_text()))
+            (staged_client / "package.json").write_text(json.dumps(staged, indent=2) + "\n")
+        else:
+            shutil.copyfile(client / "package.json", staged_client / "package.json")
+        if args.compiled_client:
+            compiled = args.compiled_client.resolve()
+            if not compiled.is_relative_to(ROOT / ".demo-tmp") or any(
+                path.is_symlink() for path in compiled.rglob("*")
+            ):
+                parser.error("Use the gate's isolated client output.")
+            shutil.copytree(compiled, staged_client / "dist")
+        else:
+            run(
+                [
+                    str(ROOT / "studio-ui/node_modules/.bin/tsc"),
+                    "-p",
+                    str(client),
+                    "--noEmitOnError",
+                    "--outDir",
+                    str(staged_client / "dist"),
+                ],
+                ROOT,
+            )
         for source in sorted(client.rglob("*")):
             if (
                 source.is_file()
@@ -160,6 +235,10 @@ def main() -> None:
         run(
             [
                 "npm",
+                "--userconfig",
+                os.devnull,
+                "--globalconfig",
+                str(staging / "empty-npm-config"),
                 "--cache",
                 str(staging / "npm-cache"),
                 "pack",
@@ -186,6 +265,7 @@ def main() -> None:
         json.dumps(
             {
                 "version": version,
+                "ui_directory": ui.relative_to(ROOT).as_posix(),
                 "sources": manifest,
                 "artifacts": archives,
                 "network": "offline",

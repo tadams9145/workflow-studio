@@ -8,14 +8,16 @@ ROOT = Path(__file__).resolve().parents[1]
 # This checkout's example, server and SDK, wherever the script is run from.
 for source in (
     ROOT,
-    ROOT / "packages/eva-workflow-dev/src",
-    ROOT / "packages/eva-workflow-sdk/src",
+    ROOT / "packages/workflow-studio-server/src",
+    ROOT / "packages/workflow-studio-sdk/src",
 ):
     sys.path.insert(0, str(source))
 
 from examples.supplier_onboarding.build_bundle import starter_documents  # noqa: E402
 
-TEMPLATE = ROOT / "packages/eva-workflow-sdk/src/eva_workflow_sdk/templates/supplier-onboarding"
+TEMPLATE = (
+    ROOT / "packages/workflow-studio-sdk/src/workflow_studio_sdk/templates/supplier-onboarding"
+)
 
 
 def main() -> int:

@@ -40,13 +40,13 @@ assert.equal(
   "Choose an empty evidence directory",
 );
 const directory = fs.mkdtempSync(
-  path.join(os.tmpdir(), "eva-approval-browser-"),
+  path.join(os.tmpdir(), "workflow-studio-approval-browser-"),
 );
 const database = path.join(directory, "studio.sqlite");
 const executable = path.join(root, ".venv/bin/python");
 const serverArgs = [
   "-m",
-  "studio_lab.server",
+  "workflow_studio_server.server",
   "--port",
   port,
   "--database",

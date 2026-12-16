@@ -14,13 +14,13 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from eva_workflow_sdk import Client, generate_client
+import workflow_studio_server.server
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, generate_client
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
-import studio_lab.server
 from examples.finance_review.catalog import install, queue_records
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import install_fixture
 
 PROJECT = Path(__file__).resolve().parents[1] / "apps/finance-review-desk/project"
@@ -51,7 +51,9 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, argp
     ):
         path.touch()
     (root / "queue.json").write_text(json.dumps(queue_records()))
-    monkeypatch.setattr(studio_lab.server, "__file__", str(studio_package / "server.py"))
+    monkeypatch.setattr(
+        workflow_studio_server.server, "__file__", str(studio_package / "server.py")
+    )
 
     workspace = tmp_path / "workspace with spaces"
     workspace.mkdir()

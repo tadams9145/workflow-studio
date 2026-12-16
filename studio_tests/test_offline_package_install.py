@@ -14,7 +14,7 @@ def archive(tmp_path, extra=None, metadata=None):
     with tarfile.open(target, "w:gz") as output:
         entries = {
             "package/package.json": json.dumps(
-                metadata or {"name": "@eva/workflow-client", "version": "0.5.0"}
+                metadata or {"name": "@workflow-studio/client", "version": "0.5.0"}
             ).encode(),
             "package/dist/index.js": b"export class Client {}",
         }
@@ -47,7 +47,7 @@ def test_dependency_resolution_is_not_attempted(tmp_path):
     local = archive(
         tmp_path,
         metadata={
-            "name": "@eva/workflow-client",
+            "name": "@workflow-studio/client",
             "version": "0.5.0",
             "dependencies": {"remote": "1.0.0"},
         },

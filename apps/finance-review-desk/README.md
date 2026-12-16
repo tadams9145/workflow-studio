@@ -1,14 +1,16 @@
 # ACR Finance Review Desk
 
-A realistic, synthetic consumer of a published EVA Studio workflow. An analyst confirms an ACR revision and agreement, submits an assessment, and returns to the saved run. A separate COE reviewer approves or rejects the exact proposed packet with a reason. The analyst saves an approved packet as a repeat-safe local handoff. A `return` recommendation may be approved; rejecting the assessment publishes nothing.
+A realistic, synthetic consumer of a published Workflow Studio workflow. An analyst confirms an ACR revision and agreement, submits an assessment, and returns to the saved run. A separate COE reviewer approves or rejects the exact proposed packet with a reason. The analyst saves an approved packet as a repeat-safe local handoff. A `return` recommendation may be approved; rejecting the assessment publishes nothing.
 
 All names, agreement facts and guideline decisions are fictional fixtures. This is not validated Finance policy. Springboard and SAP are **not connected**. A COE disposition is not final Springboard approval or an SAP posting. DSR, cloud connectors, enterprise identity and production hosting are outside this application.
 
 ## Run the packaged project outside this repository
 
-The delivered `project/` directory contains local wheels, the installed dependency closure, compiled frontend assets, a fresh Studio seed database, the immutable release contract and generated Python/TypeScript clients. It needs Python 3.12 on the platform recorded in `project-manifest.json` (this build: macOS arm64). No npm build, registry access or repository imports are needed to run it.
+The delivered `project/` directory contains local wheels, the installed dependency closure, compiled frontend assets, a fresh Studio seed database, the immutable release contract and generated Python/TypeScript clients. It needs Python 3.12 on the platform recorded in `project-manifest.json`. No npm build, registry access or repository imports are needed to run it.
 
 Copy the entire project to a new directory. From that directory, prepare a fresh environment and workspace:
+
+The signed seed includes its audit journal. The launcher must use the same external store key provider as the build. Configure it through your approved local environment before starting Studio. Never bundle the key or copy a database without its matching journal.
 
 ```sh
 python3.12 bootstrap.py --environment .venv --workspace workspace
@@ -22,7 +24,6 @@ Inspect port ownership before starting anything (`lsof -nP -iTCP -sTCP:LISTEN`).
 
 Open the printed Studio and Finance Desk URLs. The Studio host prints process-scoped synthetic author/reviewer/observer codes. Enter the author's code in the Desk to assess a request; sign in separately with the reviewer code to decide, then return as author to save the local handoff. Credentials remain in memory. Ctrl-C stops both owned processes; verify their ports close. The launcher does not overwrite an existing workspace or initialize it from a seed. See `LAUNCHER.md` for lifecycle, timeout and troubleshooting details. The local host is a development adapter, not production hosting.
 
-The current managed environment blocked loopback/automated browser qualification; the user deferred that gate. Startup instructions are provided for an environment permitting loopback, and must not be described as a passed HTTP/browser rehearsal. See the delivery verification report for the exact executed checks.
 
 ## Author the workflow in Studio
 

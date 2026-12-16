@@ -1,0 +1,11 @@
+# Workflow ownership
+
+Builder and Python use the same workflow definition. A new draft belongs to the editor in which it was created. Another editor can inspect it, export a bundle or read a submitted release. Edits, example runs that replace saved evidence, confirmations and submissions must use the owning editor. A separate release owner still reviews and activates the submitted version.
+
+The API returns `authoring_surface` on a draft. Studio records it in the signed draft document, outside the workflow specification, release digest and bundle. Studio binds the editor when it serves the page and carries it through local sign-in. An API session opened directly uses the SDK protocol. With token sign-in, the verified delegated token's authorized party must match the configured Studio browser client to use Builder. Use separate client registrations for SDK and browser authoring. Builder sends `X-Studio-Authoring-Surface: canvas` as a consistency check. Changing this header cannot switch a session or token between editors. A local synthetic session proves which protocol was opened, without attesting to a particular executable. Role, scope, revision and independence checks still apply.
+
+## Reconcile a historical draft
+
+A draft without that field is unresolved. Check the original authoring records first. A previously recorded author with current authoring rights sends a single `PUT /api/workflows/{workflow_id}/authoring-surface` through the original editor's protocol, with the current revision and the confirmed surface. A Python example body is `{"revision": 3, "surface": "python"}`. For a Builder draft, use the canvas protocol with `"surface": "canvas"`. The server stores a signed resolution with the actor, time, revision and specification digest in the same transaction. Reload the draft before editing it. An unknown origin, stale revision or missing author attribution must be resolved from records before editing. An assigned surface cannot be changed by this operation.
+
+To compare equivalent versions produced by two teams, create two workflows with different IDs. Importing a bundle creates a new draft in the destination editor. No approval, active status or saved case proof travels with the bundle.

@@ -1,0 +1,292 @@
+"""Offline examples. All IDs, decisions, and results are synthetic."""
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from workflow_studio_sdk import Client, StudioRequestError
+from store import Store
+from worker import execute, verify_lock
+from workflow import bind, manifest
+
+ROOT = Path(__file__).parent
+INPUTS = json.loads((ROOT / "example-input.json").read_text(encoding="utf-8"))
+RESULT = json.loads((ROOT / "example-result.json").read_text(encoding="utf-8"))
+KEY = "example-key"
+REFERENCE = "adm-" + "1" * 32
+RUN = "pr2-" + "2" * 32
+PENDING = {
+    "reference": REFERENCE,
+    "state": "being_admitted",
+    **{k: manifest[k] for k in ("workflow_id", "release_id", "release_digest")},
+    **INPUTS,
+}
+APPROVED = {
+    **PENDING,
+    "state": "admitted",
+    "run_id": RUN,
+    "run_status": "approved",
+    "existing": False,
+    "packet_digest": RESULT["packet_digest"],
+    "resubmission": RESULT["resubmission"],
+}
+
+
+class PricingWorkerTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "worker.sqlite"
+        self.workflow, self.handle = Mock(), Mock()
+        self.handle.reference = REFERENCE
+        self.handle.status.return_value = APPROVED
+        self.handle.result.return_value = RESULT
+        self.workflow.validate_inputs.side_effect = lambda value: value.copy()
+        self.workflow.submit.return_value = self.handle
+        self.workflow.recover.return_value = self.handle
+        self.workflow.reopen.return_value = self.handle
+
+    def step(self, action, key=KEY):
+        # Reopen on every step, as a separately scheduled process would.
+        store = Store(self.path, environment="synthetic", caller="example")
+        try:
+            return execute(
+                self.workflow, store, action, key, INPUTS if action == "submit" else None
+            )
+        finally:
+            store.close()
+
+    def test_lost_ack_and_approval(self):
+        verify_lock()
+
+        def lose(*args, **kwargs):
+            with sqlite3.connect(self.path) as reader:
+                saved = reader.execute(
+                    "SELECT inputs FROM intents WHERE request_key=?", (KEY,)
+                ).fetchone()
+            self.assertEqual(json.loads(saved[0]), INPUTS)
+            raise StudioRequestError("Synthetic loss.", outcome="unknown")
+
+        self.workflow.submit.side_effect = lose
+        self.assertEqual(self.step("submit")["state"], "unknown")
+        self.workflow.recover.side_effect = StudioRequestError("Denied.", outcome="rejected")
+        self.assertEqual(self.step("replay")["state"], "unknown")
+        self.workflow.recover.side_effect = None
+        self.workflow.recover.return_value = None
+        self.assertEqual(self.step("recover")["state"], "unknown")
+        self.workflow.recover.return_value = self.handle
+        self.handle.status.return_value = PENDING
+        self.assertEqual(self.step("replay")["state"], "being_admitted")
+        self.workflow.recover.assert_called_with(KEY, INPUTS["request_id"])
+        self.handle.status.return_value = APPROVED
+        self.assertFalse(self.step("inspect")["effect_recorded"])
+        self.handle.result.assert_not_called()
+        self.assertTrue(self.step("consume")["effect_recorded"])
+        self.assertFalse(self.step("consume")["effect_recorded"])
+        self.workflow.reopen.assert_called_with(REFERENCE, INPUTS["request_id"])
+        self.workflow.submit.assert_called_once_with(INPUTS, request_key=KEY, recovery=False)
+        # A second key for one business record can refer to that same run.
+        self.workflow.submit.side_effect = None
+        self.handle.reference = "adm-" + "3" * 32
+        self.handle.status.return_value = {**APPROVED, "reference": self.handle.reference}
+        self.step("submit", "other-key")
+        self.assertFalse(self.step("consume", "other-key")["effect_recorded"])
+        with sqlite3.connect(self.path) as reader:
+            self.assertEqual(
+                [json.loads(row[0]) for row in reader.execute("SELECT fields FROM effects")],
+                [RESULT],
+            )
+
+    def test_return_hold_and_expiry_never_fetch_results(self):
+        self.handle.status.return_value = PENDING
+        self.step("submit")
+        for index, status in enumerate(("in_review", "held", "returned", "expired")):
+            key = "example-" + status
+            self.handle.status.return_value = {
+                **APPROVED,
+                "run_status": status,
+                "run_id": "pr2-" + str(index) * 32,
+            }
+            del self.handle.status.return_value["packet_digest"]
+            self.step("submit", key)
+            self.assertFalse(self.step("consume", key)["effect_recorded"])
+        self.handle.status.return_value = APPROVED
+        with self.assertRaises(ValueError):
+            self.step("consume", "example-returned")
+        self.handle.result.assert_not_called()
+        submitted = [call.kwargs["request_key"] for call in self.workflow.submit.call_args_list]
+        self.assertEqual(
+            submitted,
+            [KEY, "example-in_review", "example-held", "example-returned", "example-expired"],
+        )
+
+    def test_wrong_pin_or_invalid_result_cannot_be_consumed(self):
+        self.step("submit")
+        for field in (
+            "request_id",
+            "reference",
+            "release_id",
+            "release_digest",
+            "workflow_id",
+            "run_id",
+        ):
+            self.handle.status.return_value = {**APPROVED, field: "different"}
+            with self.assertRaises(ValueError):
+                self.step("consume")
+        for change in ({"packet_digest": "b" * 64}, {"resubmission": 1}):
+            self.handle.status.return_value = {**APPROVED, **change}
+            with self.assertRaises(ValueError):
+                self.step("consume")
+        self.handle.result.assert_not_called()
+        self.handle.status.return_value = APPROVED
+        for bad in [
+            {k: v for k, v in RESULT.items() if k != "route"},
+            {**RESULT, "division": "unexpected"},
+            {**RESULT, "resubmission": False},
+            {**RESULT, "packet_digest": "b" * 64},
+            {**RESULT, "request_id": "other"},
+            {**RESULT, "findings": [{"rule_version": "r1", "label": "source", "value": 1}]},
+            {**RESULT, "findings": [{"rule_version": 1, "label": "source"}]},
+            {**RESULT, "findings": [{"rule_version": "r1", "label": "unverified"}]},
+        ]:
+            self.handle.result.return_value = bad
+            with self.assertRaises(ValueError):
+                self.step("consume")
+        with sqlite3.connect(self.path) as reader:
+            self.assertEqual(reader.execute("SELECT count(*) FROM effects").fetchone()[0], 0)
+
+    def test_first_refusal_and_abandonment(self):
+        for outcome in ("not_sent", "rejected"):
+            self.workflow.submit.side_effect = StudioRequestError(
+                "Synthetic refusal.", outcome=outcome
+            )
+            with self.assertRaises(StudioRequestError) as error:
+                self.step("submit", "first-" + outcome)
+            self.assertEqual(error.exception.outcome, outcome)
+        self.workflow.submit.side_effect = StudioRequestError("Synthetic loss.", outcome="unknown")
+        self.assertEqual(self.step("submit")["state"], "unknown")
+        self.workflow.give_up_request.return_value = {"state": "abandoned"}
+        self.assertEqual(self.step("give-up")["state"], "abandoned")
+        self.assertEqual(self.step("recover")["state"], "abandoned")
+        self.workflow.recover.assert_not_called()
+
+    def test_acknowledgement_cannot_select_an_earlier_resubmission(self):
+        stale = Mock(reference="adm-" + "3" * 32)
+        stale.status.return_value = {
+            **APPROVED,
+            "reference": stale.reference,
+            "run_id": "pr2-" + "4" * 32,
+            "resubmission": 1,
+        }
+        self.workflow.submit.return_value = stale
+        with self.assertRaises(StudioRequestError) as failure:
+            self.step("submit")
+        self.assertEqual(failure.exception.code, "pricing_request_mismatch")
+        self.assertEqual(failure.exception.outcome, "unknown")
+        stale.status.assert_not_called()
+        with sqlite3.connect(self.path) as db:
+            self.assertIsNone(db.execute("SELECT reference FROM admission_refs").fetchone())
+            self.assertIsNone(db.execute("SELECT run_id FROM intents").fetchone()[0])
+            # A pre-upgrade worker may have persisted that unchecked acknowledgement.
+            db.execute("INSERT INTO admission_refs VALUES (?, ?)", (KEY, stale.reference))
+        self.assertTrue(self.step("consume")["effect_recorded"])
+        self.assertEqual(self.step("recover")["reference"], REFERENCE)
+        self.workflow.submit.assert_called_once()
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT run_id FROM effects").fetchall(), [(RUN,)])
+
+    def test_retry_unsent_or_interrupted_claim_uses_original_key(self):
+        self.workflow.submit.side_effect = StudioRequestError("Unsent.", outcome="not_sent")
+        with self.assertRaises(StudioRequestError):
+            self.step("submit")
+        self.workflow.submit.side_effect = None
+        self.workflow.recover.side_effect = [None, self.handle]
+        self.assertEqual(self.step("submit")["run_id"], RUN)
+        self.workflow.submit.assert_called_with(INPUTS, request_key=KEY, recovery=False)
+        self.assertEqual(self.workflow.submit.call_count, 2)
+
+        key = "interrupted-key"
+        store = Store(self.path, environment="synthetic", caller="example")
+        try:
+            store.claim(key, INPUTS)
+        finally:
+            store.close()
+        self.workflow.recover.side_effect = [None, None, None, self.handle]
+        self.assertEqual(self.step("recover", key)["state"], "unknown")
+        self.assertEqual(self.step("submit", key)["state"], "unknown")
+        self.assertEqual(self.workflow.submit.call_count, 2)
+        self.assertEqual(self.step("replay", key)["run_id"], RUN)
+        self.workflow.submit.assert_called_with(INPUTS, request_key=key, recovery=True)
+        self.assertEqual(self.workflow.submit.call_count, 3)
+
+    def test_refused_key_retains_the_reason_for_the_requester(self):
+        self.handle.status.return_value = {
+            **PENDING,
+            "state": "refused",
+            "code": "source_wait_expired",
+        }
+        self.assertEqual(self.step("submit", "..")["code"], "source_wait_expired")
+        self.assertEqual(self.step("consume", "..")["state"], "refused")
+        self.handle.result.assert_not_called()
+
+    def test_public_binding_recovers_abandoned_after_lost_give_up(self):
+        calls = []
+
+        class Transport:
+            def request(self, method, url, **kwargs):
+                calls.append((method, url))
+                if url == "/api/session":
+                    return Mock(status_code=200, json=lambda: {"csrf": "synthetic"})
+                if method == "POST":
+                    raise OSError("Synthetic reply loss.")
+                return Mock(status_code=200, json=lambda: {"state": "abandoned"})
+
+        with Client(Transport()) as client:
+            self.workflow = bind(client)
+            self.assertEqual(self.step("submit")["state"], "unknown")
+            self.assertEqual(self.step("give-up")["state"], "unknown")
+            self.assertEqual(self.step("recover")["state"], "abandoned")
+            self.assertEqual(self.step("replay")["state"], "abandoned")
+        self.assertEqual(sum(method == "POST" for method, _ in calls), 2)
+        self.assertEqual(sum("/by-key/" in path and m == "GET" for m, path in calls), 1)
+
+    def test_public_binding_loses_only_the_reply(self):
+        path = "/api/pricing-review/v2/requests"
+        calls = []
+
+        class Transport:
+            def request(self, method, url, **kwargs):
+                calls.append((method, url, kwargs.get("json")))
+                if url == path:
+                    raise OSError("Synthetic loss after acceptance.")
+                answers = {
+                    "/api/session": {"csrf": "synthetic"},
+                    f"{path}/by-key/{KEY}": PENDING,
+                    f"{path}/{REFERENCE}/status": APPROVED,
+                    f"{path}/{REFERENCE}/result?release_id={manifest['release_id']}": RESULT,
+                }
+                return Mock(status_code=200, json=lambda: answers[url])
+
+        with Client(Transport()) as client:
+            self.workflow = bind(client)
+            self.assertEqual(self.step("submit")["state"], "unknown")
+            self.assertTrue(self.step("consume")["effect_recorded"])
+            self.assertFalse(self.step("consume")["effect_recorded"])
+        self.assertEqual(
+            [(url, body) for method, url, body in calls if method == "POST"],
+            [
+                (
+                    path,
+                    {
+                        **INPUTS,
+                        "key": KEY,
+                        "workflow_id": manifest["workflow_id"],
+                        "release_id": manifest["release_id"],
+                    },
+                )
+            ],
+        )
+        self.assertIn(("GET", f"{path}/by-key/{KEY}", None), calls)

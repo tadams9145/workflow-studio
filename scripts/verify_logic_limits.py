@@ -13,8 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
-from eva_workflow_sdk import ReleaseContract, Workflow, WorkflowBundle
-from eva_workflow_sdk.contracts import digest, encoded
+from workflow_studio_sdk import ReleaseContract, Workflow, WorkflowBundle
+from workflow_studio_sdk.contracts import digest, encoded
 
 ROOT = Path(__file__).resolve().parents[1]
 KIB = 1024
@@ -26,8 +26,8 @@ def logic_definition(size=256 * KIB, *, identifier="capacity-rule", fill="é"):
         "id": identifier,
         "label": "Capacity rule",
         "description": "Synthetic capacity fixture.",
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": [
             {"name": "notes", "type": "array", "items": {"type": "string"}, "required": False}
@@ -123,13 +123,13 @@ def chunks(raw, size):
 def local_runtime(port):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", port))
-    with tempfile.TemporaryDirectory(prefix="eva-limit-check-") as path:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-limit-check-") as path:
         workspace = Path(path)
         (workspace / "index.html").write_text("<title>Capacity verification</title>")
         command = [
             sys.executable,
             "-m",
-            "studio_lab.server",
+            "workflow_studio_server.server",
             "--port",
             str(port),
             "--ui-directory",

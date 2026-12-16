@@ -1,0 +1,424 @@
+# The release stages of lane 8B (07-INFRASTRUCTURE.md section 10; IN-11, IN-12, SE-06, SD-10).
+# Written on paper: it has not run. The customer's Azure DevOps project, repository, agent pool,
+# service connections and variable groups do not exist yet, and nothing here is deployed.
+#
+# This is a stages-level template. It is included from the root pipeline of lane 6B, which owns
+# that file, by the one line in pipelines/README.md that the lead applies. It adds the stages
+# that file's header says later lanes add. It never repeats the gate: the gate stage and the
+# image check on the studio image are lane 6B's, and these stages start after them.
+#
+# DEVIATION FROM THE TABLE IN SECTION 10, recorded in pipelines/README.md: "inventory and
+# scan" and "sign and push" are steps of one job here, with the build before them. An image
+# built on one agent is not on the next, so the stages cannot be separate without moving
+# images between agents, which would be a second place for them to be altered. The order is
+# the table's: the check of the very image that is pushed, a component list, a scan that
+# blocks, push by digest, sign, verify.
+#
+# No stage holds a stored secret. Every Azure call runs through a service connection that is
+# federated, and every connection is passed in: one for each environment, each limited to
+# that environment's resource group (IN-11). Only the identity behind development's connection
+# may sign, in this file's one build job; nothing that deploys has a path to the vault.
+parameters:
+  - name: agentPool
+    type: string
+  - name: developmentConnection
+    type: string
+  - name: testConnection
+    type: string
+  - name: productionConnection
+    type: string
+  - name: developmentVariableGroup
+    type: string
+  - name: testVariableGroup
+    type: string
+  - name: productionVariableGroup
+    type: string
+  - name: developmentEnvironment
+    type: string
+    default: development
+  - name: testEnvironment
+    type: string
+    default: test
+  - name: productionEnvironment
+    type: string
+    default: production
+  # The images that exist. Today there is one. The broker and the mock source join when lanes
+  # 7D and 9A give them a Dockerfile. Each is named for the slot in images.json.
+  # Each slot is a PROMOTABLE image: the Dockerfile's explicit `production` target, built once
+  # here and carried by digest to test and production. A slot that names any other target stops
+  # the run. The sandbox and tester image is the default target, checked by the root pipeline's
+  # ImageCheck stage, and is not a slot.
+  - name: imageSlots
+    type: object
+    default:
+      - name: studio
+        repository: studio
+        dockerfile: Dockerfile
+        context: .
+        target: production
+  # The mock source (9A) is a SEPARATE image with its own recipe, Dockerfile.mock-source, and its
+  # own target. It is not a slot above, because it is not the promotable production target and is
+  # not Studio's artifact: it is built, scanned, pushed and signed by templates/mock-source-image.yml
+  # for development and promoted to test only. It is OFF. Nothing builds it until this is true, which
+  # waits for the checker of that image (scripts/check_mock_source_image.py) and for the exact
+  # qualified digest to be agreed. Its environment switch, `shared.deployMockSource`, is a separate
+  # switch in the parameter files and is also off.
+  - name: buildMockSource
+    type: boolean
+    default: false
+  - name: mockSourceRepository
+    type: string
+    default: workflow-studio-mock-source
+  - name: mockSourceWheels
+    type: string
+    default: ''
+  # The platform the release is DEPLOYED on, and so the only one an image may be built for. The
+  # build refuses an image that Docker reports as another platform (an arm64 agent, say) and does
+  # not cross-build. Container Apps runs linux/amd64 images, per the vendor's documentation as
+  # the planning session knew it: not checked here. arm64 is allowed only so that a target that
+  # really is arm64 can be named, and is never a default.
+  - name: targetPlatform
+    type: string
+    default: linux/amd64
+    values:
+      - linux/amd64
+      - linux/arm64
+  # The trusted offline build (7H's verified mode). An absolute LOCAL folder holding wheels/ and
+  # npm/_cacache/, on the agent, and the platform its npm packages were made for. Empty, the
+  # default, is the ordinary build with nothing added. They reach the build script as
+  # environment and as quoted arguments, never inside its text, and the script validates them
+  # before it calls Docker. The base images are pinned in pipelines/base-image-pins.json.
+  - name: offlineCache
+    type: string
+    default: ''
+  - name: uiPlatform
+    type: string
+    default: ''
+  - name: enableStorageStage
+    type: boolean
+    default: false
+  - name: rehearsalConnection
+    type: string
+    default: ''
+  - name: developmentHasRehearsalApplications
+    type: boolean
+    default: false
+  - name: createKeyRing
+    type: boolean
+    default: false
+  - name: useImagesFromBuild
+    type: string
+    default: ''
+  - name: feedName
+    type: string
+    default: ''
+
+stages:
+  - ${{ if eq(parameters.enableStorageStage, true) }}:
+      - stage: Storage
+        displayName: Storage suite on a throwaway PostgreSQL
+        dependsOn: Gate
+        jobs:
+          - job: Storage
+            timeoutInMinutes: 90
+            pool:
+              name: ${{ parameters.agentPool }}
+            steps:
+              - checkout: self
+                clean: true
+              - bash: |
+                  set -euo pipefail
+                  uv sync --frozen --all-packages --extra postgres --group dev
+                  .venv/bin/python pipelines/scripts/storage_check.py
+                displayName: Storage, lease and schema contracts on disposable PostgreSQL 16
+
+  - stage: BuildScanSignPush
+    displayName: Build, check, list, scan, push by digest and sign
+    dependsOn:
+      - Gate
+      - ${{ if eq(parameters.enableStorageStage, true) }}:
+          - Storage
+    condition: and(succeeded(), or(eq(variables['Build.SourceBranch'], 'refs/heads/main'), startsWith(variables['Build.SourceBranch'], 'refs/tags/v')))
+    variables:
+      - group: ${{ parameters.developmentVariableGroup }}
+    jobs:
+      - job: Images
+        timeoutInMinutes: 120
+        pool:
+          name: ${{ parameters.agentPool }}
+        steps:
+          - checkout: self
+            clean: true
+
+          # 1. Build the production target ONCE and qualify it, here, in its originating stage
+          #    (PC-13). The agreed command is the build of the `production` target with an id
+          #    file, then `scripts/check_production_image.py --image-id <local id>`; both are in
+          #    pipelines/scripts/build_release_image.sh, where they can be read and tried.
+          #    Every later step takes the id from this step's marker; nothing builds again. The
+          #    default image's check, scripts/gate_image_check.sh, stays in the root pipeline's
+          #    ImageCheck stage for the sandbox and the testers and is not run here.
+          - ${{ each image in parameters.imageSlots }}:
+              - ${{ if ne(image.target, 'production') }}:
+                  - bash: |
+                      echo "Stop: image slot ${{ image.name }} names the target '${{ image.target }}', which is not promotable"
+                      exit 1
+                    displayName: Refuse a slot that is not the production target
+              - ${{ if eq(image.target, 'production') }}:
+                  - bash: |
+                      set -euo pipefail
+                      offline=()
+                      if [ -n "$OFFLINE_CACHE" ]; then
+                        offline=(--offline-cache "$OFFLINE_CACHE" --ui-platform "$UI_PLATFORM")
+                      fi
+                      bash pipelines/scripts/build_release_image.sh \
+                        --name ${{ image.name }} --dockerfile ${{ image.dockerfile }} \
+                        --context ${{ image.context }} \
+                        --ids-dir "$(Agent.TempDirectory)/release-ids" \
+                        --platform ${{ parameters.targetPlatform }} \
+                        ${offline[@]+"${offline[@]}"}
+                    env:
+                      OFFLINE_CACHE: ${{ parameters.offlineCache }}
+                      UI_PLATFORM: ${{ parameters.uiPlatform }}
+                    displayName: Build the ${{ image.name }} production image once, and qualify it
+
+          # 2. A component list for every image: of the qualified local id, not of a tag.
+          - ${{ each image in parameters.imageSlots }}:
+              - bash: |
+                  set -euo pipefail
+                  mkdir -p "$(Build.ArtifactStagingDirectory)/release"
+                  trivy image --format cyclonedx \
+                    --output "$(Build.ArtifactStagingDirectory)/release/${{ image.name }}.cdx.json" \
+                    "$(cat "$(Agent.TempDirectory)/release-ids/${{ image.name }}.qualified")"
+                displayName: Component list for the ${{ image.name }} image
+
+          # 3. The scan blocks the run on a high or critical vulnerability that has a fix. It
+          #    scans the qualified local id, so what is scanned is what was checked.
+          - ${{ each image in parameters.imageSlots }}:
+              - bash: |
+                  set -euo pipefail
+                  trivy image --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+                    "$(cat "$(Agent.TempDirectory)/release-ids/${{ image.name }}.qualified")"
+                displayName: Scan the ${{ image.name }} image
+          - bash: |
+              set -euo pipefail
+              trivy fs --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+                --skip-dirs studio-ui/node_modules,.venv,.demo-tmp .
+            displayName: Scan the lock files
+
+          # 4 and 5. Push the qualified image by its verified local id, read back the registry
+          #    manifest digest and bind the two, then sign that DIGEST. The id and the digest are
+          #    different values and are not compared. The key is used in the vault and is never
+          #    read: the signer asks the vault to sign and receives a signature.
+          - ${{ each image in parameters.imageSlots }}:
+              - task: AzureCLI@2
+                displayName: Push the ${{ image.name }} image, bind its digest and sign it
+                inputs:
+                  azureSubscription: ${{ parameters.developmentConnection }}
+                  scriptType: bash
+                  scriptLocation: inline
+                  inlineScript: |
+                    set -euo pipefail
+                    az acr login --name "$(REGISTRY_NAME)" > /dev/null
+                    mkdir -p "$(Build.ArtifactStagingDirectory)/release"
+                    bash pipelines/scripts/push_release_image.sh \
+                      --name ${{ image.name }} --repository ${{ image.repository }} \
+                      --registry-server "$(REGISTRY_LOGIN_SERVER)" --build-id $(Build.BuildId) \
+                      --ids-dir "$(Agent.TempDirectory)/release-ids" \
+                      --bindings "$(Build.ArtifactStagingDirectory)/release/bindings.json" \
+                      --commit $(Build.SourceVersion) \
+                      --platform ${{ parameters.targetPlatform }}
+                    pushed="$(cat "$(Agent.TempDirectory)/release-ids/${{ image.name }}.pushed")"
+                    cosign sign --yes --key "azurekms://$(SIGNING_VAULT_NAME).vault.azure.net/$(SIGNING_KEY_NAME)" "$pushed"
+                    echo "${{ image.name }} ${pushed#$(REGISTRY_LOGIN_SERVER)/}" >> "$(Build.ArtifactStagingDirectory)/release/refs.txt"
+
+          # The mock source's own build, qualification, list, scan, push and signature. Off: this
+          # adds nothing to a run until `buildMockSource` is true. It runs after the studio's and
+          # shares nothing with it but the folder of markers, in which each name has its own files.
+          - ${{ if eq(parameters.buildMockSource, true) }}:
+              - template: templates/mock-source-image.yml
+                parameters:
+                  connection: ${{ parameters.developmentConnection }}
+                  platform: ${{ parameters.targetPlatform }}
+                  repository: ${{ parameters.mockSourceRepository }}
+                  wheels: ${{ parameters.mockSourceWheels }}
+
+          - bash: |
+              set -euo pipefail
+              python3 - "$(Build.ArtifactStagingDirectory)/release" <<'PY'
+              import json, pathlib, sys
+              folder = pathlib.Path(sys.argv[1])
+              images = {}
+              for line in (folder / "refs.txt").read_text().splitlines():
+                  if line.strip():
+                      name, reference = line.split(" ", 1)
+                      images[name] = reference
+              (folder / "images.json").write_text(json.dumps(images, indent=2) + "\n")
+              (folder / "refs.txt").unlink()
+              PY
+              # The commit the images were built from. A deployment takes deploy/platform from
+              # this commit, so an image and its templates are one candidate (deploy-stage.yml).
+              printf '%s\n' "$(Build.SourceVersion)" > "$(Build.ArtifactStagingDirectory)/release/commit.txt"
+            displayName: Record the images by digest, and the commit they were built from
+
+          - bash: python3 pipelines/scripts/pipeline_support.py check-images --images "$(Build.ArtifactStagingDirectory)/release/images.json"
+            displayName: Refuse any image that is not named by digest
+
+          # The digests that were signed are the ones whose local images were qualified as the
+          # production target, for this commit. Every deployment checks this again, from the
+          # same artifact, so the binding travels with the release and with a roll-back.
+          - bash: >-
+              python3 pipelines/scripts/pipeline_support.py check-bindings
+              --bindings "$(Build.ArtifactStagingDirectory)/release/bindings.json"
+              --images "$(Build.ArtifactStagingDirectory)/release/images.json"
+              --commit-file "$(Build.ArtifactStagingDirectory)/release/commit.txt"
+              --platform ${{ parameters.targetPlatform }}
+            displayName: Refuse a release whose digests are not the qualified production images
+
+          # 6. The signature is checked at once, against the public half in the repository.
+          - template: templates/verify-images.yml
+            parameters:
+              connection: ${{ parameters.developmentConnection }}
+              imagesFile: $(Build.ArtifactStagingDirectory)/release/images.json
+
+          - task: PublishPipelineArtifact@1
+            displayName: Keep the digests, their bindings and the component lists with this run
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/release
+              artifact: release
+
+  - template: templates/deploy-stage.yml
+    parameters:
+      stageName: DeployDevelopment
+      dependsOn: BuildScanSignPush
+      agentPool: ${{ parameters.agentPool }}
+      connection: ${{ parameters.developmentConnection }}
+      variableGroup: ${{ parameters.developmentVariableGroup }}
+      environmentName: ${{ parameters.developmentEnvironment }}
+      environmentKey: development
+      copyFromDevelopment: false
+      developmentSyntheticPricing: ${{ parameters.buildMockSource }}
+      rehearsalConnection: ${{ parameters.rehearsalConnection }}
+      runRehearsals: ${{ parameters.developmentHasRehearsalApplications }}
+      createKeyRing: ${{ parameters.createKeyRing }}
+      useImagesFromBuild: ${{ parameters.useImagesFromBuild }}
+      targetPlatform: ${{ parameters.targetPlatform }}
+
+  - template: templates/deploy-stage.yml
+    parameters:
+      stageName: DeployTest
+      dependsOn: DeployDevelopment
+      agentPool: ${{ parameters.agentPool }}
+      connection: ${{ parameters.testConnection }}
+      variableGroup: ${{ parameters.testVariableGroup }}
+      environmentName: ${{ parameters.testEnvironment }}
+      environmentKey: test
+      copyFromDevelopment: true
+      createKeyRing: ${{ parameters.createKeyRing }}
+      useImagesFromBuild: ${{ parameters.useImagesFromBuild }}
+      targetPlatform: ${{ parameters.targetPlatform }}
+
+  - template: templates/deploy-stage.yml
+    parameters:
+      stageName: DeployProduction
+      dependsOn: DeployTest
+      agentPool: ${{ parameters.agentPool }}
+      connection: ${{ parameters.productionConnection }}
+      variableGroup: ${{ parameters.productionVariableGroup }}
+      environmentName: ${{ parameters.productionEnvironment }}
+      environmentKey: production
+      copyFromDevelopment: true
+      createKeyRing: ${{ parameters.createKeyRing }}
+      useImagesFromBuild: ${{ parameters.useImagesFromBuild }}
+      targetPlatform: ${{ parameters.targetPlatform }}
+
+  # SD-10: the packages go out on a release tag, each with a checksum and a signed provenance
+  # record, to the customer's private feed and to no public index. With no feed yet, they stay
+  # as files of this run with the same checksum and record, and a client project installs from
+  # the files: one publish step and one address change.
+  - stage: PublishPackages
+    displayName: Package the SDK and the client, with checksums and signed provenance
+    dependsOn: BuildScanSignPush
+    condition: and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/tags/v'))
+    variables:
+      - group: ${{ parameters.developmentVariableGroup }}
+    jobs:
+      - job: Packages
+        timeoutInMinutes: 60
+        variables:
+          STUDIO_PACKAGE_FEED: ${{ parameters.feedName }}
+        pool:
+          name: ${{ parameters.agentPool }}
+        steps:
+          - checkout: self
+            clean: true
+          # The gate qualified workflow-studio-sdk, the UI-bearing server, the optional
+          # development-only synthetic wheel and @workflow-studio/client. Keep that exact
+          # set. Never build or repack here. The current run is the sole source.
+          - download: current
+            artifact: gate-$(Build.BuildId)
+            displayName: Retrieve the certified gate output from this run
+          - bash: |
+              set -euo pipefail
+              python3 -m scripts.release_packages stage "$(Pipeline.Workspace)/gate-$(Build.BuildId)"
+              (cd dist && sha256sum --check --strict SHA256SUMS)
+            displayName: Match the gate receipt, tag, commit and installed bytes before signing
+          - task: AzureCLI@2
+            displayName: Sign the package hashes and qualification receipt with the vault key
+            inputs:
+              azureSubscription: ${{ parameters.developmentConnection }}
+              scriptType: bash
+              scriptLocation: inline
+              inlineScript: |
+                set -euo pipefail
+                cosign sign-blob --yes --key "azurekms://$(SIGNING_VAULT_NAME).vault.azure.net/$(SIGNING_KEY_NAME)" \
+                  --bundle dist/provenance.sigstore.json dist/provenance.json
+          - bash: python3 -m scripts.release_packages verify
+            displayName: Verify the signed provenance against a committed public key and rehash every file
+
+          - ${{ if ne(parameters.feedName, '') }}:
+              # Bind both package managers to the same Azure Artifacts feed before either
+              # authenticate task. No source tree or distribution directory holds npm auth.
+              - bash: |
+                  set -euo pipefail
+                  python3 -m scripts.release_packages verify --feed
+                  umask 077
+                  mkdir "$FEED_DIR"
+                  printf 'registry=%s\n@workflow-studio:registry=%s\nalways-auth=true\n' \
+                    "$NPM_FEED_URL" "$NPM_FEED_URL" > "$FEED_DIR/.npmrc"
+                env:
+                  NPM_FEED_URL: $(NPM_FEED_URL)
+                  FEED_DIR: $(Agent.TempDirectory)/studio-feed-$(Build.BuildId)-$(System.JobAttempt)
+                displayName: Require the configured private feed in this organization
+              - task: TwineAuthenticate@1
+                displayName: Sign in to the private feed for Python packages
+                inputs:
+                  artifactFeed: ${{ parameters.feedName }}
+              - task: npmAuthenticate@0
+                displayName: Sign in to the private feed for the client package
+                inputs:
+                  workingFile: $(Agent.TempDirectory)/studio-feed-$(Build.BuildId)-$(System.JobAttempt)/.npmrc
+              - bash: |
+                  set -euo pipefail
+                  python3 -m scripts.release_packages verify --feed
+                  # Compare every existing package to its signed SHA-256 before
+                  # resuming. Only missing archives are sent. Read all three back.
+                  python3 -m scripts.release_packages publish
+                  echo "Package distribution passed via the private feed"
+                env:
+                  NPM_FEED_URL: $(NPM_FEED_URL)
+                  PYPIRC_PATH: $(PYPIRC_PATH)
+                  FEED_DIR: $(Agent.TempDirectory)/studio-feed-$(Build.BuildId)-$(System.JobAttempt)
+                  NPM_CONFIG_USERCONFIG: $(Agent.TempDirectory)/studio-feed-$(Build.BuildId)-$(System.JobAttempt)/.npmrc
+                  NPM_CONFIG_GLOBALCONFIG: /dev/null
+                displayName: Publish the verified SDK, server and exact client tarball to the private feed
+          - ${{ else }}:
+              - bash: echo "Package distribution uses the file fallback. No private feed publication was attempted."
+                displayName: Record file fallback separately from feed publication
+
+          - bash: python3 -m scripts.release_packages verify
+            displayName: Recheck the exact signed packages before keeping the run files
+          - task: PublishPipelineArtifact@1
+            displayName: Keep the packages, development option, checksums and signed record
+            inputs:
+              targetPath: dist
+              artifact: packages

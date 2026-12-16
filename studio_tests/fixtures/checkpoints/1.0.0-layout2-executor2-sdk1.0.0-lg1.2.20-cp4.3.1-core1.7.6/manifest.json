@@ -1,0 +1,142 @@
+{
+  "build": "1.0.0",
+  "executor": 2,
+  "key": "sha256 of LABEL in scripts/write_checkpoint_fixtures.py",
+  "layout": 2,
+  "libraries": {
+    "langchain-core": "1.7.6",
+    "langgraph": "1.2.20",
+    "langgraph-checkpoint": "4.3.1",
+    "workflow-studio-sdk": "1.0.0",
+    "workflow-studio-server": "1.0.0"
+  },
+  "runs": [
+    {
+      "committed": [],
+      "ends": "completed",
+      "id": "run_9eed5f7f9afe442cbdabbcda",
+      "next_node": "case",
+      "opens_as": "queued",
+      "store": "queued.sqlite",
+      "waits": "queued"
+    },
+    {
+      "committed": [],
+      "ends": "completed",
+      "id": "run_e4066c381d49490ba3a7e33c",
+      "next_node": "case",
+      "opens_as": "recovering",
+      "store": "claimed.sqlite",
+      "waits": "claimed"
+    },
+    {
+      "committed": [
+        "case",
+        "customer"
+      ],
+      "ends": "completed",
+      "id": "run_1a9666ad38a44c33b5bc248b",
+      "next_node": "priority",
+      "opens_as": "recovering",
+      "store": "after-step.sqlite",
+      "waits": "after-step"
+    },
+    {
+      "committed": [],
+      "ends": "completed",
+      "id": "run_ff7d6131476148ffaba7e327",
+      "next_node": "case",
+      "opens_as": "recovering",
+      "store": "retry.sqlite",
+      "waits": "retry"
+    },
+    {
+      "committed": [
+        "case",
+        "customer",
+        "draft"
+      ],
+      "decide": "approve",
+      "ends": "completed",
+      "id": "run_8fa4cfac692245f8b21628bb",
+      "next_node": "review",
+      "opens_as": "awaiting_review",
+      "store": "review.sqlite",
+      "waits": "review"
+    },
+    {
+      "committed": [
+        "case",
+        "customer",
+        "draft"
+      ],
+      "decide": "approve",
+      "ends": "completed",
+      "id": "run_4c7abdc2c56240f486b9dcf5",
+      "next_node": "review",
+      "opens_as": "recovering",
+      "store": "interrupt.sqlite",
+      "waits": "interrupt"
+    },
+    {
+      "committed": [
+        "case",
+        "customer",
+        "draft"
+      ],
+      "ends": "completed",
+      "id": "run_18415b4e779048ab9fcf75f5",
+      "next_node": "review",
+      "opens_as": "queued",
+      "store": "decided.sqlite",
+      "waits": "decided"
+    },
+    {
+      "committed": [
+        "case",
+        "customer",
+        "draft",
+        "review"
+      ],
+      "ends": "completed",
+      "id": "run_734526b6179848ada42290fe",
+      "next_node": "publish",
+      "opens_as": "recovering",
+      "store": "resume.sqlite",
+      "waits": "resume"
+    },
+    {
+      "committed": [
+        "case",
+        "customer",
+        "draft",
+        "publish",
+        "review"
+      ],
+      "ends": "completed",
+      "id": "run_eeebcacecec743d79001425c",
+      "next_node": null,
+      "opens_as": "completed",
+      "store": "pre-flush.sqlite",
+      "waits": "pre-flush"
+    },
+    {
+      "committed": [
+        "case",
+        "customer",
+        "draft",
+        "publish",
+        "review"
+      ],
+      "ends": "completed",
+      "id": "run_634b0fd501604c789f364cfc",
+      "next_node": null,
+      "opens_as": "completed",
+      "store": "post-flush.sqlite",
+      "waits": "post-flush"
+    }
+  ],
+  "schema_version": 2,
+  "team": "lab",
+  "written_at": "2026-12-13T05:51:33.705963+00:00"
+}

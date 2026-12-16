@@ -1,8 +1,11 @@
 from copy import deepcopy
 
-from eva_workflow_sdk.contracts import encoded
-
-from studio_lab.logic_engine import evaluate_definition, parse_expression, validate_definition
+from workflow_studio_sdk.contracts import encoded
+from workflow_studio_server.logic_engine import (
+    evaluate_definition,
+    parse_expression,
+    validate_definition,
+)
 
 DECIMAL = {"type": "string", "format": "decimal"}
 INTEGER = {"type": "integer"}
@@ -26,8 +29,8 @@ def program(inputs, outputs):
         "id": "collection-logic",
         "label": "Collection logic",
         "description": "",
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": [field(name, schema) for name, schema in inputs.items()],
         "output_fields": [field(name, schema) for name, (schema, _) in outputs.items()],

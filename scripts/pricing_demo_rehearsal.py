@@ -17,7 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from studio_lab.server import run_server  # noqa: E402
+from workflow_studio_server.server import run_server  # noqa: E402
+from workflow_studio_server.type_packs import check_or_exit  # noqa: E402
 
 
 def process_table() -> dict[int, tuple[int, str, str]]:
@@ -162,10 +163,14 @@ def run_command(
 class FixtureStartup(io.TextIOBase):
     """Keep the process-local fixture codes in memory for the browser driver."""
 
-    def __init__(self) -> None:
+    # The five roles this rehearsal and the walk-through sign in as.
+    NEEDED = ("developer", "analyst", "release-owner", "requester", "reviewer")
+
+    def __init__(self, needed: tuple[str, ...] = NEEDED) -> None:
         self.codes: dict[str, str] = {}
         self.ready = threading.Event()
         self.partial = ""
+        self.needed = frozenset(needed)
 
     def write(self, text: str) -> int:
         self.partial += text
@@ -176,14 +181,8 @@ class FixtureStartup(io.TextIOBase):
             )
             if match:
                 self.codes[match[1]] = match[2]
-                # The Studio may offer more roles than the five this rehearsal signs in as.
-                if set(self.codes) >= {
-                    "developer",
-                    "analyst",
-                    "release-owner",
-                    "requester",
-                    "reviewer",
-                }:
+                # The Studio may offer more roles than the ones a rehearsal signs in as.
+                if set(self.codes) >= self.needed:
                     self.ready.set()
         return len(text)
 
@@ -195,6 +194,7 @@ def main() -> None:
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--wheelhouse", type=Path, required=True)
     args = parser.parse_args()
+    check_or_exit()
     evidence = args.evidence.resolve()
     if ROOT / ".demo-tmp" not in evidence.parents:
         parser.error("Use a new evidence directory under .demo-tmp.")

@@ -1,0 +1,24 @@
+{
+  "status": "placeholder, except the audit anchors: lane 7E fixed the anchor table, its stream and its columns (audit-anchors.md), and those are fixed and tested against the templates. Lanes 7D, 7E and 7F still fix the names of the other events and metrics that the alerts in 07-INFRASTRUCTURE.md section 9 read. Each must match what the code emits. Until those lanes merge these are this lane's guesses, and an alert on a name that nothing emits never fires. alerts.bicep reads them from here and nowhere else.",
+  "names": {
+    "anchorTable": "StudioAuditAnchors_CL",
+    "anchorStream": "Custom-StudioAuditAnchors_CL",
+    "anchorStore": "StoreId",
+    "anchorTeam": "Team",
+    "anchorSequence": "Sequence",
+    "anchorHash": "Hash",
+    "writerMetric": "studio.writer",
+    "workerRestartEvent": "studio.worker_restart",
+    "runAgeMetric": "studio.run_age_seconds",
+    "modelFailureEvent": "studio.model_failure",
+    "modelMismatchEvent": "studio.model_mismatch",
+    "modelBudgetEvent": "studio.model_budget_spent",
+    "sourceFailureEvent": "broker.source_failure",
+    "dataMarkerEvent": "broker.data_marker_refusal",
+    "brokerLimitEvent": "broker.limit_refusal",
+    "signInRefusalEvent": "studio.sign_in_refusal",
+    "auditChainEvent": "studio.audit_chain_fault",
+    "resigningLagMetric": "studio.resigning_lag_hours",
+    "queueLengthMetric": "studio.queue_length"
+  }
+}

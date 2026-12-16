@@ -3,10 +3,10 @@ import type { Draft, Release } from "./types.ts";
 export const sdkLanguages = ["Python", "TypeScript"] as const;
 export type SdkLanguage = (typeof sdkLanguages)[number];
 
-export const starterCommands = `eva-workflow init review-starter --template human-review
+export const starterCommands = `workflow-studio init review-starter --template human-review
 cd review-starter
-eva-workflow doctor
-eva-workflow test --review-cases review-cases.json`;
+workflow-studio doctor
+workflow-studio test --review-cases review-cases.json`;
 
 export function authoringExample(language: SdkLanguage, draft: Draft) {
   const workflowId = JSON.stringify(draft.spec.id);
@@ -17,7 +17,7 @@ export function authoringExample(language: SdkLanguage, draft: Draft) {
 import os
 from pathlib import Path
 
-from eva_workflow_sdk import Client
+from workflow_studio_sdk import Client
 
 try:
     spec = json.loads(Path(${file}).read_text(encoding="utf-8"))
@@ -26,8 +26,8 @@ except (OSError, ValueError):
 if not isinstance(spec, dict) or spec.get("id") != ${workflowId}:
     raise SystemExit("Use the exported JSON for this workflow.")
 
-with Client.loopback(os.environ["EVA_STUDIO_URL"]) as client:
-    if access_code := os.getenv("EVA_FIXTURE_ACCESS_CODE"):
+with Client.loopback(os.environ["STUDIO_URL"]) as client:
+    if access_code := os.getenv("STUDIO_FIXTURE_ACCESS_CODE"):
         client.sign_in_fixture(access_code)
     saved = client.save(spec, revision=${revision})
     print("Saved revision:", saved["revision"])
@@ -40,10 +40,10 @@ with Client.loopback(os.environ["EVA_STUDIO_URL"]) as client:
     print("Ask a release owner to activate this version before it runs.")
 `
     : `import { readFile } from "node:fs/promises";
-import { Client, createLoopbackTransport, type Workflow } from "@eva/workflow-client";
+import { Client, createLoopbackTransport, type Workflow } from "@workflow-studio/client";
 
-const url = process.env.EVA_STUDIO_URL;
-if (!url) throw new Error("Set EVA_STUDIO_URL to your local Studio URL.");
+const url = process.env.STUDIO_URL;
+if (!url) throw new Error("Set STUDIO_URL to your local Studio URL.");
 let spec: Workflow;
 try {
   spec = JSON.parse(await readFile(${file}, "utf8"));
@@ -55,7 +55,7 @@ if (spec?.id !== ${workflowId}) throw new Error("Use the exported JSON for this 
 const client = new Client(createLoopbackTransport(url));
 try {
   await client.connect();
-  const accessCode = process.env.EVA_FIXTURE_ACCESS_CODE;
+  const accessCode = process.env.STUDIO_FIXTURE_ACCESS_CODE;
   if (accessCode) await client.signInFixture(accessCode);
   const saved = await client.save(spec, ${revision});
   console.log("Saved revision:", saved.revision);
@@ -79,7 +79,7 @@ import json
 import os
 from pathlib import Path
 
-from eva_workflow_sdk import AsyncClient, StudioRequestError, StudioWaitTimeout
+from workflow_studio_sdk import AsyncClient, StudioRequestError, StudioWaitTimeout
 
 async def main():
     try:
@@ -89,9 +89,9 @@ async def main():
     if not isinstance(inputs, dict):
         raise SystemExit("Use a JSON object in inputs.json.")
     # Keep this caller-supplied key with the exact release and input file.
-    key = os.environ["EVA_REQUEST_KEY"]
-    async with await AsyncClient.loopback(os.environ["EVA_STUDIO_URL"]) as client:
-        if access_code := os.getenv("EVA_FIXTURE_ACCESS_CODE"):
+    key = os.environ["STUDIO_REQUEST_KEY"]
+    async with await AsyncClient.loopback(os.environ["STUDIO_URL"]) as client:
+        if access_code := os.getenv("STUDIO_FIXTURE_ACCESS_CODE"):
             await client.sign_in_fixture(access_code)
         try:
             admitted = await client.submit_run(${releaseId}, inputs, key=key)
@@ -116,11 +116,11 @@ if __name__ == "__main__":
     asyncio.run(main())
 `
     : `import { readFile } from "node:fs/promises";
-import { Client, createLoopbackTransport, StudioRequestError, StudioWaitTimeout, type JsonValue } from "@eva/workflow-client";
+import { Client, createLoopbackTransport, StudioRequestError, StudioWaitTimeout, type JsonValue } from "@workflow-studio/client";
 
-const url = process.env.EVA_STUDIO_URL;
-const key = process.env.EVA_REQUEST_KEY;
-if (!url || !key) throw new Error("Set EVA_STUDIO_URL and EVA_REQUEST_KEY.");
+const url = process.env.STUDIO_URL;
+const key = process.env.STUDIO_REQUEST_KEY;
+if (!url || !key) throw new Error("Set STUDIO_URL and STUDIO_REQUEST_KEY.");
 // Keep the caller-supplied key with the exact release and input file.
 let inputs: Record<string, JsonValue>;
 try {
@@ -134,7 +134,7 @@ if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) {
 
 async function main(client: Client, requestKey: string) {
   await client.connect();
-  const accessCode = process.env.EVA_FIXTURE_ACCESS_CODE;
+  const accessCode = process.env.STUDIO_FIXTURE_ACCESS_CODE;
   if (accessCode) await client.signInFixture(accessCode);
   let admitted;
   try {

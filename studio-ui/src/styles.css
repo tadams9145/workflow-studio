@@ -4,10 +4,6 @@
 @import "@xyflow/react/dist/style.css";
 @import "./history-forced-colors.css";
 
-/* The locked ACR harness is bundled only by its browser test. */
-@source not "../tests/locked-acr.browser.mjs";
-@source not "../tests/fixtures/locked-acr";
-
 @theme inline {
   --font-sans: var(--studio-font-sans);
   --font-mono: var(--studio-font-mono);
@@ -18,7 +14,7 @@
   --color-popover: var(--surface);
   --color-popover-foreground: var(--foreground);
   --color-primary: var(--primary);
-  --color-primary-foreground: var(--surface);
+  --color-primary-foreground: var(--on-primary);
   --color-secondary: var(--subtle);
   --color-secondary-foreground: var(--foreground);
   --color-muted: var(--subtle);
@@ -26,7 +22,7 @@
   --color-accent: var(--hover);
   --color-accent-foreground: var(--foreground);
   --color-destructive: var(--danger);
-  --color-destructive-foreground: var(--surface);
+  --color-destructive-foreground: var(--on-danger);
   --color-border: var(--border);
   --color-input: var(--input-border);
   --color-ring: var(--focus);
@@ -39,16 +35,16 @@
   font-family: var(--studio-font-sans);
   color: var(--foreground);
   background: var(--surface);
-  color-scheme: light;
   font-synthesis: none;
   font-optical-sizing: auto;
-  --shadow-control: 0 1px 2px rgb(25 39 62 / 6%);
-  --shadow-node: 0 1px 2px rgb(25 39 62 / 6%), 0 4px 10px rgb(25 39 62 / 7%);
-  --shadow-floating:
-    0 2px 6px rgb(25 39 62 / 8%), 0 14px 32px rgb(25 39 62 / 13%);
   --control-easing: cubic-bezier(0.2, 0.75, 0.25, 1);
   --control-response: 140ms;
-  --modal-scrim: rgb(20 30 48 / 38%);
+}
+
+/* System palette changes happen outside the theme switch's synchronous style
+   pass. Keep foregrounds and backgrounds in the same palette on every frame. */
+:root[data-theme="system"] {
+  --control-response: 0ms;
 }
 
 * {
@@ -74,7 +70,7 @@
   background: var(--scrollbar-track);
 }
 body {
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
   line-height: 1.5;
 }
 ::selection {
@@ -82,7 +78,7 @@ body {
   color: var(--selected-ink);
 }
 html {
-  scroll-padding-top: calc(var(--space-product-bar) + 12px);
+  scroll-padding-top: 12px;
 }
 [hidden] {
   display: none !important;
@@ -109,25 +105,27 @@ button:disabled {
 svg {
   flex-shrink: 0;
 }
+/* Headings take the type roles from DESIGN.md: a page title, sections, and medium body. */
 h1,
 h2,
 h3,
 h4 {
-  font-weight: 650;
-  line-height: 1.25;
+  font-weight: 400;
 }
-h1,
+h1 {
+  font-size: var(--type-title-size);
+  font-weight: var(--type-title-weight);
+  line-height: var(--type-title-leading);
+  letter-spacing: var(--type-title-tracking);
+}
 h2 {
-  font-size: clamp(1.625rem, 1.25rem + 1vw, 2rem);
-  line-height: 1.13;
-  letter-spacing: -0.035em;
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-leading);
 }
-h3 {
-  font-size: 1rem;
-  letter-spacing: -0.017em;
-}
+h3,
 h4 {
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-leading);
 }
 code,
 pre,
@@ -139,25 +137,120 @@ textarea.run-json {
 .studio-shell {
   min-height: 100dvh;
 }
+.workspace-skip-link {
+  position: fixed;
+  inset-block-start: 0.5rem;
+  inset-inline-start: 0.5rem;
+  z-index: 60;
+  transform: translateY(calc(-100% - 1rem));
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-control);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.workspace-skip-link:focus {
+  transform: none;
+}
+#studio-main,
+#studio-main h1[tabindex="-1"] {
+  scroll-margin-block-start: 0.5rem;
+}
+#studio-main:focus-visible {
+  outline-offset: -2px;
+}
+/* The sidebar sits at the window's left and the page beside it; nothing sits above the page.
+   It is one solid surface with a hairline edge, as tall as the window, and scrolls on its own
+   if it ever runs out of room. Its rows keep their icons at one inset whether it is expanded
+   or collapsed to the rail, so collapsing moves nothing but the edge. */
+.studio-shell {
+  display: flex;
+}
+.studio-content {
+  min-width: 0;
+  flex: 1 1 0;
+  background: var(--background);
+}
 .product-bar {
+  --sidebar-width: var(--space-sidebar);
+  --sidebar-inset: 0.5rem;
   position: sticky;
   z-index: 20;
   top: 0;
   display: flex;
+  width: var(--sidebar-width);
+  height: 100dvh;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.75rem var(--sidebar-inset);
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  background: var(--chrome);
+  transition: width 200ms var(--control-easing);
+}
+.sidebar-top {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
-  min-height: var(--space-product-bar);
-  padding: 7px 1.125rem;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  gap: 0.5rem 0.25rem;
 }
 .brand {
   display: inline-flex;
-  flex-shrink: 0;
+  min-width: 0;
+  flex: 1 1 0;
   align-items: center;
-  gap: 8px;
+  gap: 0.375rem;
+  padding-inline-start: 0.3125rem;
   color: var(--foreground);
   white-space: nowrap;
+}
+.sidebar-toggle {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 2rem;
+  place-items: center;
+  border-radius: var(--radius-control);
+  color: var(--muted);
+  transition:
+    background-color var(--control-response) var(--control-easing),
+    color var(--control-response) var(--control-easing);
+}
+.sidebar-toggle:hover {
+  background: var(--subtle);
+  color: var(--foreground);
+}
+.sidebar-toggle:active {
+  background: var(--pressed);
+}
+.sidebar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.sidebar-actions:empty {
+  display: none;
+}
+/* Every row is 32px with its icon at one inset, so the rail shows the same icons in place. */
+.product-bar .studio-button {
+  width: 100%;
+  min-height: 2rem;
+  justify-content: flex-start;
+  gap: 0.5rem;
+  padding: 0 0.4375rem 0 0.75rem;
+}
+.sidebar-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
 }
 .brand-mark {
   display: grid;
@@ -166,25 +259,33 @@ textarea.run-json {
   place-items: center;
   border-radius: var(--radius-control);
   background: var(--primary);
-  color: var(--surface);
+  color: var(--on-primary);
 }
 .brand-mark svg {
   width: 17px;
   height: 17px;
 }
 .brand-wordmark {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--type-body-size);
+  font-weight: 600;
 }
+/* The open workflow's context opens the page on one slim row: Builder's h1 or the API & SDK
+   workflow title, the version, and a general workflow's actions at the row's end. The row
+   wraps rather than running past the page; the actions drop below when there is no room. */
 .product-context {
   display: flex;
   min-width: 0;
-  flex: 1;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding-left: 16px;
-  border-left: 1px solid var(--border);
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 1rem;
+}
+.product-context h1 {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .title-line {
   display: flex;
@@ -192,13 +293,56 @@ textarea.run-json {
   align-items: center;
   gap: 8px;
 }
-.title-line h1 {
+.product-workflow-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.9375rem;
-  font-weight: 630;
-  letter-spacing: -0.022em;
+  font-size: var(--type-body-size);
+  font-weight: 500;
+}
+/* On API & SDK the row opens the page, on its gutter, just above its heading. */
+.workspace-content > .contract-page-context {
+  padding: 0;
+}
+.workspace-content > .contract-page-context ~ .contract-page {
+  padding-top: 1rem;
+}
+.builder-page-heading h1 {
+  font-size: var(--type-section-size);
+  line-height: var(--type-section-leading);
+}
+/* Builder: the workflow's title and its steps share one slim row above the canvas.
+   DOM and Tab order stay as they are; only the placement changes. */
+.workspace-content[data-view="build"]:has(> .step-bar) {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  align-content: start;
+}
+.workspace-content[data-view="build"]:has(> .step-bar) > * {
+  grid-column: 1 / -1;
+}
+.workspace-content[data-view="build"]:has(> .step-bar) > .builder-page-heading {
+  grid-row: 1;
+  grid-column: 1;
+  align-self: center;
+  margin: 0;
+  padding: 0.5rem 1rem;
+}
+.workspace-content[data-view="build"]:has(> .step-bar) > .step-bar {
+  grid-row: 1;
+  grid-column: 2;
+  justify-self: end;
+  align-self: center;
+  margin: 0;
+  padding: 0.5rem 1rem;
+}
+@media (max-width: 1020px) {
+  .workspace-content[data-view="build"]:has(> .step-bar) > .step-bar {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    padding-top: 0;
+  }
 }
 .title-line [data-slot="badge"] {
   flex-shrink: 0;
@@ -206,74 +350,121 @@ textarea.run-json {
 .heading-actions {
   display: flex;
   min-width: 0;
-  flex-shrink: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
+  margin: 0;
+  margin-inline-start: auto;
   padding: 0;
   border: 0;
 }
 .run-button {
   min-width: 8.25rem;
 }
-.product-right {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
+/* Theme: three icon radios in one rounded track; the chosen one sits raised. */
+.theme-switch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-self: flex-start;
+  gap: 2px;
+  min-width: 0;
+  margin: 0 0 0 0.25rem;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
 }
+.theme-switch label {
+  position: relative;
+  display: grid;
+  width: 1.75rem;
+  height: 1.75rem;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color var(--control-response) var(--control-easing),
+    color var(--control-response) var(--control-easing);
+}
+.theme-switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.theme-switch label:hover {
+  color: var(--foreground);
+}
+.theme-switch label:has(input:checked) {
+  background: var(--surface-raised);
+  color: var(--foreground);
+  box-shadow: var(--shadow-control);
+}
+.theme-switch label:has(input:focus-visible) {
+  outline: var(--focus-width, 2px) solid var(--focus);
+  outline-offset: 1px;
+}
+/* A theme change applies at once: during its one style pass nothing transitions, so no
+   colour is ever left between two palettes where text would be too faint to read. */
+:root.theme-switching,
+:root.theme-switching *,
+:root.theme-switching *::before,
+:root.theme-switching *::after {
+  transition: none !important;
+}
+/* Who is signed in, and where: two quiet lines above the identity's own controls. */
 .identity-label,
 .identity-label-pending,
 .workspace-mode {
   min-width: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   overflow-wrap: anywhere;
 }
+/* Both lines' words start where the buttons' captions do. */
+.identity-label,
+.identity-label-pending {
+  padding-inline: 2.3125rem 0.5rem;
+  color: var(--foreground);
+  font-weight: 500;
+}
 .workspace-mode {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+  padding-inline: 0.875rem 0.5rem;
   white-space: nowrap;
 }
-.workspace-mode svg {
-  display: inline;
-  vertical-align: -2px;
-  margin-right: 3px;
-}
-.workspace-layout {
-  display: grid;
-  min-height: calc(100dvh - var(--space-product-bar));
-  grid-template-columns: var(--space-rail) minmax(0, 1fr);
-}
 .workspace-nav {
-  position: sticky;
-  z-index: 12;
-  top: var(--space-product-bar);
   display: flex;
-  height: calc(100dvh - var(--space-product-bar));
   flex-direction: column;
-  align-items: center;
-  gap: 0.4375rem;
-  padding: 0.6875rem 0;
-  border-right: 1px solid var(--border);
-  background: var(--chrome);
+  gap: 2px;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
 }
 .workspace-nav > button {
-  position: relative;
-  display: grid;
-  width: 2.375rem;
-  height: 2.375rem;
-  flex: 0 0 2.375rem;
-  place-items: center;
+  display: flex;
+  width: 100%;
+  height: 2rem;
+  flex: 0 0 2rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.4375rem 0 0.75rem;
   border: 1px solid transparent;
-  border-radius: calc(var(--radius-control) + 2px);
+  border-radius: var(--radius-control);
   color: var(--muted);
+  font-size: var(--type-body-size);
+  text-align: left;
 }
 .workspace-nav > button:hover {
   background: var(--subtle);
   color: var(--foreground);
 }
 .workspace-nav > button.active {
-  border-color: var(--selected-border);
-  background: var(--selected);
-  color: var(--selected-ink);
+  background: var(--pressed);
+  color: var(--foreground);
 }
 .workspace-nav > .workspace-nav-utility[aria-expanded="true"] {
   color: var(--foreground);
@@ -281,37 +472,175 @@ textarea.run-json {
   border-color: var(--border);
 }
 .workspace-nav-label {
-  position: absolute;
-  z-index: 1;
-  left: calc(100% + 8px);
-  top: 50%;
-  padding: 5px 8px;
-  transform: translateY(-50%);
-  border-radius: 5px;
-  background: var(--primary);
-  color: var(--surface);
-  font-size: 12px;
-  visibility: hidden;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
-}
-.workspace-nav button:where(:hover, :focus-visible) .workspace-nav-label {
-  visibility: visible;
 }
 .workspace-nav-separator {
-  width: 24px;
+  margin: 0.25rem 0;
   border-top: 1px solid var(--border);
-  margin: 3px 0;
 }
+/* Collapsed to the rail: icons only, each name kept for assistive technology and shown beside
+   its icon on hover and keyboard focus. The rail's labels are fixed to the window so the
+   sidebar's own scrolling never clips them. At 760px and below the sidebar is a strip instead. */
+@media (min-width: 761px) {
+  .product-bar[data-sidebar="collapsed"] {
+    --sidebar-width: var(--space-rail);
+  }
+  .product-bar[data-sidebar="collapsed"] .brand-wordmark {
+    display: none;
+  }
+  .product-bar[data-sidebar="collapsed"]
+    :is(.sidebar-label, .identity-label, .identity-label-pending) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .product-bar[data-sidebar="collapsed"] .workspace-nav-label {
+    display: none;
+  }
+  .product-bar[data-sidebar="collapsed"] .theme-switch {
+    flex-direction: column;
+    align-self: center;
+    margin: 0;
+  }
+  .product-bar[data-sidebar="collapsed"] .sidebar-toggle {
+    margin-inline-start: 0.3125rem;
+  }
+  .product-bar[data-sidebar="collapsed"]
+    :is(.studio-button, .workspace-nav > button):is(
+      :hover:not(:active),
+      :focus-visible
+    )
+    > :is(.sidebar-label, .workspace-nav-label) {
+    position: fixed;
+    z-index: 40;
+    left: calc(var(--space-rail) + 0.375rem);
+    display: block;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0.3125rem 0.5rem;
+    overflow: visible;
+    clip-path: none;
+    border-radius: var(--radius-control);
+    background: var(--primary);
+    color: var(--on-primary);
+    font-size: var(--type-meta-size);
+    font-weight: 500;
+    line-height: var(--type-meta-leading);
+    pointer-events: none;
+  }
+}
+@media (max-width: 1020px) {
+  /* The rail is the only shape that fits here, so there is nothing to toggle. */
+  .sidebar-toggle {
+    display: none;
+  }
+}
+/* The page fills the window's height, so a short page never shows another surface below. */
 .workspace-content {
   min-width: 0;
+  min-height: 100dvh;
   background: var(--background);
 }
 .workspace-content[data-view="build"] {
   background: var(--surface);
 }
-.workspace-content > .section-description {
+.workspace-content[data-view="build"] > .section-description {
   padding-inline: 16px;
+}
+/* Every page but Builder keeps one gutter, 2rem and 1rem at 760px and below, and what it
+   holds lines up on it; Builder's canvas runs edge to edge. No page sets a width of its
+   own: lists and tables take the room there is. */
+.workspace-content {
+  --page-gutter: var(--space-page);
+}
+.workspace-content:not([data-view="build"]) {
+  padding: var(--page-gutter) var(--page-gutter) 2.5rem;
+}
+.workspace-content:not([data-view="build"]) > .feedback:not(.sr-only) {
+  margin-bottom: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+.workspace-content > * + .history-page {
+  margin-top: 1rem;
+}
+/* A page opens with its title, one muted line and its own actions at the row's end; the
+   row wraps at narrow widths. Filters follow on one toolbar row at a fixed width, and
+   Refresh ends that row. */
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1.5rem;
+}
+.page-header-text {
+  min-width: 0;
+  flex: 1 1 20rem;
+}
+.page-header h1 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.page-header-description,
+.page-notice {
+  color: var(--muted);
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-leading);
+}
+.page-header-description {
+  margin-top: 0.375rem;
+}
+.page-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+.page-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+.page-toolbar > .studio-select {
+  width: var(--space-toolbar-field);
+  flex: 0 1 var(--space-toolbar-field);
+}
+.page-toolbar > .studio-button:last-child {
+  margin-inline-start: auto;
+}
+/* An empty list: a centred icon above the words the page already says. */
+.list-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 3rem 1rem;
+  text-align: center;
+}
+.list-empty > svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: 0;
+  color: var(--muted);
+}
+.list-empty > :is(span, h3) {
+  font-weight: 500;
 }
 .feedback:not(.sr-only) {
   display: flex;
@@ -322,7 +651,7 @@ textarea.run-json {
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .feedback > span {
   overflow-wrap: anywhere;
@@ -350,7 +679,7 @@ textarea.run-json {
   --inspector-width: 0px;
   --editor-height: max(
     32.5rem,
-    calc(100svh - var(--space-product-bar) - 2.875rem)
+    calc(100svh - 2.875rem)
   );
   display: grid;
   grid-template-columns: var(--library-width) minmax(0, 1fr) var(
@@ -391,16 +720,14 @@ textarea.run-json {
 }
 .panel-heading h2 {
   color: var(--foreground);
-  font-size: 1rem;
-  letter-spacing: -0.02em;
+  font-size: var(--type-section-size);
   overflow-wrap: anywhere;
 }
 .eyebrow,
 .section-label {
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.035em;
+  font-size: var(--type-meta-size);
+  font-weight: 500;
 }
 .search-field {
   position: relative;
@@ -418,7 +745,7 @@ textarea.run-json {
   height: 34px;
   padding-left: 32px;
   padding-right: 33px;
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .search-field > button {
   position: absolute;
@@ -465,7 +792,7 @@ textarea.run-json {
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   text-align: left;
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .catalog-item > button:first-child:hover:not(:disabled),
 .utility-step:hover:not(:disabled) {
@@ -483,13 +810,13 @@ textarea.run-json {
 }
 .catalog-item strong {
   display: block;
-  font-weight: 560;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 .catalog-item small {
   display: block;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-meta-size);
   overflow-wrap: anywhere;
 }
 .catalog-item > button:first-child > svg:last-child,
@@ -548,7 +875,7 @@ textarea.run-json {
   padding-top: 12px;
   border-top: 1px solid var(--border);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .canvas-panel {
   display: flex;
@@ -566,7 +893,7 @@ textarea.run-json {
   padding: 5px 0.875rem;
   background: var(--chrome);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .canvas-toolbar {
   min-height: 2.75rem;
@@ -581,7 +908,7 @@ textarea.run-json {
 }
 .canvas-toolbar strong {
   color: var(--foreground);
-  font-weight: 620;
+  font-weight: 500;
 }
 .canvas-counts {
   font-variant-numeric: tabular-nums;
@@ -614,25 +941,34 @@ textarea.run-json {
 .legend-dot.result {
   background: var(--category-publish);
 }
+/* A block is flat: a raised fill and an outline, led by its coloured glyph. Selection
+   eases its outline in; the card never moves or resizes on its own. */
 .workflow-node {
   position: relative;
   width: 15.5rem;
-  padding: 0.8125rem 0.875rem 0.625rem;
-  border: 1px solid var(--input-border);
+  padding: 0.75rem 0.875rem 0.625rem;
+  border: 1.5px solid var(--node-border);
   border-radius: var(--radius-node);
-  background: var(--surface);
-  box-shadow: var(--shadow-node);
+  background: var(--surface-raised);
+  box-shadow: none;
+  transition:
+    border-color var(--control-response) var(--control-easing),
+    box-shadow var(--control-response) var(--control-easing);
 }
 .workflow-node.is-selected {
   border-color: var(--focus);
-  box-shadow:
-    0 0 0 1px var(--focus),
-    var(--shadow-node);
+  box-shadow: 0 0 0 1px var(--focus);
 }
-.workflow-node.is-selected .node-meta {
-  background: var(--selected);
-  border-color: var(--selected-border);
-  color: var(--selected-ink);
+/* A block that has just been added fades in; reduced motion shows it at once. */
+@media (prefers-reduced-motion: no-preference) {
+  .react-flow__node {
+    transition: opacity 160ms ease-out;
+  }
+  @starting-style {
+    .react-flow__node {
+      opacity: 0;
+    }
+  }
 }
 .workflow-node.is-invalid {
   border-color: var(--danger);
@@ -650,10 +986,9 @@ textarea.run-json {
   gap: 2px;
 }
 .node-title strong {
-  font-size: 0.9375rem;
-  font-weight: 650;
+  font-size: var(--type-body-size);
+  font-weight: 500;
   line-height: 1.25;
-  letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
 .node-icon {
@@ -662,16 +997,273 @@ textarea.run-json {
   border-radius: 0.5625rem;
 }
 .node-category {
-  color: var(--category-color, var(--muted));
-  font-size: 0.6875rem;
-  font-weight: 590;
+  color: var(--muted);
+  font-size: var(--type-meta-size);
+  font-weight: 500;
   line-height: 1.2;
-  letter-spacing: 0.015em;
   overflow-wrap: anywhere;
 }
-.node-status {
-  align-self: flex-start;
+/* An example case's path. What the case reached is drawn as usual; the rest steps
+   back with a dashed outline, so the path never depends on colour alone. */
+.workflow-node[data-path="missed"] {
+  border-style: dashed;
+  background: var(--chrome);
+  box-shadow: none;
+}
+.node-status[data-status="reached"] {
+  color: var(--selected-ink);
+}
+.react-flow__edge.is-taken .react-flow__edge-path {
+  stroke: var(--selected-ink);
+  stroke-width: 2.4;
+}
+.react-flow__edge.is-not-taken .react-flow__edge-path {
+  stroke-dasharray: 5 5;
+}
+.case-path-note {
+  position: absolute;
+  z-index: 5;
+  top: 0.625rem;
+  right: 0.625rem;
+  left: 0.625rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.625rem 0.5rem 0.75rem;
+  border: 1px solid var(--selected-border);
+  border-radius: var(--radius-control);
+  background: var(--selected);
+  color: var(--selected-ink);
+  font-size: var(--type-body-size);
+  scroll-margin-top: 1rem;
+}
+.case-path-note p {
+  margin: 0;
+}
+.case-path-note p:focus-visible {
+  outline: var(--focus-width, 2px) solid var(--focus);
+  outline-offset: 2px;
+}
+/* Where something stands: a dot and its word in a neutral pill. The stylesheet draws the
+   dot, so it is not part of the word's text or name, and the word's element still holds
+   only the word. The dot's tone repeats what the word says; an icon the element still
+   carries gives way to it. */
+.status-word,
+.run-status,
+.review-status,
+.state-chip,
+.releases-state,
+[data-slot="badge"][data-draft-state],
+[data-slot="badge"][data-review-state] {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: var(--type-meta-size);
+  font-weight: 500;
+  line-height: var(--type-meta-leading);
+  white-space: nowrap;
+}
+:is(
+    .status-word,
+    .run-status,
+    .review-status,
+    .state-chip,
+    .releases-state,
+    [data-slot="badge"][data-draft-state],
+    [data-slot="badge"][data-review-state]
+  )::before {
+  content: "";
+  width: 0.375rem;
+  height: 0.375rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--status-dot, var(--muted));
+}
+:is(.run-status, .review-status, .state-chip) > svg {
+  display: none;
+}
+:is(.status-word, .state-chip)[data-tone="success"],
+.run-status.completed,
+.review-status[data-status="approved"],
+.releases-version[data-status="active"] .releases-state,
+[data-draft-state="active"],
+[data-draft-state="published"],
+[data-review-state="approved"] {
+  --status-dot: var(--success);
+}
+:is(.status-word, .state-chip)[data-tone="attention"],
+.run-status:is(.blocked, .awaiting_review),
+.review-status[data-status="pending"],
+.releases-version:is([data-status="published"], [data-status="quarantined"])
+  .releases-state,
+[data-draft-state="unsaved"],
+[data-draft-state="suspended"],
+[data-review-state="pending"] {
+  --status-dot: var(--warning);
+}
+:is(.status-word, .state-chip)[data-tone="danger"],
+.run-status.rejected,
+.review-status[data-status="rejected"] {
+  --status-dot: var(--danger);
+}
+/* The steps of one piece of work, in order. The mark and the words carry the state. */
+/* The steps as one divided strip: each segment a mark, a title and where it stands. */
+.step-bar {
+  margin: 0.75rem 1rem 0;
+}
+.step-bar ol {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  list-style: none;
+}
+.step-bar li {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.step-bar li + li {
+  border-inline-start: 1px solid var(--border);
+}
+.step-bar button,
+.step-bar .step-still {
+  display: flex;
+  width: 100%;
+  min-height: 2.25rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+}
+.step-bar button {
+  cursor: pointer;
+}
+.step-bar button:hover {
+  background: var(--hover);
+}
+.step-bar button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.step-bar li[data-state="now"] > * {
+  background: var(--subtle);
+}
+.step-bar li[data-state="later"] > * {
   color: var(--muted);
+}
+.step-mark {
+  display: inline-flex;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid currentcolor;
+  border-radius: 50%;
+  font-size: var(--type-meta-size);
+  font-weight: 600;
+}
+.step-bar li[data-state="now"] .step-mark {
+  border-color: var(--foreground);
+  background: var(--foreground);
+  color: var(--surface);
+}
+.step-bar li[data-state="done"] .step-mark {
+  color: var(--success);
+}
+.step-text {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.375rem;
+  font-size: var(--type-body-size);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.step-text strong {
+  font-weight: 500;
+}
+.step-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--type-meta-size);
+  text-overflow: ellipsis;
+}
+@media (max-width: 760px) {
+  .step-bar ol {
+    flex-direction: column;
+  }
+  .step-bar li + li {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+  }
+  .step-text {
+    white-space: normal;
+  }
+}
+/* Two or more choices of one thing, drawn as one control. */
+.segmented {
+  display: inline-flex;
+}
+.segmented > button {
+  border-radius: 0;
+}
+.segmented > button:first-child {
+  border-start-start-radius: var(--radius-control);
+  border-end-start-radius: var(--radius-control);
+}
+.segmented > button:last-child {
+  border-start-end-radius: var(--radius-control);
+  border-end-end-radius: var(--radius-control);
+}
+.segmented > button + button {
+  margin-inline-start: -1px;
+}
+.segmented > button:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+.node-status-slot {
+  display: flex;
+  min-width: 1.5rem;
+  flex-shrink: 0;
+  align-self: flex-start;
+  justify-content: flex-end;
+}
+.node-status {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.1875rem;
+  color: var(--muted);
+  font-size: var(--type-meta-size);
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.node-status[data-status="accepted"] {
+  color: var(--success);
+}
+.node-status[data-status="refused"] {
+  color: var(--danger);
 }
 .is-complete .node-status {
   color: var(--success);
@@ -679,19 +1271,16 @@ textarea.run-json {
 .is-invalid .node-status {
   color: var(--danger);
 }
+/* The block's one fact is a quiet line, not a strip. */
 .node-meta {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 0.375rem;
-  margin: 0.625rem -0.875rem -0.625rem;
-  padding: 0.4375rem 0.875rem;
-  border-top: 1px solid var(--border);
-  border-radius: 0 0 calc(var(--radius-node) - 1px)
-    calc(var(--radius-node) - 1px);
-  background: var(--chrome);
+  margin: 0.5rem 0 0;
+  padding: 0;
   color: var(--muted);
-  font-size: 0.6875rem;
+  font-size: var(--type-meta-size);
 }
 .node-meta code {
   min-width: 0;
@@ -703,6 +1292,41 @@ textarea.run-json {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
+/* The one fact a block states. It gives way before the mark beside it does. */
+.node-meta > .node-fact {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-draft {
+  padding: 0.0625rem 0.4375rem;
+  border: 1px solid var(--category-model);
+  border-radius: 999px;
+  background: var(--category-model-surface);
+  color: var(--category-model);
+  font-size: var(--type-meta-size);
+  font-weight: 500;
+  line-height: 1.4;
+}
+/* The server's words about a block hang beneath it. The card keeps its size, so its
+   handles stay where the connections meet them. */
+.node-problems {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  right: -1px;
+  left: -1px;
+  margin: 0;
+  padding: 0.375rem 0.625rem 0.375rem 1.5rem;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-control);
+  background: var(--danger-surface);
+  color: var(--danger);
+  font-size: var(--type-meta-size);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .branch-labels {
   position: absolute;
   right: 19%;
@@ -711,40 +1335,97 @@ textarea.run-json {
   display: flex;
   justify-content: space-between;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-meta-size);
 }
-.react-flow__handle {
-  width: 9px;
-  height: 9px;
+/* A block drawn left to right names each way out beside the handle it leaves by, and
+   keeps its title clear of the longest of those names. */
+.workflow-node.has-exits {
+  padding-right: calc(var(--exit-room, 1.2rem) + 1.25rem);
+}
+.exit-label {
+  position: absolute;
+  right: 0.6875rem;
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-size: var(--type-meta-size);
+  font-weight: 500;
+  line-height: 1;
+  pointer-events: none;
+}
+/* React Flow draws its own parts from our tokens, so the canvas follows the theme. */
+.react-flow {
+  --xy-edge-label-background-color: var(--surface);
+  --xy-edge-label-color: var(--foreground);
+  --xy-connectionline-stroke: var(--graph-line);
+  --xy-node-background-color: var(--surface-raised);
+  --xy-node-color: var(--foreground);
+  --xy-minimap-background-color: var(--surface);
+  --xy-attribution-background-color: transparent;
+  --xy-selection-background-color: color-mix(in srgb, var(--focus) 10%, transparent);
+  --xy-selection-border: 1px dotted var(--focus);
+}
+/* An exit with nothing connected carries a "+" just beyond its port, on a short stub. */
+.exit-add {
+  position: absolute;
+  left: calc(100% + 0.875rem);
+  display: grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  place-items: center;
+  padding: 0;
   border: 1.5px solid var(--graph-line);
-  background: var(--surface);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--muted);
+  transform: translateY(-50%);
+  cursor: pointer;
+  transition:
+    border-color var(--control-response) var(--control-easing),
+    color var(--control-response) var(--control-easing);
+}
+.exit-add::before {
+  position: absolute;
+  right: 100%;
+  width: 0.625rem;
+  height: 1.5px;
+  background: var(--graph-line);
+  content: "";
+}
+.exit-add:hover {
+  border-color: var(--focus);
+  color: var(--foreground);
+}
+/* Ports are rings on the card's edge. */
+.react-flow__handle {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--graph-line);
+  background: var(--surface-raised);
 }
 .react-flow__handle:hover,
 .react-flow__handle.connectingto {
   border-color: var(--focus);
   background: var(--selected);
 }
+/* The zoom controls float on the canvas as one solid pill. */
 .react-flow__controls {
   overflow: visible;
+  gap: 2px;
+  padding: 3px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-control);
+  border-radius: 999px;
   background: var(--surface);
   box-shadow: var(--shadow-floating);
 }
-.react-flow__controls-button {
-  width: 30px;
-  height: 30px;
-  border-bottom-color: var(--border);
-  background: var(--surface);
+.react-flow .react-flow__controls .react-flow__controls-button {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
   color: var(--foreground);
 }
-.react-flow__controls-button:first-child {
-  border-radius: 7px 7px 0 0;
-}
-.react-flow__controls-button:last-child {
-  border-radius: 0 0 7px 7px;
-}
-.react-flow__controls-button:hover {
+.react-flow .react-flow__controls .react-flow__controls-button:hover {
   background: var(--hover);
 }
 .react-flow__controls-button:focus-visible {
@@ -752,13 +1433,16 @@ textarea.run-json {
   z-index: 1;
 }
 .react-flow__attribution {
-  background: var(--canvas);
+  background: transparent;
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--type-meta-size);
 }
 .react-flow__attribution a {
   color: var(--muted);
 }
+/* The library's sheet removes this outline from selectable nodes with a selector of the
+   same weight. Naming that selector here, later in the cascade, keeps the ring. */
+.react-flow__node.selectable:focus-visible,
 .react-flow__node:focus-visible {
   outline: var(--focus-width, 2px) solid var(--focus);
   outline-offset: 4px;
@@ -772,7 +1456,7 @@ textarea.run-json {
   padding: 1rem 1rem 0.875rem;
 }
 .inspector-panel > .panel-heading h2 {
-  font-size: 1.125rem;
+  font-size: var(--type-section-size);
   line-height: 1.2;
 }
 .inspector-label,
@@ -780,9 +1464,8 @@ textarea.run-json {
   display: block;
   margin-bottom: 0.1875rem;
   color: var(--muted);
-  font-size: 0.6875rem;
-  font-weight: 620;
-  letter-spacing: 0.025em;
+  font-size: var(--type-meta-size);
+  font-weight: 500;
 }
 .inspector-step-category {
   margin-top: 0.375rem;
@@ -805,8 +1488,7 @@ textarea.run-json {
   margin-top: 0.625rem;
 }
 .inspector-section-title {
-  font-size: 0.875rem;
-  letter-spacing: -0.012em;
+  font-size: var(--type-body-size);
 }
 .inspector-connections .connection-list:not(:empty) {
   margin-top: 0.75rem;
@@ -823,8 +1505,8 @@ textarea.run-json {
 .field-label {
   display: block;
   margin-bottom: 5px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--type-body-size);
+  font-weight: 500;
 }
 .field button[role="combobox"] > span {
   min-width: 0;
@@ -838,7 +1520,7 @@ textarea.run-json {
 .operation-description,
 .section-description {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -883,7 +1565,7 @@ textarea.run-json {
   border-radius: var(--radius-control);
   background: var(--chrome);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .guardrail-note strong {
   display: block;
@@ -896,7 +1578,7 @@ textarea.run-json {
   gap: 6px;
   margin-top: 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .edge-row code {
   overflow-wrap: anywhere;
@@ -947,14 +1629,14 @@ textarea.run-json {
   background: var(--surface);
 }
 .run-setup h2 {
-  font-size: 1.25rem;
+  font-size: var(--type-section-size);
   line-height: 1.2;
 }
 .run-setup p {
   max-width: 44ch;
   margin-top: 0.3125rem;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: var(--type-body-size);
 }
 .run-setup-actions {
   display: flex;
@@ -974,7 +1656,7 @@ textarea.run-json {
 .run-json {
   min-height: 4.75rem;
   background: var(--chrome);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
 }
 .run-empty {
   display: flex;
@@ -989,7 +1671,7 @@ textarea.run-json {
 .run-empty p {
   margin-top: 4px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .run-empty > svg:last-child {
   margin-left: auto;
@@ -1038,7 +1720,7 @@ textarea.run-json {
 .run-header code,
 .run-header > span {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   overflow-wrap: anywhere;
 }
 .run-heading-line {
@@ -1053,28 +1735,17 @@ textarea.run-json {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.run-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 640;
-}
-.run-status.completed,
 .run-dock-status.completed,
 .history-status.completed,
 .receipt-title > span {
   color: var(--success);
 }
-.run-status.blocked,
-.run-status.awaiting_review,
 .run-dock-status.blocked,
 .run-dock-status.awaiting_review,
 .history-status.blocked,
 .history-status.awaiting_review {
   color: var(--warning);
 }
-.run-status.rejected,
 .run-dock-status.rejected,
 .history-status.rejected {
   color: var(--danger);
@@ -1086,8 +1757,8 @@ textarea.run-json {
 .evidence-heading {
   margin-bottom: 0.5rem;
   color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 620;
+  font-size: var(--type-meta-size);
+  font-weight: 500;
 }
 .evidence-trail {
   display: flex;
@@ -1117,7 +1788,7 @@ textarea.run-json {
   border-radius: var(--radius-control);
   color: var(--foreground);
   text-align: left;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .trail-item button > span {
   min-width: 0;
@@ -1158,18 +1829,6 @@ textarea.run-json {
   gap: 8px;
   margin: 7px 0 14px;
 }
-.result-state [data-review-state="pending"],
-.title-line [data-draft-state="unsaved"],
-.title-line [data-draft-state="suspended"] {
-  background: var(--warning-surface);
-  color: var(--warning);
-}
-.result-state [data-review-state="approved"],
-.title-line [data-draft-state="published"],
-.title-line [data-draft-state="active"] {
-  background: var(--success-surface);
-  color: var(--success);
-}
 .result-field {
   padding: 11px 0;
   border-top: 1px solid var(--border);
@@ -1181,8 +1840,8 @@ textarea.run-json {
   gap: 6px 9px;
   margin-bottom: 4px;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 570;
+  font-size: var(--type-meta-size);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 .result-field p,
@@ -1201,18 +1860,18 @@ textarea.run-json {
   padding-top: 10px;
   border-top: 1px solid var(--border);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .receipt-title h3 {
   font-family: var(--studio-font-mono);
-  font-size: 13px;
+  font-size: var(--type-body-size);
   overflow-wrap: anywhere;
 }
 .receipt-title > span {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .receipt-detail dl {
   margin-bottom: 12px;
@@ -1222,7 +1881,7 @@ textarea.run-json {
   grid-template-columns: 96px minmax(0, 1fr);
   gap: 8px;
   margin-top: 7px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .receipt-detail dt,
 .lineage-row > span {
@@ -1239,8 +1898,8 @@ textarea.run-json {
 }
 .receipt-detail summary,
 .review-disclosures summary {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--type-body-size);
+  font-weight: 500;
 }
 .receipt-detail summary:hover,
 .review-disclosures summary:hover {
@@ -1252,7 +1911,7 @@ textarea.run-json {
   align-items: center;
   gap: 6px 10px;
   margin-top: 10px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .lineage-row button {
   display: flex;
@@ -1271,14 +1930,14 @@ textarea.run-json {
   border-radius: var(--radius-control);
   background: var(--chrome);
   color: var(--foreground);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
   line-height: 1.65;
   tab-size: 2;
 }
 .empty-copy {
   padding: 13px 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--type-body-size);
   line-height: 1.6;
 }
 .blocked-reason,
@@ -1287,7 +1946,7 @@ textarea.run-json {
   gap: 11px;
   padding: 15px 16px;
   border-bottom: 1px solid var(--border);
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .execution-details {
   color: var(--muted);
@@ -1328,7 +1987,7 @@ textarea.run-json {
   border-radius: var(--radius-control);
   background: var(--danger-surface);
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .validation-summary button {
   display: block;
@@ -1340,7 +1999,7 @@ textarea.run-json {
 .inline-error,
 .review-error {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .inline-error {
   display: flex;
@@ -1353,60 +2012,55 @@ textarea.run-json {
 }
 
 /* History and API */
-.history-page,
-.contract-page,
-.review-workspace {
-  width: min(100%, 78rem);
-  margin-inline: auto;
-  padding: clamp(1.25rem, 2.8vw, 2.5rem) clamp(1rem, 3vw, 2.5rem) 2.5rem;
-}
-.page-section-heading,
-.review-toolbar {
+.page-section-heading {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
   margin-bottom: 1.5rem;
 }
-.page-section-heading p,
-.review-toolbar p {
+.page-section-heading p {
   max-width: 60ch;
   margin-top: 0.5rem;
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
   line-height: 1.55;
 }
+/* Each run is a low-contrast card: the raised surface, a hairline and a fill one step up
+   on hover. The chosen run takes the selection's edge and fill. */
 .history-list {
-  overflow: hidden;
+  display: grid;
+  gap: 0.5rem;
   margin-bottom: 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  background: var(--surface);
 }
 .history-row {
   display: grid;
   width: 100%;
   min-height: 4rem;
   grid-template-columns:
-    auto minmax(0, 1fr) auto minmax(6.5rem, auto) minmax(8rem, auto)
+    auto minmax(0, 1fr) auto minmax(8.5rem, auto) minmax(8rem, auto)
     auto;
   align-items: center;
   gap: 0.875rem;
   padding: 0.625rem 1rem;
-  border-bottom: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface-raised);
   text-align: left;
 }
-.history-row:last-child {
-  border-bottom: 0;
-}
-.history-row:hover:not(:disabled) {
-  background: var(--background);
+.history-row:hover:not(
+    :disabled,
+    .selected,
+    [aria-current="true"],
+    [aria-pressed="true"]
+  ) {
+  background: var(--hover);
 }
 .history-row[aria-pressed="true"],
 .history-row[aria-current="true"],
 .history-row.selected {
+  border-color: var(--selected-border);
   background: var(--selected);
-  box-shadow: inset 3px 0 var(--focus);
 }
 .history-row.selected .history-entry-title {
   color: var(--selected-ink);
@@ -1419,15 +2073,14 @@ textarea.run-json {
 }
 .history-row strong {
   display: block;
-  font-weight: 600;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 .history-row code,
-.status-word,
 .history-row time,
 .history-row > svg:last-child {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .history-row code {
   display: block;
@@ -1436,7 +2089,6 @@ textarea.run-json {
 }
 .status-word {
   text-transform: capitalize;
-  overflow-wrap: anywhere;
 }
 .history-row time {
   font-variant-numeric: tabular-nums;
@@ -1487,12 +2139,12 @@ textarea.run-json {
   border: 1px solid var(--warning);
   border-radius: var(--radius-control);
   background: var(--warning-surface);
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
 }
 .integration-release dt {
   color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: var(--type-meta-size);
+  font-weight: 500;
 }
 .integration-release dd {
   overflow-wrap: anywhere;
@@ -1508,7 +2160,7 @@ textarea.run-json {
 }
 .integration-workbench #integration-response-heading {
   margin-bottom: 0.375rem;
-  font-weight: 600;
+  font-weight: 500;
 }
 .integration-outcome .contract-actions {
   margin-top: 0.5rem;
@@ -1586,7 +2238,7 @@ textarea.run-json {
   overflow-wrap: anywhere;
 }
 .api-reference-schema h4 {
-  font-weight: 600;
+  font-weight: 500;
 }
 .api-reference-schema .code-block {
   max-height: 18rem;
@@ -1627,11 +2279,11 @@ textarea.run-json {
   align-items: center;
   padding: 0.1875rem 0.375rem 0.625rem;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .review-list-header h3 {
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .review-list > button {
   display: grid;
@@ -1657,7 +2309,7 @@ textarea.run-json {
 }
 .review-list-item-title {
   align-items: center;
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 .review-list-item-title strong,
 .review-list-item-meta {
@@ -1680,23 +2332,30 @@ textarea.run-json {
 .review-list code,
 .review-list-item-meta {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
-.review-status[data-status="pending"] {
-  background: var(--warning-surface);
-  color: var(--warning);
+.review-list-item-request {
+  color: var(--foreground);
 }
-.review-status[data-status="approved"] {
-  background: var(--success-surface);
-  color: var(--success);
+.ranked-list-scroll {
+  max-width: 100%;
+  overflow-x: auto;
 }
-.review-status[data-status="rejected"] {
-  background: var(--danger-surface);
-  color: var(--danger);
+.ranked-list {
+  border-collapse: collapse;
+  font-size: var(--type-meta-size);
+  font-variant-numeric: tabular-nums;
 }
-.review-status[data-status="expired"] {
-  background: var(--subtle);
+.ranked-list th,
+.ranked-list td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.25rem 0.625rem 0.25rem 0;
+  text-align: left;
+  white-space: nowrap;
+}
+.ranked-list th {
   color: var(--muted);
+  font-weight: 500;
 }
 .review-packet {
   min-width: 0;
@@ -1711,8 +2370,7 @@ textarea.run-json {
   gap: 0.4375rem 0.625rem;
 }
 .review-packet-header h3 {
-  font-size: clamp(1.25rem, 1rem + 0.5vw, 1.5rem);
-  letter-spacing: -0.025em;
+  font-size: var(--type-section-size);
   overflow-wrap: anywhere;
 }
 .review-packet.review-packet-preview {
@@ -1728,7 +2386,7 @@ textarea.run-json {
   grid-column: 1 / -1;
   flex-wrap: wrap;
   gap: 6px 15px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .review-packet-context > div,
 .review-decision-meta > div {
@@ -1746,14 +2404,14 @@ textarea.run-json {
 }
 .review-packet-digest {
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .review-packet-digest code,
 .review-metadata dd,
 .review-evidence code,
 .review-decision code {
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .review-proposal {
   margin: 1.375rem 0 1.125rem;
@@ -1787,7 +2445,7 @@ textarea.run-json {
   display: grid;
   grid-template-columns: 124px minmax(0, 1fr);
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .review-disclosures {
   margin: 16px 0;
@@ -1822,18 +2480,18 @@ textarea.run-json {
   display: grid;
   min-width: 0;
   gap: 0.125rem 0.5rem;
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
 }
 .review-evidence-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem 0.625rem;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
 }
 .review-evidence-meta > span {
   color: var(--success);
-  font-weight: 620;
+  font-weight: 500;
 }
 .review-evidence button[aria-current="true"] {
   border-color: var(--focus);
@@ -1864,7 +2522,7 @@ textarea.run-json {
 .review-decision-description,
 .review-decision-label > span {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
 }
 .review-decision-description {
   max-width: 60ch;
@@ -1917,7 +2575,7 @@ textarea.run-json {
   margin: 0.375rem 0 0.625rem;
 }
 .review-decision-reason {
-  font-weight: 530;
+  font-weight: 500;
 }
 .review-decision p {
   margin-top: 5px;
@@ -1933,22 +2591,16 @@ textarea.run-json {
   margin-bottom: 12px;
 }
 .review-empty {
-  padding: 34px 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  background: var(--surface);
+  padding: 3rem 1rem;
+  color: var(--muted);
   text-align: center;
 }
-.review-empty svg {
-  margin: 0 auto 8px;
-  color: var(--muted);
-}
 .review-empty h3 {
-  margin-bottom: 5px;
+  color: var(--foreground);
 }
 .review-empty p {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--type-body-size);
 }
 
 /* Dialogs and application states */
@@ -1968,7 +2620,7 @@ textarea.run-json {
 }
 .dialog-form textarea {
   font-family: var(--studio-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 .loading-page {
   display: flex;
@@ -2033,11 +2685,29 @@ textarea.run-json {
 .studio-button-primary {
   --active-fill: var(--primary-press);
 }
+/* A button answers the press itself: a slight give, gone under reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .studio-button:active:not(:disabled, [aria-disabled="true"]) {
+    transform: scale(0.97);
+  }
+  .studio-button {
+    transition:
+      background-color var(--control-response) var(--control-easing),
+      border-color var(--control-response) var(--control-easing),
+      color var(--control-response) var(--control-easing),
+      transform 100ms ease-out;
+  }
+}
 .studio-button-primary:hover:not(:disabled) {
   background: var(--primary-hover);
 }
 .studio-button-destructive {
   --active-fill: color-mix(in srgb, var(--danger) 83%, black);
+}
+/* A native select can repaint its text and fill after the theme style pass.
+   Limit its hover feedback to the outline so the palette stays legible. */
+select.studio-input {
+  transition-property: border-color;
 }
 .studio-input:not(:disabled):hover,
 .studio-input[data-state="open"] {
@@ -2067,9 +2737,34 @@ textarea.run-json {
   color: var(--selected-ink);
   box-shadow: var(--shadow-control);
 }
+/* Page tabs sit on a hairline; the chosen one is underlined in the action colour and the
+   others are muted until hovered. */
+.studio-tabs-underline {
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.studio-tabs-underline > .studio-tab {
+  margin-bottom: -1px;
+  padding: 0.375rem 0.75rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--muted);
+}
+.studio-tabs-underline > .studio-tab:hover {
+  color: var(--foreground);
+}
+.studio-tabs-underline > .studio-tab[data-state="active"] {
+  border-bottom-color: var(--action);
+  background: none;
+  box-shadow: none;
+  color: var(--foreground);
+}
 .studio-select-item[data-state="checked"] {
   color: var(--selected-ink);
-  font-weight: 620;
+  font-weight: 500;
 }
 .studio-select-item[data-highlighted] {
   background: var(--selected);
@@ -2092,19 +2787,86 @@ textarea.run-json {
 .studio-dialog-overlay {
   background: var(--modal-scrim);
 }
+/* Native selects look like the shared inputs: 32px, the input outline and a chevron
+   drawn in the theme's colours. Forced colours get the system's own control back. */
 :is(
-  .studio-select-popup,
-  .studio-dialog,
-  .studio-dialog-overlay
-)[data-state="open"] {
-  animation: surface-in var(--control-response) var(--control-easing) both;
+    select.input,
+    select.studio-input,
+    select.pricing-select,
+    select.logic-select
+  ) {
+  min-height: 2rem;
+  padding: 0 2rem 0 0.625rem;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-control);
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) 50%,
+    calc(100% - 10px) 50%;
+  background-repeat: no-repeat;
+  background-size: 5px 5px;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--type-body-size);
+  appearance: none;
 }
 :is(
-  .studio-select-popup,
-  .studio-dialog,
-  .studio-dialog-overlay
-)[data-state="closed"] {
-  animation: surface-out 100ms ease-out both;
+    select.input,
+    select.studio-input,
+    select.pricing-select,
+    select.logic-select
+  ):hover:not(:disabled) {
+  border-color: var(--graph-line);
+}
+@media (forced-colors: active) {
+  :is(
+      select.input,
+      select.studio-input,
+      select.pricing-select,
+      select.logic-select
+    ) {
+    appearance: auto;
+    background-image: none;
+  }
+}
+/* A pricing v2 comparison row whose values differ. */
+tr[data-difference="true"] {
+  background: var(--warning-surface);
+}
+:is(.studio-select-popup, .studio-dialog)[data-state="open"] {
+  animation: surface-grow 160ms var(--control-easing) both;
+}
+:is(.studio-select-popup, .studio-dialog)[data-state="closed"] {
+  animation: surface-shrink 160ms cubic-bezier(0.75, 0, 0.8, 0.25) both;
+}
+.studio-dialog-overlay[data-state="open"] {
+  animation: surface-in 160ms var(--control-easing) both;
+}
+.studio-dialog-overlay[data-state="closed"] {
+  animation: surface-out 160ms cubic-bezier(0.75, 0, 0.8, 0.25) both;
+}
+@keyframes surface-grow {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes surface-shrink {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
 }
 @keyframes surface-in {
   from {
@@ -2125,28 +2887,16 @@ textarea.run-json {
 .run-dock-status {
   margin-inline-start: 0.5rem;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
 }
 .run-heading-title {
-  font-size: 1.125rem;
+  font-size: var(--type-section-size);
   line-height: 1.2;
-  letter-spacing: -0.02em;
-}
-.product-context-label {
-  color: var(--muted);
-  font-weight: 610;
-  overflow-wrap: anywhere;
 }
 :where(.review-list, .receipt-detail, .review-disclosures) :focus-visible {
   outline-offset: -2px;
 }
 
-@media (max-width: 1140px) {
-  .product-bar:has(.heading-actions) .identity-label,
-  .product-bar:has(.heading-actions) .identity-label-pending {
-    display: none;
-  }
-}
 @media (max-width: 1100px) {
   .builder-layout {
     grid-template-columns: var(--library-width) minmax(0, 1fr);
@@ -2172,102 +2922,91 @@ textarea.run-json {
     justify-content: flex-start;
   }
 }
-@media (max-width: 1020px) {
+@media (max-width: 760px) {
+  /* The sidebar becomes a strip above the page: the brand and the ways to start, then the
+     labelled views, then the identity, in the same order as on a wide window. */
+  .studio-shell {
+    display: block;
+  }
   .product-bar {
     position: relative;
+    width: auto;
+    height: auto;
+    flex-direction: row;
     flex-wrap: wrap;
-    gap: 7px 11px;
-  }
-  .product-context {
-    padding-left: 11px;
-  }
-  .workspace-nav {
-    top: 0;
-    height: 100dvh;
-  }
-  html {
-    scroll-padding-top: 12px;
-  }
-}
-@media (max-width: 760px) {
-  .product-bar {
     align-items: center;
-    padding: 8px 12px;
+    gap: 0.5rem 0.75rem;
+    padding: 0.5rem 0.75rem;
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    transition: none;
   }
-  .product-right {
-    min-width: 0;
-    flex: 1 1 0;
+  .sidebar-top {
+    flex: 1 1 auto;
+  }
+  .sidebar-actions {
+    flex-direction: row;
     flex-wrap: wrap;
-    justify-content: flex-end;
-    order: 1;
   }
-  .product-context {
+  .product-bar .studio-button {
+    width: auto;
+  }
+  .sidebar-footer {
     flex: 1 1 100%;
-    order: 2;
-    padding-left: 0;
-    border-left: 0;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding-top: 0.5rem;
+  }
+  .identity-label,
+  .identity-label-pending,
+  .workspace-mode {
+    padding-inline: 0;
+  }
+  .workspace-mode {
+    gap: 0.25rem;
   }
   .title-line {
     flex-wrap: wrap;
   }
-  .title-line h1 {
+  .product-workflow-title {
     overflow: visible;
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  /* The actions take their own line under the title, starting at its left edge. */
   .heading-actions {
-    max-width: 100%;
     flex: 1 1 100%;
-    flex-wrap: wrap;
-    order: 3;
-    gap: 4px 6px;
-  }
-  .product-bar:has(.heading-actions) .identity-label,
-  .product-bar:has(.heading-actions) .identity-label-pending {
-    display: none;
-  }
-  .workspace-layout {
-    display: block;
+    margin-inline-start: 0;
   }
   .workspace-nav {
-    position: relative;
-    display: flex;
-    height: auto;
+    flex: 1 1 100%;
     flex-direction: row;
-    justify-content: flex-start;
     align-items: stretch;
-    gap: 2px;
-    padding: 4px 7px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
+    padding-top: 0.5rem;
+    overflow-x: auto;
   }
   .workspace-nav > button {
-    display: flex;
     width: auto;
     height: auto;
-    min-width: 0;
+    min-width: 3.25rem;
     min-height: 44px;
-    flex: 1;
+    flex: 1 1 0;
     flex-direction: column;
     justify-content: center;
-    align-items: center;
     gap: 3px;
     padding: 4px 2px;
+    text-align: center;
   }
   .workspace-nav-label {
-    position: static;
-    padding: 0;
-    transform: none;
-    background: transparent;
-    color: inherit;
-    text-align: center;
-    font-size: 11px;
+    overflow: visible;
+    font-size: var(--type-meta-size);
     line-height: 1.2;
-    visibility: visible;
     white-space: normal;
   }
   .workspace-nav-separator {
-    width: 0;
     margin: 5px 2px;
     border-top: 0;
     border-left: 1px solid var(--border);
@@ -2350,10 +3089,14 @@ textarea.run-json {
     flex-wrap: wrap;
     gap: 4px 9px;
   }
-  .history-page,
-  .contract-page,
-  .review-workspace {
-    padding: 18px 12px 26px;
+  .workspace-content {
+    --page-gutter: var(--space-page-narrow);
+  }
+  .workspace-content:not([data-view="build"]) {
+    padding-bottom: 1.5rem;
+  }
+  .workspace-content > .contract-page-context ~ .contract-page {
+    padding-top: 12px;
   }
   .history-row {
     grid-template-columns: auto auto minmax(0, 1fr) auto auto;
@@ -2393,16 +3136,9 @@ textarea.run-json {
   }
 }
 @media (max-width: 390px) {
-  .product-right .identity-label,
-  .product-right .identity-label-pending {
-    flex: 1 1 100%;
-    order: 1;
-    text-align: right;
-  }
   .workspace-mode {
     white-space: normal;
   }
-  .review-toolbar,
   .page-section-heading {
     flex-wrap: wrap;
   }
@@ -2415,16 +3151,13 @@ textarea.run-json {
   }
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root {
-    --modal-scrim: rgb(20 30 48 / 68%);
+  .studio-dialog-overlay {
+    background: var(--modal-scrim-solid);
   }
 }
+/* tokens.css lifts outline colours for increased contrast in each theme. */
 @media (prefers-contrast: more) {
   :root {
-    --border: #707b8d;
-    --input-border: #4f5c70;
-    --selected-border: var(--focus);
-    --graph-line: #4c596c;
     --focus-width: 3px;
   }
 }
@@ -2441,6 +3174,41 @@ textarea.run-json {
   ) {
     border-color: Highlight;
   }
+  :is(
+      .status-word,
+      .run-status,
+      .review-status,
+      .state-chip,
+      .releases-state,
+      [data-slot="badge"][data-draft-state],
+      [data-slot="badge"][data-review-state]
+    )::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  /* Forced colours remove fills. A filled button keeps an edge so it still reads as a
+     button, and a pressed toggle or the chosen theme, shown only by its fill, takes the
+     highlight, also over the hover and press fills that would otherwise return. */
+  :is(.studio-button-primary, .studio-button-destructive):not(:focus-visible) {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  :is(.studio-button-primary, .studio-button-destructive):disabled {
+    outline-color: GrayText;
+  }
+  :is(
+    .studio-button[aria-pressed="true"],
+    .theme-switch label:has(input:checked)
+  ),
+  :is(
+      .studio-button[aria-pressed="true"],
+      .theme-switch label:has(input:checked)
+    ):is(:hover, :active) {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    outline-color: CanvasText;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -2453,6 +3221,10 @@ textarea.run-json {
     .studio-dialog-overlay
   )[data-state] {
     animation: none;
+  }
+  /* The sidebar changes width at once rather than sliding. */
+  .product-bar {
+    transition: none;
   }
 }
 
@@ -2483,8 +3255,8 @@ textarea.run-json {
 .provider-identity-label {
   display: block;
   min-width: 0;
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: var(--type-body-size);
+  font-weight: 500;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -2492,8 +3264,8 @@ textarea.run-json {
   display: block;
   grid-column: 2;
   color: var(--muted);
-  font-size: 0.6875rem;
-  font-weight: 450;
+  font-size: var(--type-meta-size);
+  font-weight: 400;
   line-height: 1.45;
 }
 .provider-identity-compact {
@@ -2504,7 +3276,7 @@ textarea.run-json {
   grid-row: 1 / 3;
 }
 .provider-identity-label {
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
 }
 .provider-filter {
   margin-block: 0.75rem;
@@ -2523,13 +3295,13 @@ textarea.run-json {
 .connection-detail h3,
 .connection-detail h4 {
   margin: 0 0 0.5rem;
-  font-size: 0.8125rem;
-  font-weight: 650;
+  font-size: var(--type-body-size);
+  font-weight: 500;
 }
 .connection-detail p {
   margin-block: 0.5rem;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
   line-height: 1.5;
 }
 .connection-endpoints {
@@ -2558,17 +3330,18 @@ textarea.run-json {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--chrome);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
   overflow-wrap: anywhere;
 }
 .connection-detail code {
-  font-size: 0.6875rem;
+  font-size: var(--type-meta-size);
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .react-flow__edge .react-flow__edge-path {
   stroke: var(--graph-line);
-  stroke-width: 1.6;
+  stroke-width: 2;
+  transition: stroke var(--control-response) var(--control-easing);
 }
 .react-flow__edge.is-adjacent .react-flow__edge-path {
   stroke: var(--focus);
@@ -2586,12 +3359,12 @@ textarea.run-json {
 .connection-endpoints dt {
   margin-bottom: 0.25rem;
   color: var(--muted);
-  font-size: 0.6875rem;
+  font-size: var(--type-meta-size);
 }
 .connection-endpoints dd {
   margin: 0;
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: var(--type-body-size);
+  font-weight: 500;
   line-height: 1.45;
 }
 .connection-endpoints dd > svg {
@@ -2619,12 +3392,21 @@ textarea.run-json {
   display: inline-block;
   vertical-align: middle;
 }
-.node-icon,
-.catalog-icon {
+.catalog-icon,
+.node-icon:has(img) {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   box-shadow: none;
+}
+/* A workflow glyph sits on the card itself; only a provider's logo keeps a tile. */
+.node-icon:not(:has(img)) {
+  border: 0;
+  background: transparent;
+}
+.workflow-node .node-icon:not(:has(img)) svg {
+  width: 1.5rem;
+  height: 1.5rem;
 }
 .node-icon:has(img),
 .catalog-icon:has(img) {
@@ -2676,7 +3458,7 @@ summary > .lucide,
   align-self: end;
   gap: 0.375rem;
   min-height: 2.25rem;
-  font-size: 0.8125rem;
+  font-size: var(--type-body-size);
 }
 .workflow-input-required input {
   accent-color: var(--primary);
@@ -2729,7 +3511,7 @@ summary > .lucide,
   min-width: 0;
   margin: 10px 0;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: var(--type-body-size);
 }
 .acr-evidence,
 .acr-route,
@@ -2768,15 +3550,15 @@ summary > .lucide,
 }
 .acr-evidence-facts dt {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
 }
 .acr-evidence-facts dd,
 .acr-evidence code {
   overflow-wrap: anywhere;
 }
 .acr-evidence-facts dd {
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: var(--type-body-size);
+  font-weight: 500;
 }
 .acr-evidence-findings {
   padding: 0;
@@ -2833,19 +3615,19 @@ fieldset.logic-subgroup {
 
 fieldset.logic-subgroup > legend {
   margin-block-end: 0.6rem;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .logic-stack h3,
 .logic-subgroup h3 {
-  font-size: 0.95rem;
-  font-weight: 650;
+  font-size: var(--type-body-size);
+  font-weight: 500;
 }
 
 .logic-stack h4,
 .logic-subgroup h4 {
-  font-size: 0.875rem;
-  font-weight: 600;
+  font-size: var(--type-body-size);
+  font-weight: 500;
 }
 
 .logic-controls,
@@ -2879,20 +3661,13 @@ fieldset.logic-subgroup > legend {
 .logic-select {
   inline-size: 100%;
   min-inline-size: 0;
-  min-block-size: 2.25rem;
-  padding: 0.4rem 0.6rem;
-  color: var(--foreground);
-  background: var(--surface);
-  border: 1px solid var(--input-border);
-  border-radius: 0.375rem;
-  font: inherit;
 }
 
 .logic-toggle {
   display: flex;
   align-items: flex-start;
   gap: 0.45rem;
-  font-size: 0.8125rem;
+  font-size: var(--type-body-size);
 }
 
 .logic-toggle > input {
@@ -2928,7 +3703,7 @@ details.logic-card:not([open]) {
 
 .logic-card > summary {
   cursor: pointer;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .logic-card > summary small,
@@ -2957,7 +3732,7 @@ details.logic-card:not([open]) {
 
 .logic-operand > legend {
   padding-inline: 0.2rem;
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
   color: var(--muted);
 }
 
@@ -2969,7 +3744,7 @@ details.logic-card:not([open]) {
 }
 
 .logic-cell code {
-  font-size: 0.8125rem;
+  font-size: var(--type-body-size);
 }
 
 .logic-status {
@@ -3010,7 +3785,7 @@ ol.logic-value-list,
 
 .logic-comparison {
   border-collapse: collapse;
-  font-size: 0.8125rem;
+  font-size: var(--type-body-size);
   text-align: left;
 }
 
@@ -3039,17 +3814,105 @@ ol.logic-value-list,
   }
 }
 
-[data-category="subworkflow"] {
-  --category-color: var(--category-api);
-  --category-background: var(--category-api-surface);
-}
-
-[data-category="extension"] {
-  --category-color: var(--category-data);
-  --category-background: var(--category-data-surface);
-}
-
 /* Holds the identity label's place, unseen, until the page has read its session. */
 .identity-label-pending {
   visibility: hidden;
+}
+
+/* Access: scope grants, calling applications and blocks (lane 7C). Each section sits on the
+   page; its table has a raised header row, hairline rules and room in each cell, and an
+   empty table says so in its middle. */
+.access-view {
+  display: grid;
+  gap: 2rem;
+}
+.access-view > .page-header {
+  margin-bottom: 0;
+}
+.access-section h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.access-section {
+  display: grid;
+  gap: 0.75rem;
+}
+.access-table {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--surface);
+  font-size: var(--type-body-size);
+}
+.access-table th,
+.access-table td {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+/* The header row is one step above the table in both themes. */
+.access-table th {
+  padding-block: 0.625rem;
+  background: var(--subtle);
+  color: var(--muted);
+  font-weight: 500;
+}
+.access-table th:first-child {
+  border-top-left-radius: calc(var(--radius-panel) - 1px);
+}
+.access-table th:last-child {
+  border-top-right-radius: calc(var(--radius-panel) - 1px);
+}
+.access-table tbody tr:last-child > td {
+  border-bottom: 0;
+}
+.access-table td[colspan] {
+  padding-block: 1.25rem;
+  color: var(--muted);
+  text-align: center;
+}
+/* Narrow, the cells keep less room so a table with its buttons still fits at 320px. */
+@media (max-width: 760px) {
+  .access-table th,
+  .access-table td {
+    padding: 0.5rem;
+  }
+}
+.access-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem;
+  align-items: end;
+}
+/* Keep the native menu inside its field even with wide Linux fallback fonts. */
+.access-form select.studio-input {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+.access-check {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: var(--type-body-size);
+}
+/* A run opened without its content (06-SPECS.md section 14). */
+.run-outline {
+  display: grid;
+  gap: 0.875rem;
+}
+.run-outline-notice {
+  min-height: 0;
+  color: var(--muted);
+}
+.run-outline-steps {
+  display: grid;
+  gap: 0.375rem;
+  padding-left: 1.25rem;
+  font-size: var(--type-body-size);
 }

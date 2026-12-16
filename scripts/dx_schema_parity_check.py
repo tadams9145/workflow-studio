@@ -7,16 +7,15 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from eva_workflow_sdk.bound_workflow import BoundWorkflow
-from eva_workflow_sdk.client import Client
-from eva_workflow_sdk.codegen import _published_fields
-from eva_workflow_sdk.consumer_lock import check_consumer_lock, load_consumer_lock
-from eva_workflow_sdk.contracts import FieldSpec, ValueSchema, Workflow, digest, encoded
-from eva_workflow_sdk.errors import StudioRequestError
-from eva_workflow_sdk.release_comparison import compare_releases
-from eva_workflow_sdk.release_contract import ReleaseContract
-
-from studio_lab.contracts import check_payload
+from workflow_studio_sdk.bound_workflow import BoundWorkflow
+from workflow_studio_sdk.client import Client
+from workflow_studio_sdk.codegen import _published_fields
+from workflow_studio_sdk.consumer_lock import check_consumer_lock, load_consumer_lock
+from workflow_studio_sdk.contracts import FieldSpec, ValueSchema, Workflow, digest, encoded
+from workflow_studio_sdk.errors import StudioRequestError
+from workflow_studio_sdk.release_comparison import compare_releases
+from workflow_studio_sdk.release_contract import ReleaseContract
+from workflow_studio_server.contracts import check_payload
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -81,7 +80,7 @@ def main() -> None:
     parser.add_argument(
         "--dist",
         type=Path,
-        default=ROOT / "packages/eva-workflow-client/dist",
+        default=ROOT / "packages/workflow-studio-client/dist",
         help="Compiled TypeScript SDK directory.",
     )
     parser.add_argument(

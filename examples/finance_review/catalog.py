@@ -2,7 +2,7 @@
 
 from typing import Any, Literal, TypedDict
 
-from eva_workflow_sdk import (
+from workflow_studio_sdk import (
     Binding,
     Client,
     Edge,

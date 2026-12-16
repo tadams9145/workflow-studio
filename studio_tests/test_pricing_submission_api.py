@@ -3,12 +3,12 @@
 from contextlib import ExitStack
 
 import pytest
-from eva_workflow_sdk import Client, StudioRequestError
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, StudioRequestError
+from workflow_studio_server import demo_identities, pricing_demo
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import demo_identities, pricing_demo
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import enroll_test_principal
 
 
@@ -81,7 +81,7 @@ def test_case_results_govern_submission_and_independent_activation(tmp_path):
 
 
 def test_resubmitting_changed_evidence_preserves_both_release_snapshots(tmp_path):
-    from studio_lab import pricing_cases
+    from workflow_studio_server import pricing_cases
 
     studio = Studio(tmp_path / "edits.sqlite")
     try:
@@ -124,8 +124,9 @@ def test_resubmitting_changed_evidence_preserves_both_release_snapshots(tmp_path
 
 
 def test_release_owner_must_have_frozen_case_evidence_before_activation(tmp_path):
-    from studio_lab import governance, pricing_cases
-    from studio_lab.contracts import Denied
+    from workflow_studio_server import governance, pricing_cases
+    from workflow_studio_server.contracts import Denied
+
     from studio_tests.pricing_fixtures import qualify_pricing_draft
 
     studio = Studio(tmp_path / "old-release.sqlite")

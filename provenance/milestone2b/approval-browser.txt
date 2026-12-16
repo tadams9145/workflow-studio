@@ -1,6 +1,0 @@
-PASS Empty inbox explains how to create a review
-PASS Author can trace proposal evidence but cannot decide
-PASS Restart retains the packet; reviewer validation and refresh failure preserve the reason
-PASS Lost decision acknowledgement reuses the key; one approved result retains original receipts
-PASS Observer can read but cannot approve, reject or publish
-PASS Keyboard rejection ends the run without a result and remains readable on mobile

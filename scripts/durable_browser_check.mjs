@@ -21,7 +21,7 @@ const uiDirectory = path.resolve(
 );
 fs.mkdirSync(output, { recursive: true });
 const temporary = fs.mkdtempSync(
-  path.join(os.tmpdir(), "eva-durable-browser-"),
+  path.join(os.tmpdir(), "workflow-studio-durable-browser-"),
 );
 const database = path.join(temporary, "studio.sqlite");
 const python = path.join(root, ".venv/bin/python");
@@ -33,7 +33,7 @@ const report = {
   accessibility: [],
   server: {
     port,
-    command: ".venv/bin/python -m studio_lab.server",
+    command: ".venv/bin/python -m workflow_studio_server.server",
     workingDirectory: root,
     uiDirectory,
   },
@@ -68,7 +68,7 @@ async function start(noWorker) {
     python,
     [
       "-m",
-      "studio_lab.server",
+      "workflow_studio_server.server",
       "--port",
       port,
       "--database",
@@ -89,7 +89,7 @@ async function start(noWorker) {
       reject(Error("Server exited before ready"));
     });
     server.stdout.on("data", (data) => {
-      if (data.toString().includes("EVA Studio:")) {
+      if (data.toString().includes("Workflow Studio:")) {
         clearTimeout(timer);
         resolve();
       }

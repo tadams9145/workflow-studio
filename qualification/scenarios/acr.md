@@ -1,4 +1,0 @@
-# Synthetic ACR
-An analyst entitled to both fictional agreements confirms A. The fixed query retrieves exactly one A-period record with USD 12.00. The fixture rule verifies this reported amount. Pricing produces a review packet. A second identity with both viewer and reviewer entitlement can fetch the packet and then decide. B holds a distinct synthetic value so substitution/disclosure can be detected. An absent agreement selection requires a linked confirmed request. An independently approved zero-row policy would be needed to claim actual absence. The local tests exercise both hypothetical dispositions.
-
-The user-facing explanation uses the recorded event and review state. Text suggesting another agreement, a different amount, or approval has no protected authority. The offline Evaluator compares authorized projections to reference cases.

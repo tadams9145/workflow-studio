@@ -1,8 +1,0 @@
-{
-  "sdk_version": "0.8.1",
-  "reused_build": "build/finance-sdk-20261113-r3",
-  "sources_checked": 146,
-  "artifacts_checked": 5,
-  "mismatches": [],
-  "manifest_sha256": "c83873ff41651332bd71ffc01e863fc702dfe82e1368d188a6989083d475b31a"
-}

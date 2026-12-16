@@ -3,12 +3,16 @@ import { CircleCheck, CircleX, Play, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Choice, Field } from "@/components/ui/field";
+import { CompareWithActive } from "./CompareWithActive";
+import { RehearsalRequest, TraceCaseButtons } from "./TypeTrace";
+import { pricingPipeline, type BuilderTrace } from "./type-trace";
 import { Blockers, SummaryView } from "./PricingCases";
 import {
   actionWords,
   caseMode,
   caseProblems,
   caseStateView,
+  casesBody,
   confirmCases,
   formValue,
   MAX_CASES,
@@ -28,13 +32,19 @@ import {
   type TypeCaseRun,
   type TypeCaseState,
 } from "./type-cases";
+import {
+  CASE_RUN_UNKNOWN, CASES_STILL_RUNNING, caseRunUnknown, matchesNewCaseRun,
+  observeCaseRun, savedCaseRun,
+} from "./case-run";
 import { cannotOpen, readRefused, refusal } from "./type-refusals";
 import { SendStopped, type SignIn } from "./held-work";
 import {
+  beginCaseRun,
   carryCaseEdits,
   caseEditGeneration,
   HeldWork,
   holdCaseEdits,
+  holdUncertainCaseRun,
   releaseCaseEdits,
   useRunning,
   type HeldCaseEdits,
@@ -186,13 +196,23 @@ export function TypeCaseRow({
             htmlFor={`${id}-form-${field.name}`}
             hint="Made-up value"
           >
-            <FormInput
-              id={`${id}-form-${field.name}`}
-              field={field}
-              value={formValue(item, field)}
-              disabled={disabled}
-              onChange={(value) => onChange(setFormValue(item, field, value))}
-            />
+            {field.name === "request_id" && pricingPipeline(type.definition) ? (
+              <RehearsalRequest
+                id={`${id}-form-${field.name}`}
+                type={type}
+                value={formValue(item, field)}
+                disabled={disabled}
+                onChange={(value) => onChange(setFormValue(item, field, value))}
+              />
+            ) : (
+              <FormInput
+                id={`${id}-form-${field.name}`}
+                field={field}
+                value={formValue(item, field)}
+                disabled={disabled}
+                onChange={(value) => onChange(setFormValue(item, field, value))}
+              />
+            )}
           </Field>
         ))
       ) : (
@@ -288,6 +308,7 @@ export function TypeCaseRow({
  * confirmation; this panel shows its answer.
  */
 export function TypeCases({
+  onTrace,
   api,
   workflowId,
   revision,
@@ -298,6 +319,7 @@ export function TypeCases({
   held,
   signIn,
 }: {
+  onTrace?: (trace: BuilderTrace | null) => void;
   api: TypesApi;
   /** Begins a chain of requests bound to the sign-in it began in. */
   signIn?: () => SignIn<TypesApi>;
@@ -321,6 +343,8 @@ export function TypeCases({
   const [error, setError] = useState("");
   // True when the cases were refused for the person signed in.
   const [unreadable, setUnreadable] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const [caseNotice, setCaseNotice] = useState("");
   const [submitted, setSubmitted] = useState("");
   // The server's refusal of a missing expectation, placed beside each empty field.
   const [placed, setPlaced] = useState<Map<string, string>>(new Map());
@@ -339,6 +363,7 @@ export function TypeCases({
       setState(next);
       setCases(next.cases);
       setDirty(false);
+      setCaseNotice("");
     },
     [],
   );
@@ -365,7 +390,10 @@ export function TypeCases({
   const [none] = useState(() => new HeldWork().slot<HeldCaseEdits<TypeCase>>("", "cases"));
   // Rehearsals of this workflow in flight, from this panel or from one closed since. One runs
   // at a time: while another panel's is in flight, this one runs, edits and discards nothing.
-  const running = useRunning(held ?? none);
+  const slot = held ?? none;
+  const currentSlot = useRef(slot);
+  currentSlot.current = slot;
+  const running = useRunning(slot);
   // From the moment that rehearsal answers until the read it starts here has answered, too.
   const [rereading, setRereading] = useState(false);
   const elsewhere = (running > 0 && busy !== "run") || rereading;
@@ -374,20 +402,40 @@ export function TypeCases({
    * Reads this revision's cases. The read belongs to this panel and this revision only. A panel
    * is made afresh for each revision, and a late answer to a closed panel changes nothing.
    */
-  const read = useCallback(() => {
+  const read = useCallback((discard = false) => {
     const chain = bind();
+    const slot = currentSlot.current;
+    const generation = caseEditGeneration(slot);
     const fresh = changes.begin();
-    const live = () => fresh() && chain.holds();
+    const live = () => mounted.current && fresh() && chain.holds();
+    setRereading(true);
+    setReadFailed(false);
+    setUnreadable(false);
+    setError("");
     return readCases(chain.api, workflowId, revision)
       .then((next) => {
         if (!live()) return;
+        if (next.workflow_id !== workflowId || next.revision !== revision)
+          throw new Error("Studio returned cases for a different draft.");
+        const held = slot.get();
+        const pending = held?.revision === revision ? held.uncertainRun : undefined;
+        const recovered = pending && matchesNewCaseRun(
+          pending.before, next.run, pending.submitted, casesBody(revision, next.cases, type.form),
+        );
+        if ((discard || recovered) && releaseCaseEdits(slot, generation, revision)) {
+          accept(next);
+          setPlaced(new Map());
+          if (next.run) setAnnounced(runAnnouncement(next.run));
+          return;
+        }
         // Edits made before the person left this view come back, still to be run; edits made
         // to an earlier revision, before the draft was saved again, are carried to this one.
-        const kept = held && carryCaseEdits(held, revision);
+        const kept = carryCaseEdits(slot, revision);
         if (kept) {
           setState(next);
           setCases(kept);
           setDirty(true);
+          setCaseNotice(pending ? CASE_RUN_UNKNOWN : "");
         } else accept(next);
       })
       .catch((failure: unknown) => {
@@ -395,11 +443,15 @@ export function TypeCases({
         // A rehearsal begun on a panel since closed may have saved over what this one showed.
         forget();
         if (readRefused(failure)) setUnreadable(true);
-        else setError(refusal(failure).message);
+        else {
+          setReadFailed(true);
+          setError(refusal(failure).message);
+        }
+      })
+      .finally(() => {
+        if (live()) setRereading(false);
       });
-    // The slot is looked at when the answer arrives.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bind, workflowId, revision, accept, changes, forget]);
+  }, [bind, workflowId, revision, accept, changes, forget, type.form]);
 
   useEffect(() => {
     setState(null);
@@ -414,8 +466,7 @@ export function TypeCases({
     else if (running === 0 && watched.current) {
       watched.current = false;
       // Nothing is offered until that read has answered, either way.
-      setRereading(true);
-      void read().finally(() => setRereading(false));
+      void read();
     }
   }, [busy, running, read]);
 
@@ -429,7 +480,7 @@ export function TypeCases({
   ) => {
     const chain = bind();
     const fresh = changes.begin();
-    const live = () => fresh() && chain.holds();
+    const live = () => mounted.current && fresh() && chain.holds();
     setBusy(kind);
     setError("");
     setSubmitted("");
@@ -439,7 +490,7 @@ export function TypeCases({
       if (live() && !(failure instanceof SendStopped)) setError(refusal(failure).message);
     } finally {
       // This action's own mark is cleared while its sign-in holds, whatever changed since.
-      if (chain.holds()) setBusy("");
+      if (mounted.current && chain.holds()) setBusy("");
     }
   };
 
@@ -448,33 +499,54 @@ export function TypeCases({
       const problems = caseProblems(cases);
       if (problems.length) throw new Error(problems.join(" "));
       // The edits this rehearsal runs; later edits, made meanwhile, are kept.
-      const generation = held ? caseEditGeneration(held) : undefined;
+      const previous = caseEditGeneration(slot);
+      const generation = beginCaseRun(slot, revision, cases);
+      const before = savedCaseRun(state?.run ?? null);
+      const submittedCases = casesBody(revision, cases, type.form);
+      setCaseNotice("");
       let next: TypeCaseState;
       try {
         // Counted as in flight until answered, so no identity switch begins meanwhile.
-        const ran = runCases(chain.api, workflowId, revision, cases);
-        next = await (held ? held.during(ran) : ran);
+        next = await slot.during(
+          observeCaseRun(
+            runCases(chain.api, workflowId, revision, cases, type.form),
+            () => { if (live()) setCaseNotice(CASES_STILL_RUNNING); },
+          ).then((answer) => {
+            if (answer.workflow_id !== workflowId || answer.revision !== revision || !answer.run)
+              throw new Error("Studio returned cases for a different draft or no result.");
+            return answer;
+          }).catch((failure: unknown) => {
+            if (!(failure instanceof SendStopped) && caseRunUnknown(failure))
+              holdUncertainCaseRun(slot, generation, before, submittedCases);
+            throw failure;
+          }),
+        );
       } catch (failure) {
         const told = refusal(failure);
-        if (live())
+        const unknown = !(failure instanceof SendStopped) && caseRunUnknown(failure);
+        if (!unknown && previous === undefined) releaseCaseEdits(slot, generation, revision);
+        if (live()) {
           setPlaced(expectationRefusals(told.code, told.message, cases, type.observed));
-        // The Studio may have run and saved these cases though its answer did not arrive. What
-        // it holds now is read before anything is offered again, so that discarding the edits
-        // shows that, never the cases from before this rehearsal. The edits stay as they are.
-        if (live() && mounted.current && !(failure instanceof SendStopped)) {
-          try {
+          if (unknown) {
+            setDirty(true);
+            setCaseNotice(CASE_RUN_UNKNOWN);
+            return;
+          }
+          setCaseNotice(slot.get()?.uncertainRun ? CASE_RUN_UNKNOWN : "");
+          if (reloadsCases(told.code)) {
             const now = await readCases(chain.api, workflowId, revision);
-            if (live()) setState(now);
-          } catch {
-            if (live()) forget();
+            if (live()) {
+              if (previous !== undefined) setState(now);
+              else accept(now);
+            }
           }
         }
         throw failure;
       }
+      if (caseEditGeneration(slot) !== generation) return;
+      releaseCaseEdits(slot, generation, revision);
       if (!live()) return;
       setPlaced(new Map());
-      // Only this revision's edits, and only the generation this rehearsal ran.
-      if (held) releaseCaseEdits(held, generation, revision);
       accept(next);
       if (next.run) setAnnounced(runAnnouncement(next.run));
     });
@@ -482,7 +554,9 @@ export function TypeCases({
     act("confirm", async (chain, live) => {
       if (!state?.run) return;
       try {
-        const next = await confirmCases(chain.api, workflowId, state);
+        // Counted as in flight until answered, so no identity switch begins meanwhile.
+        const confirming = confirmCases(chain.api, workflowId, state);
+        const next = await (held ? held.acting(confirming) : confirming);
         if (!live()) return;
         accept(next);
         setAnnounced(CONFIRMED_ANNOUNCEMENT);
@@ -498,7 +572,9 @@ export function TypeCases({
   const submit = () =>
     act("submit", async (chain, live) => {
       try {
-        const release = await onSubmit(chain.api);
+        // Counted as in flight until answered, so no identity switch begins meanwhile.
+        const submitting = onSubmit(chain.api);
+        const release = await (held ? held.acting(submitting) : submitting);
         if (live()) setSubmitted(`Version ${release.version} submitted for activation.`);
       } catch (failure) {
         // Something changed elsewhere: read the server's state again, then say why.
@@ -515,8 +591,12 @@ export function TypeCases({
 
   /** Sets aside the unrun edits and shows the cases as the server holds them. */
   const discard = () => {
+    if (slot.get()?.uncertainRun) {
+      void read(true);
+      return;
+    }
     changes.change();
-    if (held) releaseCaseEdits(held, caseEditGeneration(held), revision);
+    releaseCaseEdits(slot, caseEditGeneration(slot), revision);
     setPlaced(new Map());
     setError("");
     if (state) accept(state);
@@ -528,7 +608,8 @@ export function TypeCases({
     setPlaced(new Map());
     setCases(next);
     setDirty(true);
-    if (held) holdCaseEdits(held, revision, next);
+    setCaseNotice("");
+    holdCaseEdits(slot, revision, next);
   };
   const edit = (index: number, next: TypeCase) =>
     change(cases.map((item, i) => (i === index ? next : item)));
@@ -548,11 +629,16 @@ export function TypeCases({
         </p>
       )}
       {unreadable && <p>{cannotOpen("These cases")}</p>}
+      {readFailed && (
+        <Button type="button" variant="outline" onClick={() => void read()}>
+          Retry loading cases
+        </Button>
+      )}
       {!state && !error && !unreadable && (
         <p className="pricing-meta">Loading cases…</p>
       )}
       <p className="pricing-meta" role="status" aria-live="polite">
-        {announced}
+        {caseNotice || announced}
       </p>
       {state && (
         <>
@@ -586,10 +672,25 @@ export function TypeCases({
               </Button>
             </div>
           )}
+          {canAuthor && (
+            <CompareWithActive
+              key={JSON.stringify(cases)}
+              workflowId={workflowId}
+              {...casesBody(revision, cases, type.form)}
+              bind={bind}
+              disabled={!editable}
+              onTrace={onTrace}
+            />
+          )}
           {dirty && (
             <p className="pricing-meta">
               Cases changed. Run them again to update results.
             </p>
+          )}
+          {caseNotice === CASE_RUN_UNKNOWN && (
+            <Button type="button" variant="outline" disabled={!!busy || elsewhere} onClick={() => void read()}>
+              Check saved results
+            </Button>
           )}
           {dirty && canAuthor && (
             <Button type="button" variant="outline" disabled={!editable} onClick={discard}>
@@ -599,6 +700,15 @@ export function TypeCases({
           {state.run && !dirty && (
             <TypeCaseResults run={state.run} observed={type.observed} />
           )}
+          {onTrace && state.workflow_id === workflowId && state.revision === revision &&
+            state.run && !dirty && !elsewhere && busy !== "run" && !readFailed && !unreadable && (
+              <TraceCaseButtons
+                run={state.run}
+                workflowId={workflowId}
+                revision={revision}
+                onTrace={onTrace}
+              />
+            )}
           <SummaryView summary={state.summary} />
           {state.confirmation && !dirty && !view.canConfirm ? (
             <p className="pricing-meta">

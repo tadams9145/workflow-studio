@@ -26,8 +26,8 @@ def _definition(identifier, label, description, inputs, output_fields, outputs, 
         "id": identifier,
         "label": label,
         "description": description,
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": inputs,
         "output_fields": output_fields,
@@ -249,17 +249,3 @@ def procurement_workflow(frozen, identifier="review-procurement-totals"):
     return _workflow(
         identifier, step, rule, {"logic_definitions": {pin["digest"]: frozen}}, review=True
     )
-
-
-def collection_parent(child_release, identifier):
-    """Build a caller of the same explicit child release pin."""
-    child_digest = child_release["digest"]
-    rule = procurement_definition()
-    step = {
-        "id": "call",
-        "kind": "subworkflow",
-        "label": "Review procurement totals",
-        "child": {"release_id": child_release["id"], "release_digest": child_digest},
-        "bindings": _bindings(rule["inputs"], "input"),
-    }
-    return _workflow(identifier, step, rule, {"child_releases": {child_digest: child_release}})

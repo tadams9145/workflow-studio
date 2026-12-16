@@ -1,0 +1,42 @@
+# Verify each image's signature before anything starts (07-INFRASTRUCTURE.md section 10; SE-06).
+# Written on paper: it has not run. The platform does not check a signature when a revision
+# starts, so the pipeline does, against the public half of the signing key that is committed
+# in the repository. A deployment needs no path to the vault: it never signs and never reads
+# the private half. Every committed public key is tried, because an image signed with an older
+# key may still be deployed (pipelines/signing/README.md).
+parameters:
+  - name: connection
+    type: string
+  - name: imagesFile
+    type: string
+
+steps:
+  - task: AzureCLI@2
+    displayName: Verify each image's signature against the committed public key
+    inputs:
+      azureSubscription: ${{ parameters.connection }}
+      scriptType: bash
+      scriptLocation: inline
+      inlineScript: |
+        set -euo pipefail
+        az acr login --name "$(REGISTRY_NAME)" > /dev/null
+        keys=(pipelines/signing/*.pub)
+        if [ ! -e "${keys[0]}" ]; then
+          echo "Stop: no public key is committed under pipelines/signing, so no signature can be checked"
+          exit 1
+        fi
+        python3 -c 'import json, sys; [print(v) for v in json.load(open(sys.argv[1])).values()]' "${{ parameters.imagesFile }}" |
+        while read -r ref; do
+          verified=0
+          for key in "${keys[@]}"; do
+            if cosign verify --key "$key" "$(REGISTRY_LOGIN_SERVER)/$ref" > /dev/null 2>&1; then
+              verified=1
+              break
+            fi
+          done
+          if [ "$verified" -ne 1 ]; then
+            echo "Stop: an image's signature does not verify against any committed public key"
+            exit 1
+          fi
+        done
+        echo "Every image's signature verified"

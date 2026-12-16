@@ -3,12 +3,12 @@
 from contextlib import closing
 
 import pytest
+from workflow_studio_server.contracts import Denied, Workflow
+from workflow_studio_server.demo_identities import seed_demo
+from workflow_studio_server.model_adapter import MODEL_CONNECTION, ScriptedAdapter
+from workflow_studio_server.row_auth import disposable_store_key
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.contracts import Denied, Workflow
-from studio_lab.demo_identities import seed_demo
-from studio_lab.model_adapter import MODEL_CONNECTION, ScriptedAdapter
-from studio_lab.row_auth import disposable_store_key
-from studio_lab.runtime import Studio
 from studio_tests import sample_type
 
 MODEL = sample_type.MODEL

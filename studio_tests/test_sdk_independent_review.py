@@ -3,7 +3,9 @@
 from types import SimpleNamespace
 
 import pytest
-from eva_workflow_sdk import (
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from workflow_studio_sdk import (
     Binding,
     Client,
     ConnectorPack,
@@ -16,12 +18,10 @@ from eva_workflow_sdk import (
     ValueSchema,
     Workflow,
 )
-from eva_workflow_sdk.contracts import check_value, digest
-from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from workflow_studio_sdk.contracts import check_value, digest
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 

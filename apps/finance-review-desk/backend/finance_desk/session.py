@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any
 
-from eva_workflow_sdk import Client, StudioRequestError
+from workflow_studio_sdk import Client, StudioRequestError
 
 from .web import DeskError
 

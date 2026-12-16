@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from eva_workflow_sdk import WorkflowBundle, starter
-from eva_workflow_sdk.certified_types import carried
-from eva_workflow_sdk.testkit import ReviewSuite
-from eva_workflow_sdk.validation import validate
+from workflow_studio_sdk import WorkflowBundle, starter
+from workflow_studio_sdk.certified_types import carried
+from workflow_studio_sdk.testkit import ReviewSuite
+from workflow_studio_sdk.validation import validate
 
 
 def test_supplier_starter_scaffolds_an_offline_bundle_and_both_decisions(tmp_path: Path) -> None:

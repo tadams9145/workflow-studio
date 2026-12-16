@@ -2,7 +2,7 @@
 
 from typing import Any, assert_type
 
-from eva_workflow_sdk import AsyncClient, Client
+from workflow_studio_sdk import AsyncClient, Client
 
 
 def sync_consumer(client: Client, workflow_id: str, bundle_json: str) -> None:

@@ -19,11 +19,14 @@ import {
   acrBusinessWorkflow,
   useAcrCase,
 } from "./AcrBusinessEvidence";
-import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
+import { StudioRequestError } from "../../packages/workflow-studio-client/src/errors";
 import { Button } from "@/components/ui/button";
+import { Choice } from "@/components/ui/field";
+import { PageHeader } from "@/components/PageHeader";
 import { Textarea } from "@/components/ui/textarea";
 import { badgeVariants } from "@/components/ui/badge";
 import { ReviewPacketField } from "./ReviewPacketField";
+import { EvidenceChanges } from "./EvidenceChanges";
 import { pricingWorkflowId } from "./pricing-request";
 import { ReviewPacketPreview } from "./ReviewPacketPreview";
 import {
@@ -40,8 +43,54 @@ import {
   type ReviewStatuses,
 } from "./review-status";
 import type { ReviewRecord, Receipt, DecisionRequest } from "./types";
+import { missingDraftNote, returnedWords, reviewStateWords } from "./decision-words";
+import { LoadMore } from "./common/LoadMore";
+import {
+  appendListItems,
+  listAccessRefused,
+  reviewListPath,
+  readListPage,
+} from "./common/list-paging";
 
 type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+type ReviewAttachment = { attachment_id: string; name: string };
+
+function ReviewAttachments({ api, reviewId }: { api: Api; reviewId: string }) {
+  const [files, setFiles] = useState<ReviewAttachment[]>([]);
+  const path = `/reviews/${encodeURIComponent(reviewId)}/attachments`;
+  useEffect(() => {
+    let current = true;
+    void api<ReviewAttachment[]>(path).then(
+      (attachments) => {
+        if (current && Array.isArray(attachments)) setFiles(attachments);
+      },
+      () => {
+        if (current) setFiles([]);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [path]);
+  if (!files.length) return null;
+  return (
+    <section aria-label="Attachments" className="review-evidence">
+      <h4>Attachments</h4>
+      <ul>
+        {files.map((file) => (
+          <li key={file.attachment_id}>
+            <a
+              href={`/api${path}/${encodeURIComponent(file.attachment_id)}`}
+              download
+            >
+              <ReceiptText size={14} aria-hidden="true" /> {file.name}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 const reviewTime = new Intl.DateTimeFormat("en-US", {
   dateStyle: "medium",
@@ -50,19 +99,34 @@ const reviewTime = new Intl.DateTimeFormat("en-US", {
 });
 
 const reviewStatusLabels: Record<ReviewRecord["status"], string> = {
-  pending: "Pending",
-  approved: "Approved",
-  rejected: "Rejected",
-  expired: "Expired",
+  pending: reviewStateWords.pending,
+  approved: reviewStateWords.approved,
+  rejected: reviewStateWords.rejected,
+  expired: reviewStateWords.expired,
 };
+const reviewStatuses = [
+  { label: "All statuses", value: "all" },
+  { label: "Needs attention", value: "attention" },
+  ...(["pending", "approved", "rejected"] as const).map((value) => ({
+    value,
+    label: reviewStatusLabels[value],
+  })),
+];
+const packetId = (review: ReviewRecord) => review.packet.id;
+/**
+ * The request's own single values, as the requester gave them, so a reviewer can tell one
+ * packet from another in the list. The list holds only packets the reader may read.
+ */
+const requestValues = (packet: ReviewRecord["packet"]) =>
+  Object.entries(packet.fields).filter(
+    ([name, value]) =>
+      packet.origins[name] === "caller" &&
+      (typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean"),
+  );
 
-function ReviewStatus({
-  status,
-  pricing = false,
-}: {
-  status: ReviewRecord["status"];
-  pricing?: boolean;
-}) {
+function ReviewStatus({ status }: { status: ReviewRecord["status"] }) {
   const StatusIcon = {
     pending: Clock3,
     approved: CircleCheck,
@@ -79,9 +143,7 @@ function ReviewStatus({
       data-status={status}
     >
       <StatusIcon size={12} aria-hidden="true" />
-      {pricing && status === "rejected"
-        ? "Returned"
-        : reviewStatusLabels[status]}
+      {reviewStatusLabels[status]}
     </span>
   );
 }
@@ -96,6 +158,7 @@ export function ReviewInbox({
   busy,
   work,
   openRun,
+  selectFirst = true,
 }: {
   api: Api;
   subject: string;
@@ -106,8 +169,18 @@ export function ReviewInbox({
   busy: string;
   work: (label: string, fn: () => Promise<void>) => Promise<void>;
   openRun: (id: string) => void;
+  /** Open the first packet when none is chosen. Off while another packet has the page (10A). */
+  selectFirst?: boolean;
 }) {
   const [items, setItems] = useState<ReviewRecord[]>([]);
+  const [filter, setFilter] = useState("all");
+  const [cursor, setCursor] = useState<string | null>(null);
+  const requestedCursors = useRef(new Set<string>());
+  const requestedStatuses = useRef(new Set<string>());
+  const loadedList = useRef<string | null>(null);
+  const listPath = reviewListPath("/reviews", filter);
+  const statusPath = reviewListPath("/review-status", filter);
+  const statusCursor = useRef<string | null>(null);
   // What the server last said about each review. A failed read keeps what is held here.
   const [statuses, setStatuses] = useState<ReviewStatuses>(nothingHeld);
   const held = useRef(statuses);
@@ -119,12 +192,14 @@ export function ReviewInbox({
   // when it completes, and only where no newer read for the same review has completed.
   const statusReads = useRef(0);
   const [deadlinesPassed, setDeadlinesPassed] = useState(0);
-  const selected = reviewId ?? items[0]?.packet.id ?? "";
+  const selected =
+    reviewId ?? (selectFirst ? (items[0]?.packet.id ?? "") : "");
   const selectedNow = useRef(selected);
   selectedNow.current = selected;
   const [detail, setDetail] = useState<{
     id: string;
     available: boolean;
+    record?: ReviewRecord;
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [fresh, setFresh] = useState(false);
@@ -143,6 +218,9 @@ export function ReviewInbox({
     openedEvidence?.packet === selected ? openedEvidence.receipt : null;
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   const recordedDecisionRef = useRef<HTMLHeadingElement>(null);
+  // Lane 10A: a packet chosen from the list takes focus once it is shown.
+  const packetHeadingRef = useRef<HTMLHeadingElement>(null);
+  const focusChosenPacket = useRef(false);
   const acknowledgedDecision = useRef<string | null>(null);
   const sequence = useRef(0);
   const requests = useRef(new Map<string, string>());
@@ -155,9 +233,16 @@ export function ReviewInbox({
   const detailUnavailable = reviewId && detailReady && !detail?.available;
   const active =
     detailReady && !detailUnavailable
-      ? items.find((r) => r.packet.id === selected)
+      ? (items.find((r) => r.packet.id === selected) ??
+        (detail?.id === selected ? detail.record : undefined))
       : undefined;
   const pendingCount = items.filter((item) => item.status === "pending").length;
+  const activeId = active?.packet.id;
+  useEffect(() => {
+    if (!activeId || !focusChosenPacket.current) return;
+    focusChosenPacket.current = false;
+    packetHeadingRef.current?.focus();
+  }, [activeId]);
   const business = active?.packet.workflow_id === acrBusinessWorkflow;
   const pricing = active?.packet.workflow_id === pricingWorkflowId;
   const guardedDecision = business || pricing;
@@ -174,15 +259,29 @@ export function ReviewInbox({
       (error: unknown) => ({ error }),
     );
   /** Reads the status list and holds the result. */
-  const readStatusList = async () => {
+  const readStatusList = async (requireAccess = false) => {
     const number = ++statusReads.current;
-    const read = await settled(api<unknown>("/review-status"));
-    hold(afterStatusRead(held.current, read, number, sinceOpened));
+    const read = await settled(readListPage<unknown>(api, statusPath));
+    if (number <= held.current.listRead) return;
+    if (requireAccess && "error" in read && listAccessRefused(read.error))
+      throw read.error;
+    requestedStatuses.current.clear();
+    statusCursor.current = "value" in read ? read.value.next_cursor : null;
+    hold(
+      afterStatusRead(
+        held.current,
+        "value" in read ? { value: read.value.items } : read,
+        number,
+        sinceOpened,
+      ),
+    );
   };
   /** Reads one review's own status and holds the result. Returns the read's number. */
-  const readOwnStatus = async (id: string) => {
+  const readOwnStatus = async (id: string, requireAccess = false) => {
     const number = ++statusReads.current;
     const read = await settled(api<unknown>(`/review-status/${id}`));
+    if (requireAccess && "error" in read && listAccessRefused(read.error))
+      throw read.error;
     hold(afterOwnRead(held.current, id, read, number, sinceOpened));
     return number;
   };
@@ -193,36 +292,76 @@ export function ReviewInbox({
       await readOwnStatus(target);
   };
 
+  const clearList = () => {
+    loadedList.current = null;
+    requestedCursors.current.clear();
+    requestedStatuses.current.clear();
+    statusCursor.current = null;
+    setItems([]);
+    setDetail(null);
+    setCursor(null);
+    setFresh(false);
+    setOpenedEvidence(null);
+    // Forget the rows and invalidate late reads, retaining whether this Studio
+    // requires a live status check before a decision.
+    hold({
+      ...nothingHeld,
+      answered: held.current.answered,
+      reported: held.current.reported,
+      listRead: ++statusReads.current,
+    });
+  };
+
   /** Reads reviews and their status again. Returns the status now held, or nothing on failure. */
-  const reload = async () => {
+  const reload = async (keepPages = false) => {
     const generation = ++sequence.current;
     const superseded = () => generation !== sequence.current;
     setFailure("");
     setFresh(false);
+    setOpenedEvidence(null);
+    if (keepPages) setDetail(null);
+    else {
+      loadedList.current = null;
+      setCursor(null);
+      requestedCursors.current.clear();
+    }
     try {
       const [list, packet] = await Promise.all([
-        settled(api<ReviewRecord[]>("/reviews")),
+        // A changed selection rechecks the chosen packet and keeps both page positions.
+        keepPages
+          ? { value: { items, next_cursor: cursor } }
+          : settled(readListPage<ReviewRecord>(api, listPath)),
         settled(
           reviewId
             ? api<ReviewRecord>(`/reviews/${reviewId}`)
             : Promise.resolve(null),
         ),
         // Held even when a later reload has taken over: its number decides what it replaces.
-        readStatusList(),
+        keepPages
+          ? reviewId && held.current.reported
+            ? readOwnStatus(reviewId, true)
+            : undefined
+          : readStatusList(true),
       ]);
       if (superseded()) return;
       if ("error" in list) throw list.error;
-      const results = list.value;
-      await readIfMissing(reviewId ?? results[0]?.packet.id);
+      const results = appendListItems([], list.value.items, packetId);
+      if (!keepPages) await readIfMissing(reviewId ?? results[0]?.packet.id);
       if (superseded()) return;
       if (reviewId) {
-        if ("value" in packet && packet.value?.packet.id === reviewId) {
+        if ("value" in packet && packet.value?.packet?.id === reviewId) {
           const record = packet.value;
           const index = results.findIndex((r) => r.packet.id === reviewId);
-          if (index === -1) results.push(record);
-          else results[index] = record;
-          setDetail({ id: reviewId, available: true });
+          // A direct link can identify a packet outside the selected filter or page.
+          if (index !== -1) results[index] = record;
+          setDetail({ id: reviewId, available: true, record });
         } else {
+          if ("error" in packet && listAccessRefused(packet.error)) {
+            clearList();
+            setDetail({ id: reviewId, available: false });
+            return;
+          }
+          if (keepPages) throw new Error("This review is unavailable.");
           setDetail({ id: reviewId, available: false });
         }
       }
@@ -232,32 +371,102 @@ export function ReviewInbox({
             .filter((item) => item.decision)
             .map((item) => [item.packet.id, item]),
         );
-        return results.map((item) =>
-          item.decision ? item : (recorded.get(item.packet.id) ?? item),
-        );
+        return results.map((item) => {
+          const prior = recorded.get(item.packet.id);
+          return !item.decision && prior && prior.packet_digest === item.packet_digest
+            ? prior
+            : item;
+        });
       });
+      loadedList.current = listPath;
+      setCursor(list.value.next_cursor);
       setFresh(true);
       return held.current;
     } catch {
-      if (generation === sequence.current)
+      if (generation === sequence.current) {
+        clearList();
         setFailure(
           "Reviews could not be refreshed. Reconnect and refresh before deciding. Your reason is retained.",
         );
+      }
     } finally {
       if (generation === sequence.current) setLoading(false);
     }
   };
+  const loadMore = cursor
+    ? () =>
+        work("Loading reviews", async () => {
+          const generation = sequence.current;
+          try {
+            const statusStart = statusCursor.current;
+            const number = ++statusReads.current;
+            const [page, extra] = await Promise.all([
+              readListPage<ReviewRecord>(
+                api,
+                listPath,
+                cursor,
+                requestedCursors.current,
+              ),
+              statusStart
+                ? settled(
+                    readListPage<{ review_id: string }>(
+                      api,
+                      statusPath,
+                      statusStart,
+                      requestedStatuses.current,
+                    ),
+                  )
+                : null,
+            ]);
+            if (generation !== sequence.current) return;
+            if (statusStart && extra && number > held.current.listRead) {
+              if ("error" in extra) throw extra.error;
+              requestedStatuses.current.add(statusStart);
+              statusCursor.current = extra.value.next_cursor;
+              let next = held.current;
+              for (const entry of extra.value.items) {
+                if (typeof entry?.review_id === "string")
+                  next = afterOwnRead(
+                    next,
+                    entry.review_id,
+                    { value: entry },
+                    number,
+                    sinceOpened,
+                  );
+              }
+              hold(next);
+            }
+            requestedCursors.current.add(cursor);
+            setItems((current) =>
+              appendListItems(current, page.items, packetId),
+            );
+            setCursor(page.next_cursor);
+          } catch {
+            if (generation === sequence.current) {
+              clearList();
+              setFailure(
+                "Reviews could not be loaded. Refresh reviews to start again.",
+              );
+            }
+          }
+        })
+    : undefined;
   useEffect(() => {
     if (!activeView) {
+      loadedList.current = null;
       setFresh(false);
       setLoading(true);
       return;
     }
-    void reload();
+    void reload(
+      !!reviewId &&
+        loadedList.current === listPath &&
+        items.some((item) => item.packet.id === reviewId),
+    );
     return () => {
       sequence.current++;
     };
-  }, [activeView, reviewId]);
+  }, [activeView, reviewId, listPath]);
   const decisionId = active?.decision?.id;
   useEffect(() => {
     if (acknowledgedDecision.current !== decisionId) return;
@@ -288,6 +497,19 @@ export function ReviewInbox({
       ? reviewerStatus(knownStatus(statuses, item.packet.id), sinceOpened)
       : null;
   const checked = checkedStatus(active);
+  const overdue = (item: ReviewRecord) => {
+    const entry = statuses.entries.get(item.packet.id);
+    return (
+      item.status === "pending" &&
+      (filter === "attention" ||
+        (entry &&
+          packetExpired(
+            entry.decide_by ?? item.packet.expires_at,
+            entry,
+            sinceOpened,
+          )))
+    );
+  };
   /** The list shows a deadline only for a review that can still be decided. */
   const openDeadline = (item: ReviewRecord) => {
     const status = checkedStatus(item);
@@ -297,7 +519,7 @@ export function ReviewInbox({
   const reviewBlocked = !canReview
     ? "This identity can read packets but cannot decide. Use an authorized reviewer fixture."
     : active?.packet.submitter === subject
-      ? "The submitter cannot approve or reject their own proposal. Use a different reviewer."
+      ? returnedWords.ownProposal
       : checked?.blocked
         ? checked.blocked
         : active &&
@@ -420,6 +642,11 @@ export function ReviewInbox({
         throw explained ? new Error(explained) : error;
       }
       acknowledgedDecision.current = result.decision?.id ?? null;
+      setDetail((previous) =>
+        previous?.id === result.packet.id
+          ? { ...previous, record: result }
+          : previous,
+      );
       setItems((old) =>
         old.map((item) =>
           item.packet.id === result.packet.id ? result : item,
@@ -439,21 +666,37 @@ export function ReviewInbox({
   };
   return (
     <section className="review-workspace" aria-label="Review inbox">
-      <div className="review-toolbar">
-        <div>
-          <h2>Review inbox</h2>
-          <p>
-            Inspect proposals and source evidence from synthetic workflow runs.
-          </p>
-        </div>
+      <PageHeader
+        title="Review inbox"
+        description="Inspect proposals and source evidence for version 1 pricing reviews and other workflow types."
+      />
+      <div className="page-toolbar">
+        <Choice
+          label="Review status"
+          value={filter}
+          items={reviewStatuses}
+          onChange={(next) => {
+            if (next === filter) return;
+            sequence.current++;
+            setLoading(true);
+            setFresh(false);
+            setCursor(null);
+            setItems([]);
+            setDetail(null);
+            setFilter(next);
+            if (reviewId) onSelect("");
+          }}
+        />
         <Button
           variant="outline"
-          disabled={!!busy || loading}
-          onClick={() =>
+          aria-disabled={!!busy || loading}
+          className="aria-disabled:opacity-50"
+          onClick={() => {
+            if (busy || loading) return;
             void work("Refreshing reviews", async () => {
               await reload();
-            })
-          }
+            });
+          }}
         >
           <RefreshCw size={15} aria-hidden="true" /> Refresh reviews
         </Button>
@@ -470,20 +713,24 @@ export function ReviewInbox({
           identity.
         </p>
       )}
+      {!loading && !active && items.length === 0 && (
+        <LoadMore load={loadMore} disabled={!!busy || !fresh} />
+      )}
       {loading ? (
         <p role="status" className="review-empty">
           Loading review packets…
         </p>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && !active ? (
+        !cursor &&
         !failure &&
         !detailUnavailable && (
-          <div className="review-empty">
+          <div className="review-empty list-empty">
             <WorkflowGlyph kind="review" size={24} />
-            <h3>No review packets yet</h3>
-            <p>
-              Queue a workflow with a Review step. Its proposal will appear here
-              when it pauses.
-            </p>
+            <h3>
+              {filter === "all"
+                ? "No review packets in this list"
+                : "No matching review packets"}
+            </h3>
           </div>
         )
       ) : (
@@ -491,7 +738,9 @@ export function ReviewInbox({
           <nav className="review-list" aria-label="Review packets">
             <div className="review-list-header">
               <h3>Packets</h3>
-              <span>{pendingCount} pending</span>
+              <span>
+                {pendingCount} pending{cursor ? " loaded" : ""}
+              </span>
             </div>
             {items.map((item) => (
               <button
@@ -500,14 +749,14 @@ export function ReviewInbox({
                 disabled={!!busy}
                 className={selected === item.packet.id ? "selected" : ""}
                 aria-current={selected === item.packet.id ? "true" : undefined}
-                onClick={() => onSelect(item.packet.id)}
+                onClick={() => {
+                  focusChosenPacket.current = true;
+                  onSelect(item.packet.id);
+                }}
               >
                 <span className="review-list-item-title">
                   <strong>{item.packet.workflow_id}</strong>
-                  <ReviewStatus
-                    status={item.status}
-                    pricing={item.packet.workflow_id === pricingWorkflowId}
-                  />
+                  <ReviewStatus status={item.status} />
                 </span>
                 <span className="review-list-item-meta">
                   <span>{item.packet.submitter}</span>
@@ -518,14 +767,30 @@ export function ReviewInbox({
                     {reviewTime.format(new Date(item.packet.created_at))} UTC
                   </time>
                 </span>
+                {overdue(item) && (
+                  <strong className="review-list-item-meta">Overdue</strong>
+                )}
                 {openDeadline(item) && (
                   <span className="review-list-item-meta">
                     {openDeadline(item)}
                   </span>
                 )}
+                {requestValues(item.packet).length > 0 && (
+                  <span
+                    className="review-list-item-meta review-list-item-request"
+                    aria-label="Request"
+                  >
+                    {requestValues(item.packet).map(([name, value]) => (
+                      <span key={name}>
+                        {name} {String(value)}
+                      </span>
+                    ))}
+                  </span>
+                )}
                 <code title={item.packet.id}>{item.packet.id}</code>
               </button>
             ))}
+            <LoadMore load={loadMore} disabled={!!busy || !fresh} />
           </nav>
           {!detailReady && !failure && (
             <p role="status" className="review-empty">
@@ -538,8 +803,10 @@ export function ReviewInbox({
               aria-label="Selected review packet"
             >
               <header className="review-packet-header">
-                <h3>{active.packet.workflow_id}</h3>
-                <ReviewStatus status={active.status} pricing={pricing} />
+                <h3 ref={packetHeadingRef} tabIndex={-1}>
+                  {active.packet.workflow_id}
+                </h3>
+                <ReviewStatus status={active.status} />
                 <dl className="review-packet-context">
                   <div>
                     <dt>Submitted by</dt>
@@ -569,6 +836,9 @@ export function ReviewInbox({
               {guardedDecision && (
                 <AcrCaseState {...businessCase} runId={active.packet.run_id} />
               )}
+              {activeView && fresh && canReview && (
+                <EvidenceChanges api={api} reviewId={active.packet.id} />
+              )}
               <section
                 className="review-proposal"
                 aria-labelledby="proposal-title"
@@ -588,6 +858,11 @@ export function ReviewInbox({
                           value={active.packet.fields.ai_summary}
                         />
                       )}
+                    {missingDraftNote(pricing, active.packet) && (
+                      <p className="section-description" role="note">
+                        {missingDraftNote(pricing, active.packet)}
+                      </p>
+                    )}
                     <details className="review-evidence acr-exact-fields">
                       <summary>Exact field values and origins</summary>
                       <pre
@@ -626,6 +901,13 @@ export function ReviewInbox({
                 )}
               </section>
               <div className="review-disclosures" key={active.packet.id}>
+                {activeView && fresh && (
+                  <ReviewAttachments
+                    key={JSON.stringify([subject, active.packet.id])}
+                    api={api}
+                    reviewId={active.packet.id}
+                  />
+                )}
                 <details className="review-evidence">
                   <summary>
                     <ReceiptText size={15} aria-hidden="true" /> Source receipts
@@ -642,9 +924,11 @@ export function ReviewInbox({
                           }
                           onClick={() =>
                             void work("Loading evidence", async () => {
+                              const generation = sequence.current;
                               const receipt = await api<Receipt>(
                                 `/runs/${active.packet.run_id}/evidence/${id}`,
                               );
+                              if (generation !== sequence.current) return;
                               setOpenedEvidence({
                                 packet: active.packet.id,
                                 receipt,
@@ -756,12 +1040,10 @@ export function ReviewInbox({
                           ? active.packet.fields.recommendation === "return"
                             ? "Return for changes approved"
                             : "Continue approved"
-                          : "Assessment rejected"
+                          : returnedWords.recordedAssessment
                         : active.status === "approved"
                           ? "Approval recorded"
-                          : pricing
-                            ? "Return recorded"
-                            : "Rejection recorded"}
+                          : returnedWords.recorded}
                     </h4>
                     <dl className="review-decision-meta">
                       <div>
@@ -899,8 +1181,8 @@ export function ReviewInbox({
                         {pricing
                           ? "Return"
                           : business
-                            ? "Reject assessment"
-                            : "Reject packet"}
+                            ? returnedWords.pressAssessment
+                            : returnedWords.press}
                       </Button>
                     </div>
                   )}

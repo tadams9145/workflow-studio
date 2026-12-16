@@ -5,9 +5,8 @@ import types
 
 import pytest
 from fastapi.testclient import TestClient
-
-from studio_lab import hosted
-from studio_lab.runtime import Studio
+from workflow_studio_server import hosted
+from workflow_studio_server.runtime import Studio
 
 PUBLIC = "https://studio.example.test"
 
@@ -68,7 +67,11 @@ def test_entra_configuration_uses_the_public_origin_and_secure_cookies(tmp_path)
         ({"STUDIO_PUBLIC_BASE_URL": ""}, "public_base_url_required"),
         ({"STUDIO_ALLOWED_HOSTS": "other.example.test"}, "public_host_not_allowed"),
         ({"STUDIO_ALLOWED_HOSTS": "*"}, "invalid_allowed_hosts"),
-        ({"STUDIO_MODEL_ADAPTER": "azure-live"}, "model_adapter_unavailable"),
+        ({"BROKER_MODEL_ADAPTER": "azure-live"}, "model_adapter_unavailable"),
+        # The subscription-hosted value is reserved (AR-08), and the old name is not kept.
+        ({"BROKER_MODEL_ADAPTER": "azure"}, "model_adapter_unavailable"),
+        ({"STUDIO_MODEL_ADAPTER": "scripted"}, "model_adapter_unavailable"),
+        ({"BROKER_MODEL_ADAPTER": "gateway"}, "model_adapter_unavailable"),
     ],
 )
 def test_invalid_hosted_configuration_is_refused(overrides, code):
@@ -121,7 +124,7 @@ def test_hosted_start_seeds_approved_parts_without_publishing(tmp_path):
     service = Studio(tmp_path / "seed.sqlite")
     try:
         app = hosted.create_hosted_app(config, service, ui_directory=_ui(tmp_path), worker=False)
-        from studio_lab import pricing_demo
+        from workflow_studio_server import pricing_demo
 
         for part in pricing_demo.operations():
             assert service.get("operation", part.id, "lab")["status"] == "approved"

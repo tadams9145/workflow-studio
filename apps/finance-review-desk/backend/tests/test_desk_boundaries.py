@@ -10,17 +10,17 @@ from threading import Event
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import BoundWorkflow, Client, DecisionRequest, ReleaseContract
-from eva_workflow_sdk.contracts import digest
 from fastapi.testclient import TestClient
 from finance_desk.app import create_app
 from finance_desk.storage import Store
 from finance_desk.web import DeskError
+from workflow_studio_sdk import BoundWorkflow, Client, DecisionRequest, ReleaseContract
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_server.api import create_app as studio_app
+from workflow_studio_server.runtime import Studio
 
 from examples.finance_review.catalog import install, operations, queue_records, workflow
 from examples.finance_review.evolution import make_bundle as make_candidate
-from studio_lab.api import create_app as studio_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import approve_fixture, install_fixture, publish_active
 
 _RELEASE_ID = "rel_" + "1" * 24

@@ -66,7 +66,8 @@ def main() -> None:
     )
     if args.workspace:
         args.workspace.mkdir(parents=True)
-        shutil.copyfile(root / "seed/studio.sqlite", args.workspace / "studio.sqlite")
+        for name in ("studio.sqlite", "studio.sqlite.anchors.sqlite"):
+            shutil.copyfile(root / "seed" / name, args.workspace / name)
     print(
         json.dumps(
             {

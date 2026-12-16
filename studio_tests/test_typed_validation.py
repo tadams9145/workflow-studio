@@ -3,16 +3,16 @@
 import json
 from typing import Any
 
-import eva_workflow_sdk
 import pytest
-from eva_workflow_sdk import certified_types as types
-from eva_workflow_sdk import validation as sdk_validation
-from eva_workflow_sdk.certified_types import CertifiedType
-from eva_workflow_sdk.contracts import Issue, Operation, Workflow
+import workflow_studio_sdk
+from workflow_studio_sdk import certified_types as types
+from workflow_studio_sdk import validation as sdk_validation
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_sdk.contracts import Issue, Operation, Workflow
+from workflow_studio_server import fixtures, pricing_demo, type_packs
+from workflow_studio_server.validation import validate as server_validate
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import fixtures, pricing_demo, type_packs
-from studio_lab.validation import validate as server_validate
 from studio_tests import sample_type
 from studio_tests import test_certified_types as type_tests
 from studio_tests import test_pricing_validation as pricing_tests
@@ -376,7 +376,7 @@ def test_the_sdk_check_holds_only_the_operations_a_pricing_review_runs_to_its_ai
         assert _codes(found) == ["pricing_part_origin"]
         assert "AI summary" in found[0].message and model.id not in found[0].message
         assert server_validate(spec, catalog) == found
-    assert eva_workflow_sdk.validate is sdk_validation.validate
+    assert workflow_studio_sdk.validate is sdk_validation.validate
 
 
 @pytest.mark.parametrize(("name", "include_summary"), type_tests._REFUSED)

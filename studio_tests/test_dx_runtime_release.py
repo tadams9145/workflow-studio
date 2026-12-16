@@ -4,7 +4,8 @@ import copy
 import json
 
 import pytest
-from eva_workflow_sdk.contracts import (
+from fastapi.testclient import TestClient
+from workflow_studio_sdk.contracts import (
     Binding,
     Edge,
     FieldSpec,
@@ -14,11 +15,10 @@ from eva_workflow_sdk.contracts import (
     Workflow,
     digest,
 )
-from eva_workflow_sdk.release_contract import RELEASE_CONTRACT_MAX_BYTES, ReleaseContract
-from fastapi.testclient import TestClient
+from workflow_studio_sdk.release_contract import RELEASE_CONTRACT_MAX_BYTES, ReleaseContract
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import approve_fixture, publish_active
 
 
@@ -95,7 +95,7 @@ def test_release_endpoints_use_session_read_and_team_scope(workspace):
 
 @pytest.mark.parametrize("language", ["python", "typescript"])
 def test_integration_returns_exact_offline_generator_files(workspace, language):
-    from eva_workflow_sdk.integration import generate_integration_project
+    from workflow_studio_sdk.integration import generate_integration_project
 
     studio, app = workspace
     release = publish_active(studio, "lab", "service-brief", 1)

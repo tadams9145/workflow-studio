@@ -11,7 +11,7 @@ The React frontend is the local analyst and COE reviewer interface for the synth
 5. After an approved run completes, select **Save local disposition**. Reopen the record in **Saved dispositions** to see the exact result and its publication receipt. Springboard and SAP are disconnected.
 6. After a restart, sign in again and reopen the saved assessment from the queue or its link. An unknown acknowledgement can be replayed with the original inputs and key. A reassessment is a new linked request using the active release. Event reconnect continues from the saved checkpoint. An expired checkpoint requires **Reconcile events**.
 
-Search filters and unsent review drafts stay in memory while navigating as the same identity. An identity change clears the workspace. Confirmed intents and review decisions are recovered through the desk API. The UI uses UTC and its own local stylesheet derived from the EVA design tokens so the packaged app has no Studio UI runtime dependency. Radix owns modal focus containment. The desk uses native lists, buttons, links, text fields and disclosures.
+Search filters and unsent review drafts stay in memory while navigating as the same identity. An identity change clears the workspace. Confirmed intents and review decisions are recovered through the desk API. The UI uses UTC and its own local stylesheet derived from the Workflow Studio design tokens so the packaged app has no Studio UI runtime dependency. Radix owns modal focus containment. The desk uses native lists, buttons, links, text fields and disclosures.
 
 ## Local checks
 

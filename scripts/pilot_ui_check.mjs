@@ -8,22 +8,23 @@ import { fileURLToPath } from "node:url";
 import { build } from "../studio-ui/node_modules/esbuild/lib/main.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "eva-pilot-ui-"));
-const evidence = (name) =>
-  JSON.parse(
-    fs.readFileSync(path.join(root, "provenance/milestone2b", name), "utf8"),
-  );
+const temporary = fs.mkdtempSync(
+  path.join(os.tmpdir(), "workflow-studio-pilot-ui-"),
+);
 try {
-  // Keep the component private in production; expose a renderer only in this
-  // disposable bundle. This renders the actual shared component and its controls.
-  const source = fs.readFileSync(
-    path.join(root, "studio-ui/src/App.tsx"),
-    "utf8",
-  );
   const output = path.join(temporary, "render.cjs");
   await build({
     stdin: {
-      contents: `${source}\nimport { renderToStaticMarkup } from "react-dom/server";\nexport function renderRun(run: Run) { return renderToStaticMarkup(<RunInspector run={run} refresh={() => {}} receipt={null} inspect={() => {}} busy="" />); }`,
+      contents: `
+        import { RunInspector } from "./common/RunInspector";
+        import { renderToStaticMarkup } from "react-dom/server";
+        export function renderRun(run) {
+          return renderToStaticMarkup(
+            <RunInspector run={run} refresh={() => {}} receipt={null} inspect={() => {}}
+              api={async () => { throw new Error("Unexpected API call"); }} busy="" />
+          );
+        }
+      `,
       loader: "tsx",
       resolveDir: path.join(root, "studio-ui/src"),
     },
@@ -37,11 +38,39 @@ try {
     logLevel: "silent",
   });
   const { renderRun } = createRequire(import.meta.url)(output);
-  const approval = evidence("approval-demo.json");
-  const completed = approval.cases[0].after.run;
-  const waiting = approval.cases[0].before.run;
-  assert.equal(completed.status, "completed");
-  assert.equal(waiting.status, "awaiting_review");
+  // Exercise the current Run shape without relying on a previous operator's export.
+  const waiting = {
+    id: "run_example",
+    workflow_name: "Synthetic review",
+    release_id: "rel_example",
+    release_digest: "a".repeat(64),
+    version: 1,
+    status: "awaiting_review",
+    inputs: { reference: "Example" },
+    approval: {
+      status: "pending",
+      review_id: "review_example",
+      packet_digest: "b".repeat(64),
+    },
+    steps: [],
+    receipts: {},
+    result: null,
+    reason: null,
+    created_at: "2026-01-01T10:00:00Z",
+    finished_at: null,
+  };
+  const completed = {
+    ...waiting,
+    status: "completed",
+    approval: { ...waiting.approval, status: "approved" },
+    finished_at: "2026-01-01T10:01:00Z",
+    result: {
+      review: "approved",
+      fields: { reference: "Example" },
+      origins: { reference: "caller" },
+      receipt_id: "receipt_example",
+    },
+  };
   const text = (run) =>
     renderRun(run)
       .replace(/<[^>]+>/g, " ")
@@ -94,7 +123,7 @@ try {
   rejected.approval.status = "rejected";
   assert.match(
     text(rejected),
-    /The reviewer rejected this proposal\. No result was saved\./,
+    /The reviewer returned this proposal\. No result was saved\./,
   );
   assert.doesNotMatch(text(rejected), /Next step:|Execution has not finished/);
   const blocked = structuredClone(waiting);

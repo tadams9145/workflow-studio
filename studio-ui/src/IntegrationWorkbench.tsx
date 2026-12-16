@@ -1,16 +1,24 @@
+import { useWorkflowReleases } from "./common/useWorkflowReleases";
+import { LoadMore } from "./common/LoadMore";
 import { useEffect, useRef, useState } from "react";
 import { Copy, Download, Loader2, Play, Plug, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Choice, Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
-import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
+import { StudioRequestError } from "../../packages/workflow-studio-client/src/errors";
 import {
   matches,
   parseReleaseContract,
   releaseIdPattern,
   type ReleaseContract,
-} from "../../packages/eva-workflow-client/src/release-contract";
+} from "../../packages/workflow-studio-client/src/release-contract";
+import {
+  dossierPricingRelease,
+  historicalPricingRelease,
+  projectAccess,
+} from "./type-request";
 import { integrationArchive } from "./integration-archive";
+import { useFocusReturn } from "./focus-return";
 import {
   verifyIntegrationProject,
   type IntegrationProject,
@@ -18,6 +26,7 @@ import {
 import type { Release, Run } from "./types";
 
 type Language = "python" | "typescript";
+type ProjectTarget = "local" | "application";
 
 type Api = <T>(
   path: string,
@@ -37,6 +46,10 @@ const runIdPattern = /^run_[a-f0-9]{24}$/;
 const languages = [
   { value: "python", label: "Python" },
   { value: "typescript", label: "TypeScript" },
+];
+const projectTargets = [
+  { value: "local", label: "Local sandbox" },
+  { value: "application", label: "Registered application" },
 ];
 const runStatuses = new Set<Run["status"]>([
   "queued",
@@ -72,13 +85,20 @@ export function IntegrationWorkbench({
   hosted?: boolean;
   openRun: (id?: string) => void;
 }) {
-  const [releases, setReleases] = useState<Release[] | null>(null);
-  const [listError, setListError] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const list = useWorkflowReleases(
+    api,
+    workflowId,
+    `${currentRelease?.id ?? ""}:${refresh}`,
+    active,
+  );
+  const releases = list.loading && !list.items.length ? null : list.items;
+  const listError = list.error;
   const [selections, setSelections] = useState<Record<string, string>>({});
   const [contract, setContract] = useState<ReleaseContract | null>(null);
   const [contractError, setContractError] = useState("");
-  const [language, setLanguage] = useState<Language>("python");
+  const [preferredLanguage, setLanguage] = useState<Language>("python");
+  const [preferredTarget, setProjectTarget] = useState<ProjectTarget>("local");
   const [entries, setEntries] = useState<Record<string, Entry>>({});
   const [generated, setGenerated] = useState<{
     releaseId: string;
@@ -95,7 +115,9 @@ export function IntegrationWorkbench({
     language: Language;
   }>();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const inFlight = useRef(false);
+  const returnFocus = useFocusReturn(busy);
   const selectedId = selections[workflowId] ?? "";
   const candidates = (releases ?? []).filter(
     (item) =>
@@ -110,12 +132,19 @@ export function IntegrationWorkbench({
   candidates.sort((left, right) => right.version - left.version);
   const selected = candidates.find((item) => item.id === selectedId);
   const release =
-    selected &&
-    contract?.release.id === selected.id &&
+    active && !listError && selected &&
+    contractError !== selected.id &&
+    contract?.release.workflow_id === workflowId &&
+    contract.release.id === selected.id &&
     contract.release.digest === selected.digest &&
     contract.release.version === selected.version
       ? contract.release
       : null;
+  const dossier = release && dossierPricingRelease(release.material);
+  const language = dossier ? "python" : preferredLanguage;
+  const projectTarget = dossier ? "local" : preferredTarget;
+  const access = release && projectAccess(release.material, language, projectTarget);
+  const historical = release && historicalPricingRelease(release.material);
   const { text = "", error, unknown, response } = entries[selectedId] ?? {};
   const invalidInput = error?.invalidInput ?? false;
   useEffect(() => {
@@ -124,23 +153,11 @@ export function IntegrationWorkbench({
 
   useEffect(() => {
     if (!active) {
+      setContract(null);
       setGenerated(undefined);
       return;
     }
-    let current = true;
-    setListError(false);
-    void api<Release[]>("/releases").then(
-      (items) => {
-        if (current) setReleases(items);
-      },
-      () => {
-        if (current) setListError(true);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [active, api, currentRelease?.id, refresh]);
+  }, [active]);
 
   const selectedDigest = selected?.digest;
   const selectedVersion = selected?.version;
@@ -153,7 +170,9 @@ export function IntegrationWorkbench({
     )
       return;
     let current = true;
+    setContract(null);
     setContractError("");
+    setGenerated(undefined);
     void api(
       `/releases/${selectedId}/contract`,
       "GET",
@@ -206,7 +225,7 @@ export function IntegrationWorkbench({
   }
 
   async function submit() {
-    if (!release || busy || !canSubmit || inFlight.current) return;
+    if (!release || access !== "generic" || busy || !canSubmit || inFlight.current) return;
     const body = text.trim();
     if (unknown && unknown.text !== text) return;
     try {
@@ -284,13 +303,14 @@ export function IntegrationWorkbench({
   const source = files?.[sourceFile];
 
   async function generate(download: boolean) {
-    if (!release || busy) return;
+    if (!release || busy || !projectAccess(release.material, language, projectTarget)) return;
     setCopyStatus("");
     if (download) setLastDownload(undefined);
     await work("Preparing integration project", async () => {
       const result = await verifyIntegrationProject(
         await api<IntegrationProject>(
-          `/releases/${release.id}/integration?language=${language}`,
+          `/releases/${release.id}/integration?language=${language}` +
+            (projectTarget === "application" ? "&profile=application" : ""),
         ),
         release,
       );
@@ -324,7 +344,7 @@ export function IntegrationWorkbench({
       </h3>
       <div className="contract-grid">
         <div className="contract-column">
-          {hosted && (
+          {hosted && projectTarget === "local" && (
             <p className="integration-hosted-notice" role="note">
               The downloaded project calls a Studio on the same machine. It
               cannot reach this hosted Studio. Calling a hosted Studio from code
@@ -349,6 +369,7 @@ export function IntegrationWorkbench({
               }}
             />
           </Field>
+          <LoadMore load={list.loadMore} disabled={list.loading || !!busy} />
           {listError ? (
             <p role="alert" className="inline-error">
               Published versions could not be refreshed.
@@ -413,14 +434,59 @@ export function IntegrationWorkbench({
                     </div>
                   ))}
               </dl>
+              {historical ? (
+                <p className="pricing-notice" role="note">
+                  The historical summary differs from the approved pricing result.
+                  Confirm the corrected summary and have an independent release owner
+                  activate a new version before exporting.
+                </p>
+              ) : !access && (
+                <p role="status" className="section-description">
+                  No supported project is available for this release. Choose another
+                  active release or check support with the release owner.
+                </p>
+              )}
+            </>
+          )}
+          {release && access && (
+            <>
+              {dossier && (
+                <p className="pricing-notice" role="note">
+                  Use <code>pricing_request.py</code> in the local Python project
+                  to refresh the citation and register the dossier. For TypeScript
+                  or a registered application, choose an active pricing v2 or v3
+                  release.
+                </p>
+              )}
               <Field label="Project language">
                 <Choice
                   label="Project language"
                   value={language}
-                  items={languages}
+                  items={
+                    dossier
+                      ? languages.filter((item) => item.value === language)
+                      : languages
+                  }
                   disabled={!!busy}
                   onChange={(next) => {
                     setLanguage(next as Language);
+                  }}
+                />
+              </Field>
+              <Field label="Project target">
+                <Choice
+                  label="Project target"
+                  value={projectTarget}
+                  items={
+                    dossier
+                      ? projectTargets.filter((item) => item.value === projectTarget)
+                      : projectTargets
+                  }
+                  disabled={!!busy}
+                  onChange={(next) => {
+                    setProjectTarget(next as ProjectTarget);
+                    setGenerated(undefined);
+                    setLastDownload(undefined);
                   }}
                 />
               </Field>
@@ -430,7 +496,10 @@ export function IntegrationWorkbench({
                   variant="outline"
                   disabled={!!busy}
                   aria-busy={busy === "Preparing integration project"}
-                  onClick={() => void generate(true)}
+                  onClick={(event) => {
+                    returnFocus(event.currentTarget);
+                    void generate(true);
+                  }}
                 >
                   {busy === "Preparing integration project" ? (
                     <Loader2 className="spin" size={15} aria-hidden="true" />
@@ -444,7 +513,10 @@ export function IntegrationWorkbench({
                     type="button"
                     variant="outline"
                     disabled={!!busy}
-                    onClick={() => void generate(false)}
+                    onClick={(event) => {
+                      returnFocus(event.currentTarget);
+                      void generate(false);
+                    }}
                   >
                     View generated example
                   </Button>
@@ -519,11 +591,25 @@ export function IntegrationWorkbench({
             </>
           )}
         </div>
-        <div className="contract-column">
+        {release && access !== "generic" ? (
+          <div className="contract-column">
+            <p className="section-description">
+              {historical
+                ? "Existing reviews can finish on this version. Choose a corrected active version for new requests."
+                : access === "pricing"
+                  ? "Open Run history to choose a pricing workflow and send a source request ID."
+                  : "This release has no supported submission method."}
+            </p>
+            <Button type="button" variant="outline" onClick={() => openRun()}>
+              Open Run history
+            </Button>
+          </div>
+        ) : <div className="contract-column">
           <form
             noValidate
             onSubmit={(event) => {
               event.preventDefault();
+              returnFocus(submitRef.current);
               void submit();
             }}
           >
@@ -605,6 +691,7 @@ export function IntegrationWorkbench({
               </Button>
               <Button
                 type="submit"
+                ref={submitRef}
                 aria-busy={busy === "Submitting run"}
                 disabled={
                   !release ||
@@ -653,7 +740,7 @@ export function IntegrationWorkbench({
               </p>
             )}
           </section>
-        </div>
+        </div>}
       </div>
     </section>
   );

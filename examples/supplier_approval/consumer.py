@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
-from eva_workflow_sdk import Client, DecisionRequest, ReviewRecord, WorkflowBundle
-from eva_workflow_sdk.client import Transport
+from workflow_studio_sdk import Client, DecisionRequest, ReviewRecord, WorkflowBundle
+from workflow_studio_sdk.client import Transport
 
 
 class SupplierApproval:

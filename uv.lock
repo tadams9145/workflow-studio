@@ -5,9 +5,22 @@ requires-python = "==3.12.*"
 [manifest]
 members = [
     "eva-finance-desk",
-    "eva-force-backend-fixture",
-    "eva-workflow-dev",
-    "eva-workflow-sdk",
+    "workflow-studio-sdk",
+    "workflow-studio-server",
+    "workflow-studio-synthetic",
+]
+
+[manifest.dependency-groups]
+dev = [
+    { name = "eva-finance-desk", editable = "apps/finance-review-desk/backend" },
+    { name = "httpx", specifier = "==0.28.1" },
+    { name = "mypy" },
+    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pytest-asyncio", specifier = "==1.4.1.post1" },
+    { name = "ruff" },
+    { name = "workflow-studio-sdk", editable = "packages/workflow-studio-sdk" },
+    { name = "workflow-studio-server", extras = ["hosted"], editable = "packages/workflow-studio-server" },
+    { name = "workflow-studio-synthetic", editable = "packages/workflow-studio-synthetic" },
 ]
 
 [[package]]
@@ -39,6 +52,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb", size = 310971, upload-time = "2026-11-01T11:20:07.282Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl", hash = "sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026", size = 134521, upload-time = "2026-11-01T11:20:05.59Z" },
+]
+
+[[package]]
+name = "asn1crypto"
+version = "1.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/de/cf/d547feed25b5244fcb9392e288ff9fdc3280b10260362fc45d37a798a6ee/asn1crypto-1.5.1.tar.gz", hash = "sha256:13ae38502be632115abf8a24cbe5f4da52e3b5231990aff31123c805306ccb9c", size = 121080, upload-time = "2022-03-15T14:46:52.889Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c9/7f/09065fd9e27da0eda08b4d6897f1c13535066174cc023af248fc2a8d5e5a/asn1crypto-1.5.1-py2.py3-none-any.whl", hash = "sha256:db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67", size = 105045, upload-time = "2022-03-15T14:46:51.055Z" },
 ]
 
 [[package]]
@@ -167,114 +189,17 @@ name = "eva-finance-desk"
 version = "0.3.1"
 source = { editable = "apps/finance-review-desk/backend" }
 dependencies = [
-    { name = "eva-workflow-sdk" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "workflow-studio-sdk" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "eva-workflow-sdk", editable = "packages/eva-workflow-sdk" },
     { name = "fastapi", specifier = "==0.162.0" },
     { name = "httpx", specifier = "==0.28.1" },
+    { name = "workflow-studio-sdk", editable = "packages/workflow-studio-sdk" },
 ]
-
-[[package]]
-name = "eva-force-backend-fixture"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "langchain-core" },
-    { name = "langgraph" },
-    { name = "langsmith" },
-    { name = "pydantic" },
-]
-
-[package.optional-dependencies]
-hosted = [
-    { name = "uvicorn" },
-]
-trusted = [
-    { name = "fastapi" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "eva-finance-desk" },
-    { name = "eva-workflow-dev" },
-    { name = "eva-workflow-sdk" },
-    { name = "httpx" },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", marker = "extra == 'trusted'", specifier = "==0.162.0" },
-    { name = "langchain-core", specifier = "==1.7.6" },
-    { name = "langgraph", specifier = "==1.2.20" },
-    { name = "langsmith", specifier = "==0.14.17" },
-    { name = "pydantic", specifier = "==2.14.3" },
-    { name = "uvicorn", marker = "extra == 'hosted'", specifier = "==0.55.0" },
-]
-provides-extras = ["trusted", "hosted"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "eva-finance-desk", editable = "apps/finance-review-desk/backend" },
-    { name = "eva-workflow-dev", editable = "packages/eva-workflow-dev" },
-    { name = "eva-workflow-sdk", editable = "packages/eva-workflow-sdk" },
-    { name = "httpx", specifier = "==0.28.1" },
-    { name = "mypy" },
-    { name = "pytest", specifier = "==9.2.0" },
-    { name = "pytest-asyncio", specifier = "==1.4.1.post1" },
-    { name = "ruff" },
-]
-
-[[package]]
-name = "eva-workflow-dev"
-version = "0.10.0"
-source = { editable = "packages/eva-workflow-dev" }
-dependencies = [
-    { name = "eva-workflow-sdk" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "langchain-core" },
-    { name = "langgraph" },
-    { name = "langsmith" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "eva-workflow-sdk", editable = "packages/eva-workflow-sdk" },
-    { name = "fastapi", specifier = "==0.162.0" },
-    { name = "httpx", specifier = "==0.28.1" },
-    { name = "langchain-core", specifier = "==1.7.6" },
-    { name = "langgraph", specifier = "==1.2.20" },
-    { name = "langsmith", specifier = "==0.14.17" },
-]
-
-[[package]]
-name = "eva-workflow-sdk"
-version = "0.10.0"
-source = { editable = "packages/eva-workflow-sdk" }
-dependencies = [
-    { name = "pydantic" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "eva-workflow-dev" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "eva-workflow-dev", marker = "extra == 'dev'", editable = "packages/eva-workflow-dev" },
-    { name = "pydantic", specifier = "==2.14.3" },
-]
-provides-extras = ["dev"]
 
 [[package]]
 name = "fastapi"
@@ -645,6 +570,19 @@ wheels = [
 ]
 
 [[package]]
+name = "pg8000"
+version = "1.31.8"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "python-dateutil" },
+    { name = "scramp" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6f/b0/487dce1bc2e41bd8b8ad09d0f28c8e19fe2a85a8c9acfd1b050c729e076b/pg8000-1.31.8.tar.gz", hash = "sha256:15708af736c94f3949595b34001affb63b7e3b168ff933d019fbc4e0582dbad3", size = 122712, upload-time = "2026-12-03T22:19:18.702Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/47/c7/9d56b5588edc99deafa5944addc1911de9ad2df8efa48e8fe5c2902ffab1/pg8000-1.31.8-py3-none-any.whl", hash = "sha256:81835b63d39f84a4b8aa8b2f1ae512c25cbc167f9dc361daf9755f7fb8e66a21", size = 58770, upload-time = "2026-12-03T22:19:16.371Z" },
+]
+
+[[package]]
 name = "pluggy"
 version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -708,6 +646,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pypdf"
+version = "6.21.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1e/e1/ec8f4d155c997c45917153a5521e60d6ee6389d68abdcbc8e44e564caffc/pypdf-6.21.4.tar.gz", hash = "sha256:c8817e3f888d47a087872ded69812c1ef30cacb871d6e053e0c00bbaf0bc2163", size = 7109255, upload-time = "2026-10-28T17:00:54.81Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3f/4b/77e8ad4ac42c9d93600f40541a50e9feb3a61d2bbee2d76f659346072051/pypdf-6.21.4-py3-none-any.whl", hash = "sha256:33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c", size = 410430, upload-time = "2026-10-28T17:00:53.146Z" },
+]
+
+[[package]]
 name = "pytest"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
@@ -734,6 +681,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/73/7f/c60a4338420b33453d4f814ac0c930abd399f162b9bdd21af4b9e363037f/pytest_asyncio-1.4.1.post1.tar.gz", hash = "sha256:f582d9ea4a1c082195abe8bd29a1fe106aeb1cd435e3dad2d3bc2749935c36a2", size = 145360, upload-time = "2026-11-01T18:26:03.732Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e3/de/adbc7578959cfab07e5e7c05cf6d54224a51e7667ea2c07458b6bc571e75/pytest_asyncio-1.4.1.post1-py3-none-any.whl", hash = "sha256:0755e488cc0a2b9bd2eab7292cc6390d4cbb8390f1020745647bae5a708e0165", size = 17140, upload-time = "2026-11-01T18:26:02.168Z" },
+]
+
+[[package]]
+name = "python-dateutil"
+version = "4.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "tzdata" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/18/39/b3927f3616f6223832f9b760e4208e8a7c7e1dea2b4d9ad7d32a5d214c3a/python_dateutil-4.0.0.tar.gz", hash = "sha256:d7295ff14fdc0f92f662100bfb6c551d160ca090f2939f1ec5b9794265c03f06", size = 250419, upload-time = "2026-11-01T07:02:42.426Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2f/a9/52b89563d154433d79b51ed1eb4842bf7334cb2696891a7fe135618853d7/python_dateutil-4.0.0-py3-none-any.whl", hash = "sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c", size = 92853, upload-time = "2026-11-01T07:02:40.797Z" },
 ]
 
 [[package]]
@@ -807,6 +766,18 @@ wheels = [
 ]
 
 [[package]]
+name = "scramp"
+version = "1.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "asn1crypto" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1f/10/a32f434a66d8c0b3c09a9e314213591017d2a96ec3bd2568717669e582c9/scramp-1.5.0.tar.gz", hash = "sha256:21b88a54bc4b656f57de9f0f6be531ca99f7efe49220bbd083b84cf88748e395", size = 34402, upload-time = "2026-10-25T17:43:19.122Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ff/62/231ee179d8995d28981414432bf79492f0b909f5820452b77f422fdce259/scramp-1.5.0-py3-none-any.whl", hash = "sha256:8280608f568e81da9e9c9d69cac1331b836622d9b48bf5c5e400e16129c6d1fa", size = 20233, upload-time = "2026-10-25T17:43:17.87Z" },
+]
+
+[[package]]
 name = "sniffio"
 version = "1.3.1"
 source = { registry = "https://pypi.org/simple" }
@@ -865,6 +836,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ff/50/0195198eb1d75bab716bb0a813abea4cc394bfa17a92a189f021a34859af/typing_inspection-0.4.5.tar.gz", hash = "sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7", size = 81194, upload-time = "2026-11-04T14:13:23.774Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl", hash = "sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39", size = 14874, upload-time = "2026-11-04T14:13:22.616Z" },
+]
+
+[[package]]
+name = "tzdata"
+version = "2026.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7a/29/6a1391d31cd00ff9e927215a224a880e1e84e826b64ba80a499e51c074d8/tzdata-2026.6.tar.gz", hash = "sha256:85d2cd9c09f81f0bb29db27759fc83af4f1e620efb814f8c5bf8b4cc4feece6d", size = 201017, upload-time = "2026-10-28T09:57:09.137Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl", hash = "sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec", size = 348210, upload-time = "2026-10-28T09:57:07.276Z" },
 ]
 
 [[package]]
@@ -947,6 +927,73 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/b2/49/eed86bfb8863093a82cbaa52c9159be1ce2374d5ace6fe1f8e8031567e7d/websockets-17.4-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:829bcaa90be8737c132d9515d6a466e8528e3b3d050d3f3466f36ea94d3beb48", size = 306838, upload-time = "2026-10-30T15:10:32.954Z" },
     { url = "https://files.pythonhosted.org/packages/eb/27/9db924cb0dbf22eade78d98fbae77790f9bf6bc729e6ab29aef9d68e4156/websockets-17.4-py3-none-any.whl", hash = "sha256:c6bd2c9781915592b209160d0f017d4c7c82ad53075e6b0c24d2a89299e7f9e9", size = 212900, upload-time = "2026-10-30T15:10:34.482Z" },
 ]
+
+[[package]]
+name = "workflow-studio-sdk"
+version = "1.0.0"
+source = { editable = "packages/workflow-studio-sdk" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "workflow-studio-server" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pydantic", specifier = "==2.14.3" },
+    { name = "workflow-studio-server", marker = "extra == 'dev'", editable = "packages/workflow-studio-server" },
+]
+provides-extras = ["dev"]
+
+[[package]]
+name = "workflow-studio-server"
+version = "1.0.0"
+source = { editable = "packages/workflow-studio-server" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "langchain-core" },
+    { name = "langgraph" },
+    { name = "langsmith" },
+    { name = "pypdf" },
+    { name = "workflow-studio-sdk" },
+]
+
+[package.optional-dependencies]
+hosted = [
+    { name = "uvicorn" },
+]
+postgres = [
+    { name = "pg8000" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = "==0.162.0" },
+    { name = "httpx", specifier = "==0.28.1" },
+    { name = "langchain-core", specifier = "==1.7.6" },
+    { name = "langgraph", specifier = "==1.2.20" },
+    { name = "langsmith", specifier = "==0.14.17" },
+    { name = "pg8000", marker = "extra == 'postgres'", specifier = "==1.31.8" },
+    { name = "pypdf", specifier = "==6.21.4" },
+    { name = "uvicorn", marker = "extra == 'hosted'", specifier = "==0.55.0" },
+    { name = "workflow-studio-sdk", editable = "packages/workflow-studio-sdk" },
+]
+provides-extras = ["hosted", "postgres"]
+
+[[package]]
+name = "workflow-studio-synthetic"
+version = "1.0.0"
+source = { editable = "packages/workflow-studio-synthetic" }
+dependencies = [
+    { name = "workflow-studio-sdk" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "workflow-studio-sdk", editable = "packages/workflow-studio-sdk" }]
 
 [[package]]
 name = "xxhash"

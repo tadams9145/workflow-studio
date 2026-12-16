@@ -5,19 +5,19 @@ import json
 import sqlite3
 import subprocess
 import sys
+from contextlib import contextmanager
 from importlib.util import find_spec
 from pathlib import Path
 
 import httpx
-from dependencies import dependency_releases, verify_dependency
-from eva_workflow_sdk import Client, DecisionRequest, StudioRequestError
-from eva_workflow_sdk.integration import generate_integration_project
 from fixtures import division, guarded_division, result, support, support_input, workflow
+from workflow_studio_sdk import Client, DecisionRequest, StudioRequestError
+from workflow_studio_sdk.integration import generate_integration_project
 
 PY_LOST = """
 import json, sys
 from pathlib import Path
-from eva_workflow_sdk import Client, LoopbackTransport
+from workflow_studio_sdk import Client, LoopbackTransport
 from store import Store
 from worker import execute
 from workflow import bind
@@ -33,7 +33,7 @@ with LoopbackTransport(origin) as transport:
             return response
     with Client(LostAcknowledgement()) as client:
         client.sign_in_fixture(sys.stdin.readline().strip())
-        store = Store(Path("worker.sqlite"))
+        store = Store(Path("worker.sqlite"), environment=origin)
         try:
             inputs = json.loads(Path("unseen.json").read_text())
             print(json.dumps(execute(bind(client), store, "submit", key, inputs)))
@@ -44,7 +44,7 @@ with LoopbackTransport(origin) as transport:
 TS_LOST = """
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Client, createLoopbackTransport } from '@eva/workflow-client';
+import { Client, createLoopbackTransport } from '@workflow-studio/client';
 import { Store } from './store.mjs';
 import { execute } from './worker.mjs';
 import { bind } from './workflow.ts';
@@ -59,7 +59,7 @@ const client = new Client(async (path, options) => {
   }
   return response;
 });
-const store = new Store('worker.sqlite');
+const store = new Store('worker.sqlite', {environment: origin});
 try {
   await client.connect();
   await client.signInFixture(readFileSync(0, 'utf8').trim());
@@ -71,6 +71,13 @@ try {
   transport.close();
 }
 """
+
+
+@contextmanager
+def session(transport, codes, role):
+    with transport, Client(transport) as sdk:
+        sdk.sign_in_fixture(codes[role], expected_subject=role)
+        yield Studio(transport, sdk)
 
 
 class Studio:
@@ -115,7 +122,7 @@ class Studio:
             }
         return self.request("POST", path + "/publish", args)
 
-    def publish(self, spec, revision=0):
+    def publish(self, spec, owner, revision=0):
         workflow_id = spec["id"]
         draft = self.request(
             "PUT",
@@ -132,6 +139,8 @@ class Studio:
                 "revision": draft["revision"],
             },
         )
+        active = owner.sdk.activate(release["id"])
+        assert active["status"] == "active" and active["release_digest"] == release["digest"]
         return self.sdk.get_release_contract(release["id"])
 
     def run(self, run_id):
@@ -150,17 +159,17 @@ class Studio:
         )
 
 
-def initial_releases(author):
+def initial_releases(author, owner):
     rule = support(1)
     first = author.qualify(author.save_rule(rule, 0, "ticket-intake"))
-    intake = author.publish(workflow("ticket-intake", first, review=True))
+    intake = author.publish(workflow("ticket-intake", first, review=True), owner)
     promoted = author.qualify(author.save_rule(rule, 1))
     assert promoted == first
-    reassignment = author.publish(workflow("ticket-reassignment", promoted))
+    reassignment = author.publish(workflow("ticket-reassignment", promoted), owner)
     probe = author.qualify(author.save_rule(division(), 0, "division-probe"))
-    division_release = author.publish(workflow("division-probe", probe, review=True))
+    division_release = author.publish(workflow("division-probe", probe, review=True), owner)
     guarded = author.qualify(author.save_rule(guarded_division(), 0, "guarded-division"))
-    guarded_release = author.publish(workflow("guarded-division", guarded))
+    guarded_release = author.publish(workflow("guarded-division", guarded), owner)
     return {
         "intake-v1": (intake, first),
         "reassignment-v1": (reassignment, first),
@@ -169,7 +178,7 @@ def initial_releases(author):
     }
 
 
-def adopt_v2(author):
+def adopt_v2(author, owner):
     rule = support(1)
     second_rule = support(2)
     reasons = {
@@ -191,7 +200,7 @@ def adopt_v2(author):
     assert {case["id"] for case in inherited["cases"] if not case["passed"]} == reasons.keys()
     second = author.qualify(candidate)
     assert second["version"] == 2
-    intake = author.publish(workflow("ticket-intake", second, review=True), revision=1)
+    intake = author.publish(workflow("ticket-intake", second, review=True), owner, revision=1)
     return intake, second
 
 
@@ -208,8 +217,8 @@ def prepare(author, contract, rule, language, project, version, codes):
                 rule["digest"]: {
                     "id": rule["id"],
                     "version": rule["version"],
-                    "evaluator": "eva.eval/1",
-                    "language": "eva.logic/1",
+                    "evaluator": "workflow-studio.eval/1",
+                    "language": "workflow-studio.logic/1",
                     "profile": "bounded/1",
                 }
             }
@@ -305,7 +314,7 @@ class Worker:
             }
 
 
-def verify(author, reviewer, worker, contract, label):
+def verify(requester, reviewer, worker, contract, label):
     key = "consumer-" + worker.project.name
     inputs, expected = {
         "intake-v1": (support_input(31), result("standard", "within_target", 29)),
@@ -319,16 +328,16 @@ def verify(author, reviewer, worker, contract, label):
     }[label]
     release = contract.release
     intended = (release.id, release.digest, inputs)
-    history = {run["id"] for run in author.sdk.history()}
+    history = {run["id"] for run in requester.sdk.history()}
     if label == "intake-v2":
         unknown = {"state": "unknown", "request_key": key}
         assert worker.lose_ack(key, inputs) == unknown
         assert worker.row(key) == (*intended, None)
         assert worker.invoke("inspect", key) == unknown
         assert worker.invoke("submit", key, inputs=inputs) == unknown
-        new_runs = {run["id"] for run in author.sdk.history()} - history
+        new_runs = {run["id"] for run in requester.sdk.history()} - history
         assert len(new_runs) == 1
-        snapshot = worker.invoke("replay", key)
+        snapshot = worker.invoke("recover", key)
         assert {snapshot["run_id"]} == new_runs
         assert worker.invoke("replay", key) == snapshot
         worker.invoke("submit", key, inputs=support_input(53), expected=1)
@@ -337,10 +346,10 @@ def verify(author, reviewer, worker, contract, label):
 
     run_id = snapshot["run_id"]
     assert worker.row(key) == (*intended, run_id)
-    assert {run["id"] for run in author.sdk.history()} - history == {run_id}
-    run = author.run(run_id)
+    assert {run["id"] for run in requester.sdk.history()} - history == {run_id}
+    run = requester.run(run_id)
     assert run["release_id"] == release.id and run["release_digest"] == release.digest
-    evidence = author.request("GET", f"/runs/{run_id}/evidence/{run['receipts']['calculate']}")
+    evidence = requester.request("GET", f"/runs/{run_id}/evidence/{run['receipts']['calculate']}")
     if label == "division":
         assert run["status"] == snapshot["state"] == "blocked"
         assert run.get("approval") is None and run["result"] is None
@@ -363,18 +372,18 @@ def verify(author, reviewer, worker, contract, label):
         assert packet.fields == expected and packet.release_digest == release.digest
         assert worker.invoke("consume", key)["effect_recorded"] is False
         try:
-            author.decide(run, "approve", key + "-denied")
+            requester.decide(run, "approve", key + "-denied")
         except StudioRequestError as error:
             assert error.status_code == 403
         else:
             raise AssertionError("The submitter was allowed to approve their own result.")
         reviewer.decide(run, "approve", key + "-approve")
         rejection = worker.invoke("submit", key + "-reject", inputs=inputs)
-        rejected = author.run(rejection["run_id"])
+        rejected = requester.run(rejection["run_id"])
         reviewer.decide(rejected, "reject", key + "-decision")
         refusal = worker.invoke("consume", key + "-reject")
         assert refusal["state"] == "rejected" and not refusal["effect_recorded"]
-        rejected = author.run(rejection["run_id"])
+        rejected = requester.run(rejection["run_id"])
         assert rejected["result"] is None
 
     completed = worker.invoke("inspect", key)
@@ -382,7 +391,7 @@ def verify(author, reviewer, worker, contract, label):
     assert completed["approved"] == label.startswith("intake")
     assert worker.invoke("consume", key)["effect_recorded"] is True
     assert worker.invoke("consume", key)["effect_recorded"] is False
-    assert author.run(run_id)["result"]["fields"] == expected
+    assert requester.run(run_id)["result"]["fields"] == expected
     assert worker.effects() == {run_id: expected}
     return {
         "run_id": run_id,
@@ -401,7 +410,7 @@ def verify_release_check(worker, latest):
     candidate.write_text(latest.dumps(), encoding="utf-8")
     if worker.python:
         args = [
-            str(Path(sys.executable).with_name("eva-workflow")),
+            str(Path(sys.executable).with_name("workflow-studio")),
             "compare-releases",
             baseline.name,
             candidate.name,
@@ -417,25 +426,25 @@ def verify_release_check(worker, latest):
 
 
 def main():
-    origin, destination, tsc, version, *options = sys.argv[1:]
+    origin, destination, tsc, version = sys.argv[1:]
     codes = json.load(sys.stdin)
     root = Path(destination)
-    import eva_workflow_sdk
+    import workflow_studio_sdk
 
-    assert Path(eva_workflow_sdk.__file__).is_relative_to(Path(sys.prefix))
-    for name in ("studio_lab", "eva_force", "fastapi", "langgraph"):
+    assert Path(workflow_studio_sdk.__file__).is_relative_to(Path(sys.prefix))
+    for name in ("workflow_studio_server", "fastapi", "langgraph"):
         assert find_spec(name) is None, name
+
+    def person(role):
+        return session(httpx.Client(base_url=origin, trust_env=False, timeout=10), codes, role)
+
     with (
-        httpx.Client(base_url=origin, trust_env=False, timeout=10) as author_transport,
-        httpx.Client(base_url=origin, trust_env=False, timeout=10) as reviewer_transport,
-        Client(author_transport) as author_client,
-        Client(reviewer_transport) as reviewer_client,
+        person("developer") as author,
+        person("release-owner") as owner,
+        person("requester") as requester,
+        person("reviewer") as reviewer,
     ):
-        author_client.sign_in_fixture(codes["author"])
-        reviewer_client.sign_in_fixture(codes["reviewer"])
-        author = Studio(author_transport, author_client)
-        reviewer = Studio(reviewer_transport, reviewer_client)
-        initial = initial_releases(author)
+        initial = initial_releases(author, owner)
         reports = {}
 
         def run_projects(published, check=verify):
@@ -444,7 +453,7 @@ def main():
                     project = root / f"{language}-{label}"
                     project.mkdir()
                     files = prepare(author, contract, rule, language, project, version, codes)
-                    worker = Worker(project, origin, language, codes["author"])
+                    worker = Worker(project, origin, language, codes["requester"])
                     if language == "python":
                         worker.child([sys.executable, "-m", "unittest", "test_worker"])
                     else:
@@ -463,35 +472,29 @@ def main():
                         )
                     reports[project.name] = {
                         **files,
-                        **check(author, reviewer, worker, contract, label),
+                        **check(requester, reviewer, worker, contract, label),
                     }
 
         run_projects(initial)
-        latest = adopt_v2(author)
+        latest = adopt_v2(author, owner)
         run_projects({"intake-v2": latest})
         for project, report in reports.items():
             if project.endswith("intake-v1"):
-                assert author.run(report["run_id"])["result"]["fields"] == report["fields"]
+                assert requester.run(report["run_id"])["result"]["fields"] == report["fields"]
                 report["reopened_after_v2_adoption"] = True
-                old = Worker(root / project, origin, project.split("-")[0], codes["author"])
+                old = Worker(root / project, origin, project.split("-")[0], codes["requester"])
                 report["release_check"] = verify_release_check(old, latest[0])
             if project.endswith("reassignment-v1"):
                 release_id = report["release_id"]
                 assert any(item["id"] == release_id for item in author.request("GET", "/releases"))
-                replay = Worker(root / project, origin, project.split("-")[0], codes["author"])
+                replay = Worker(root / project, origin, project.split("-")[0], codes["requester"])
                 post_adoption = replay.invoke(
                     "submit", f"post-adoption-{project}", inputs=support_input(52)
                 )
-                assert author.run(post_adoption["run_id"])["result"]["fields"] == report["fields"]
-                report["run_after_v2_adoption"] = post_adoption["run_id"]
-        if "--dependencies" in options:
-            dependencies = {
-                label: (contract, pins)
-                for label, contract, pins in dependency_releases(
-                    author, initial["reassignment-v1"][0]
+                assert (
+                    requester.run(post_adoption["run_id"])["result"]["fields"] == report["fields"]
                 )
-            }
-            run_projects(dependencies, verify_dependency)
+                report["run_after_v2_adoption"] = post_adoption["run_id"]
         print(json.dumps(reports, indent=2))
 
 

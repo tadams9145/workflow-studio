@@ -3,14 +3,13 @@
 import json
 from pathlib import Path
 
-from eva_workflow_sdk import WorkflowBundle
-from eva_workflow_sdk.bundles import Scenario
-from eva_workflow_sdk.testkit import ReviewCase, ReviewSuite
-
-from studio_lab import pricing_demo
+from workflow_studio_sdk import WorkflowBundle
+from workflow_studio_sdk.bundles import Scenario
+from workflow_studio_sdk.testkit import ReviewCase, ReviewSuite
+from workflow_studio_server import pricing_demo
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = ROOT / "packages/eva-workflow-sdk/src/eva_workflow_sdk/templates/pricing-review"
+TEMPLATE = ROOT / "packages/workflow-studio-sdk/src/workflow_studio_sdk/templates/pricing-review"
 
 
 def main() -> None:
@@ -26,7 +25,7 @@ def main() -> None:
         ]
     )
     TEMPLATE.mkdir(exist_ok=True)
-    (TEMPLATE / "workflow.bundle.json").write_text(bundle.dumps(), encoding="utf-8")
+    (TEMPLATE / "workflow.bundle.json").write_bytes(bundle.dumps().encode("utf-8"))
     (TEMPLATE / "review-cases.json").write_text(
         json.dumps(suite.model_dump(mode="json"), indent=2) + "\n", encoding="utf-8"
     )

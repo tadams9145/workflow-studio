@@ -4,15 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest, ReviewPolicy, StudioRequestError
-from eva_workflow_sdk.contracts import Edge, Node, Workflow
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest, ReviewPolicy, StudioRequestError
+from workflow_studio_sdk.contracts import Edge, Node, Workflow
+from workflow_studio_server import reviews
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import Denied
+from workflow_studio_server.fixtures import template
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import reviews
-from studio_lab.api import create_app
-from studio_lab.contracts import Denied
-from studio_lab.fixtures import template
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 AUTHOR = "synthetic-author-access-code"
@@ -461,9 +461,8 @@ def test_damaged_waiting_review_does_not_starve_healthy_work(lab):
 def test_sdk_review_response_substitution_and_sensitive_failure(lab):
     _, _, _, c, _ = lab
     _, packet = wait(lab)
-    from eva_workflow_sdk import ReviewRecord
-
-    from studio_lab.contracts import digest
+    from workflow_studio_sdk import ReviewRecord
+    from workflow_studio_server.contracts import digest
 
     for change in ("digest", "origin", "receipt", "date", "lifetime", "state"):
         raw = packet.model_dump()
@@ -508,7 +507,7 @@ def test_sdk_lost_decision_response_retains_same_request(lab):
 
 
 def test_sdk_review_states_require_matching_decision_and_attempt_bound(lab):
-    from eva_workflow_sdk.models import RunView
+    from workflow_studio_sdk.models import RunView
 
     _, _, _, _, _ = lab
     run, _ = wait(lab)

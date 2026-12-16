@@ -10,13 +10,15 @@
 // one lost acknowledgement: the requester's first request reaches the Studio and is recorded,
 // and its answer is then dropped before the page receives it.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { checkInvoiceReview, checkPricingComparison } from "./certified-invoice-comparison.mjs";
 
 const fromHere = (path) => fileURLToPath(new URL(path, import.meta.url));
 const worktree = fromHere("../../");
@@ -31,34 +33,50 @@ const environment = {
   ...process.env,
   STUDIO_WORKTREE: worktree,
   // A throwaway key for the throwaway store only.
-  EVA_STORE_MAC_KEY: randomBytes(32).toString("hex"),
+  STUDIO_STORE_MAC_KEY: randomBytes(32).toString("hex"),
 };
-delete environment.EVA_STORE_MAC_KEY_FILE;
+delete environment.STUDIO_STORE_MAC_KEY_FILE;
 
 // One request at a time, so the store sees them in the order the pages sent them.
+// Reuse the fixture's Python process so simultaneous browser reads do not each pay for
+// interpreter and module startup before the real request can reach Studio.
 let queue = Promise.resolve();
-function studio(role, method, path, body) {
-  const answer = queue.then(
-    () =>
-      new Promise((resolve, reject) => {
-        const child = execFile(
-          python,
-          [fromHere("./certified-type-fixture.py"), store, role, method, path],
-          {
-            cwd: worktree,
-            env: environment,
-            encoding: "utf8",
-            timeout: 120000,
-            maxBuffer: 16 * 1024 * 1024,
-          },
-          (error, stdout, stderr) =>
-            error
-              ? reject(new Error(`${method} ${path}: ${stderr || error.message}`))
-              : resolve(JSON.parse(stdout)),
+let fixture;
+function startFixture() {
+  const child = spawn(python, [fromHere("./certified-type-fixture.py"), store, "--stream"], {
+    cwd: worktree,
+    env: environment,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  // End-of-stream or the write callback reports failure to the current request.
+  child.on("error", () => undefined);
+  child.stdin.on("error", () => undefined);
+  return { child, replies, closed };
+}
+
+function studio(role, method, path, body, surface = "canvas", sessionSurface = "canvas") {
+  const answer = queue.then(async () => {
+    fixture ??= startFixture();
+    const { child, replies, closed } = fixture;
+    try {
+      await new Promise((resolve, reject) => {
+        child.stdin.write(JSON.stringify([role, method, path, body ?? null, surface, sessionSurface]) + "\n", (error) =>
+          error ? reject(error) : resolve(),
         );
-        child.stdin.end(body ?? "");
-      }),
-  );
+      });
+      const reply = await within(replies.next(), 120000, `${method} ${path} fixture reply`);
+      if (reply.done) throw new Error(`${method} ${path}: the Studio fixture stopped.`);
+      return JSON.parse(reply.value);
+    } catch (error) {
+      // The failed call may have reached Studio. Only future calls get a new worker.
+      fixture = undefined;
+      child.kill("SIGKILL");
+      await within(closed, 5000, "the failed Studio fixture to close");
+      throw error;
+    }
+  });
   queue = answer.catch(() => undefined);
   return answer;
 }
@@ -90,7 +108,12 @@ function holdNext(test) {
   };
   hold.notify = seen;
   holds.push(hold);
-  return { seen: hold.seen, release: (rewrite) => release(rewrite) };
+  return {
+    get seen() {
+      return within(hold.seen, 30_000, "the expected Studio response");
+    },
+    release: (rewrite) => release(rewrite),
+  };
 }
 /** Waits for `promise`, failing after `ms` with `what` rather than waiting for ever. */
 function within(promise, ms, what) {
@@ -170,6 +193,9 @@ async function signIn(signedIn, drop = () => false, { sessionDelay = 0 } = {}) {
     }
     const method = request.method();
     const path = url.pathname + url.search;
+    // Record dispatch before reading headers, which can finish out of order.
+    const logged = { page: id, method, path: url.pathname };
+    requestLog.push(logged);
     const headers = await request.allHeaders();
     const cookie = /(?:^|;\s*)studio_session=([^;]+)/.exec(headers.cookie ?? "")?.[1];
     let token = cookie && sessions.has(cookie) ? cookie : null;
@@ -181,17 +207,13 @@ async function signIn(signedIn, drop = () => false, { sessionDelay = 0 } = {}) {
     const session = sessions.get(token);
     const role = session.role;
     const csrf = headers["x-studio-csrf"];
-    const logged = {
-      page: id,
-      method,
-      path: url.pathname,
+    Object.assign(logged, {
       cookie: token,
       role,
       csrf,
       // Whether the CSRF header is the one issued for the session whose cookie came with it.
       belongs: csrf === session.csrf,
-    };
-    requestLog.push(logged);
+    });
     if (method !== "GET") sent.push(`${role} ${method} ${url.pathname}`);
     const body = request.postData();
     const sentBody = body ? JSON.parse(body) : undefined;
@@ -215,7 +237,7 @@ async function signIn(signedIn, drop = () => false, { sessionDelay = 0 } = {}) {
     }
     let answer;
     try {
-      answer = await studio(role, method, path, body);
+      answer = await studio(role, method, path, body, headers["x-studio-authoring-surface"] ?? null);
     } catch (error) {
       // A request still in flight when the check ends has no store left to answer it.
       if (!closing) errors.push(`${role}: ${error.message}`);
@@ -374,9 +396,51 @@ try {
     await block(analyst, "AI summary (draft)").getByText("Optional", { exact: true }).waitFor();
     await block(analyst, "Queue rule").getByText("Required", { exact: true }).waitFor();
     await block(analyst, "Queue rule").getByText("The Queue rule block.").waitFor();
-    // Required blocks offer no control that removes them.
-    assert.equal(await block(analyst, "Review").getByRole("button").count(), 0);
+    // Every block, required ones included, offers a control that removes it (BU-01).
+    await button(block(analyst, "Review"), "Remove Review").waitFor();
     await analyst.getByText("The server found no problems with this draft.").waitFor();
+    // A picture of the same blocks sits above the list. It is one image with words for
+    // what it shows, it points to the list, and nothing in it can take the keyboard.
+    const figure = analyst.getByRole("figure", {
+      name: /^How the blocks connect\. The list below has the same blocks/,
+    });
+    const image = figure.getByRole("img");
+    const words = await image.getAttribute("aria-label");
+    assert.match(words, /^Diagram of 4 blocks and 3 connections\. /);
+    assert.match(words, / ends the workflow\.$/);
+    assert.equal(await image.getAttribute("aria-details"), await blocks.getAttribute("id"));
+    assert.equal(await figure.locator("[data-block-id]").count(), 4);
+    assert.equal(await figure.locator(".react-flow__edge").count(), 3);
+    assert.equal(await figure.locator("[inert]").count(), 1);
+    assert.equal(
+      await figure.evaluate(
+        (node) =>
+          [...node.querySelectorAll("*")].filter(
+            (element) => element.tabIndex >= 0 && !element.closest("[inert]"),
+          ).length,
+      ),
+      0,
+      "nothing in the picture is a tab stop",
+    );
+    // Every block drawn is named in the words, by the name the list shows for it.
+    const drawn = await figure
+      .locator("[data-block-id] .node-heading strong")
+      .allInnerTexts();
+    assert.equal(drawn.length, 4);
+    for (const name of drawn) assert.ok(words.includes(name), name);
+    // The whole picture is inside its frame.
+    assert.equal(
+      await figure.evaluate((node) => {
+        const frame = node.querySelector(".type-picture-flow").getBoundingClientRect();
+        return [...node.querySelectorAll("[data-block-id]")].every((card) => {
+          const box = card.getBoundingClientRect();
+          return box.left >= frame.left && box.right <= frame.right &&
+            box.top >= frame.top && box.bottom <= frame.bottom;
+        });
+      }),
+      true,
+      "every block is drawn inside the frame",
+    );
     // Removing and restoring the optional block gives the type's other accepted graph. Each
     // result is read only after the server has answered for that exact draft.
     const checked = (withSummary, from) =>
@@ -395,6 +459,89 @@ try {
     from = answers.length;
     await button(analyst, "Add AI summary (draft)").click();
     assert.deepEqual((await checked(true, from)).body.issues, []);
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+  });
+
+  await part("PC-03: an analyst removes, adds back, disconnects and connects blocks; each refusal is shown on its block", async () => {
+    const review = block(analyst, "Review");
+    const summary = block(analyst, "AI summary (draft)");
+    const lastCheck = (test, from) => answered((item) => item.path === "/api/logic/validate" && test(item.sent), from);
+    // Removing a required block: the server's refusal is shown on that block's empty row.
+    let from = answers.length;
+    await button(review, "Remove Review").click();
+    const missing = await lastCheck((sent) => !sent.nodes.some((node) => node.id === "review"), from);
+    assert.ok(missing.body.issues.some((issue) => issue.code === "type_block_missing"));
+    await review.getByText("This draft has no Review block.").waitFor();
+    await review
+      .getByText("This ticket review has no Review block. Every ticket review needs one. Add the Review block and connect it.")
+      .waitFor();
+    assert.equal(
+      await analyst.locator("#type-general-problem-list").getByText(/has no Review block/).count(),
+      0,
+    );
+    // Adding it back restores the type's own connections, and the draft fits again.
+    from = answers.length;
+    await button(review, "Add Review").click();
+    assert.deepEqual(
+      (await lastCheck((sent) => sent.nodes.some((node) => node.id === "review"), from)).body.issues,
+      [],
+    );
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+    // Disconnecting the reviewer's approval from the saved result is refused on the Review block.
+    const leads = review.getByRole("group", { name: "Connections from Review" });
+    await leads.getByText("on approval").waitFor();
+    from = answers.length;
+    await button(leads, "Remove connection to Publish result").click();
+    const cut = await lastCheck((sent) => !sent.edges.some((edge) => edge.source === "review"), from);
+    const cutIssue = cut.body.issues.find((issue) => issue.node_id === "review");
+    assert.ok(cutIssue, JSON.stringify(cut.body.issues));
+    await review.getByText(cutIssue.message).waitFor();
+    await leads.getByText("Not connected to another block.").waitFor();
+    // Connecting it again by the way a review leads out clears the refusal.
+    from = answers.length;
+    await leads.getByRole("combobox", { name: "Connect Review to" }).selectOption({ label: "Publish result" });
+    await button(leads, "Connect").click();
+    assert.deepEqual(
+      (await lastCheck((sent) => sent.edges.some((edge) => edge.source === "review" && edge.port === "approved"), from)).body.issues,
+      [],
+    );
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+    // Connecting the AI draft straight to the saved result is refused on the AI draft's block.
+    const draftLeads = summary.getByRole("group", { name: "Connections from AI summary (draft)" });
+    from = answers.length;
+    await draftLeads.getByRole("combobox", { name: "Connect AI summary (draft) to" }).selectOption({ label: "Publish result" });
+    await button(draftLeads, "Connect").click();
+    const wired = await lastCheck(
+      (sent) => sent.edges.some((edge) => edge.source === "summary" && edge.target === "publish"),
+      from,
+    );
+    const wiredIssue = wired.body.issues.find((issue) => issue.node_id === "summary");
+    assert.ok(wiredIssue, JSON.stringify(wired.body.issues));
+    await summary.getByText(wiredIssue.message).waitFor();
+    // The draft is not saved with the refusal: removing the connection makes it fit again.
+    from = answers.length;
+    await button(draftLeads, "Remove connection to Publish result").click();
+    assert.deepEqual(
+      (await lastCheck((sent) => !sent.edges.some((edge) => edge.source === "summary" && edge.target === "publish"), from)).body.issues,
+      [],
+    );
+    await analyst.getByText("The server found no problems with this draft.").waitFor();
+    // The saved result reading the AI draft's text is refused on the saved result's block.
+    const saveRow = block(analyst, "Save result");
+    const reads = saveRow.getByRole("group", { name: "Fields Save result reads from other blocks" });
+    await reads.locator("summary").click();
+    from = answers.length;
+    await reads.getByLabel("Save result reads", { exact: true }).selectOption({ label: "Draft a ticket summary · brief" });
+    await button(reads, "Read field").click();
+    const readsDraft = (sent) =>
+      Object.values(sent.nodes.find((node) => node.id === "publish").bindings).some((binding) => binding.source === "summary");
+    const authority = await lastCheck(readsDraft, from);
+    const authorityIssue = authority.body.issues.find((issue) => issue.code === "draft_authority");
+    assert.equal(authorityIssue?.node_id, "publish", JSON.stringify(authority.body.issues));
+    await saveRow.getByText(authorityIssue.message).waitFor();
+    from = answers.length;
+    await button(reads, "Stop reading brief").click();
+    assert.deepEqual((await lastCheck((sent) => !readsDraft(sent), from)).body.issues, []);
     await analyst.getByText("The server found no problems with this draft.").waitFor();
   });
 
@@ -772,7 +919,8 @@ try {
     const status = requester.getByRole("region", { name: "Ticket review request status" });
     const opened = answers.length;
     const versionsRead = (item) =>
-      item.role === "requester" && item.method === "GET" && item.path === "/api/releases";
+      item.role === "requester" && item.method === "GET" &&
+      item.path === "/api/workflows/ticket-desk/current-release";
     await button(status, "Start a new request").click();
     // Starting anew looks the active version up once; that read is let through.
     await answered(versionsRead, opened);
@@ -863,6 +1011,66 @@ try {
     assert.equal(flight.sends().length, 2);
     assert.deepEqual(second.sent, first.sent);
     assert.equal(second.body.id, first.original.id, "the retry answered with the run first started");
+    await flight.page.context().close();
+  });
+
+  await part("PC-03: a reload keeps an unanswered typed request; its retry sends the same key and finds the one run", async () => {
+    const flight = await inFlightOnReturn("33");
+    // The Studio recorded the request, and its answer is lost on the way.
+    flight.held.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    await flight
+      .panel()
+      .getByText("The request acknowledgement is unavailable. Retry the same request to recover its status.")
+      .waitFor({ timeout: 30000 });
+    const kept = await flight.page.evaluate(() => sessionStorage.getItem("workflow-studio.unanswered-requests.v1"));
+    assert.ok(kept && kept.includes(flight.sends()[0].sent.idempotency_key), "the request's key is kept for a reload");
+    // The page is reloaded. Leaving it is asked about, because work is held; the person leaves.
+    flight.page.once("dialog", (dialog) => void dialog.accept());
+    await flight.page.reload();
+    const panel = flight.panel();
+    await button(panel, "Retry same request").waitFor({ timeout: 30000 });
+    await panel
+      .getByText("This request was sent before the page was reloaded, and its answer was not seen. Retry the same request to recover its status, or check Run history.")
+      .waitFor();
+    assert.equal(await panel.getByRole("textbox", { name: "Age in minutes" }).inputValue(), "33");
+    assert.equal(await panel.getByRole("textbox", { name: "Age in minutes" }).isDisabled(), true);
+    assert.equal(await button(panel, "Submit ticket review request").count(), 0);
+    await button(panel, "Stop waiting for this request").waitFor();
+    await button(panel, "Retry same request").click();
+    await flight.page.getByRole("region", { name: "Ticket review request status" }).waitFor({ timeout: 30000 });
+    const [first, second] = flight.sends();
+    assert.equal(flight.sends().length, 2);
+    assert.deepEqual(second.sent, first.sent);
+    assert.equal(second.body.id, first.original.id, "the retry answered with the run first started");
+    // Once answered, nothing is kept for a reload.
+    assert.equal(
+      await flight.page.evaluate(() => sessionStorage.getItem("workflow-studio.unanswered-requests.v1")),
+      null,
+    );
+    await flight.page.context().close();
+  });
+
+  await part("stopping after a lost answer recovers an already accepted request", async () => {
+    const flight = await inFlightOnReturn("34");
+    flight.held.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
+    const panel = flight.panel();
+    await button(panel, "Stop waiting for this request").waitFor({ timeout: 30000 });
+    await panel
+      .getByText("Check whether Studio recorded this request. To start over, wait for Studio to confirm it has closed this key.")
+      .waitFor();
+    const before = flight.sends().length;
+    const observed = answers.length;
+    await button(panel, "Stop waiting for this request").click();
+    await flight.page.getByRole("region", { name: "Ticket review request status" }).waitFor();
+    const giveUp = answers.slice(observed).find((item) => item.path === "/api/submissions/by-key/give-up");
+    assert.deepEqual(giveUp.sent, { key: flight.sends()[0].sent.idempotency_key });
+    assert.equal(giveUp.body.run_id, flight.sends()[0].original.id);
+    assert.equal(await button(panel, "Submit ticket review request").count(), 0);
+    assert.equal(flight.sends().length, before);
+    assert.equal(
+      await flight.page.evaluate(() => sessionStorage.getItem("workflow-studio.unanswered-requests.v1")),
+      null,
+    );
     await flight.page.context().close();
   });
 
@@ -972,6 +1180,25 @@ try {
     await details.waitFor({ timeout: 30000 });
     await details.locator('[data-pricing-step="review"]').getByText("Approved", { exact: true }).waitFor({ timeout: 30000 });
     await details.getByText("Checked against the synthetic ticket.").waitFor();
+    // PC-03: the rule's step shows what it recommended, as its receipt holds it.
+    const run = await studio("requester", "GET", `/api/runs/${runId}`);
+    const receipt = await studio(
+      "requester",
+      "GET",
+      `/api/runs/${runId}/evidence/${run.body.receipts.calculate}`,
+    );
+    assert.equal(receipt.status, 200, JSON.stringify(receipt.body));
+    const recommended = details.locator('[data-step-recommendation="calculate"]');
+    await recommended.waitFor({ timeout: 30000 });
+    assert.deepEqual(
+      await recommended.locator(":scope > div").evaluateAll((rows) =>
+        rows.map((row) => [row.querySelector("dt").innerText.trim(), row.querySelector("dd").innerText.trim()]),
+      ),
+      Object.entries(receipt.body.payload).map(([name, value]) => [
+        name === "queue" ? "Queue" : name,
+        typeof value === "string" ? value : JSON.stringify(value),
+      ]),
+    );
     const saved = details.getByRole("region", { name: "Saved result" });
     await saved.getByText("queue", { exact: true }).waitFor();
     await saved.getByText("urgent", { exact: true }).waitFor();
@@ -1134,24 +1361,76 @@ try {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-desk`);
     await typeHeading(page).waitFor({ timeout: 30000 });
-    const theirs = holdNext(typeList("reviewer"));
+    const opening = page.getByText("Opening the workflow type…");
+    const analystOnly = async () => {
+      // The reviewer may not build or request it: the analyst's builder is not shown.
+      assert.equal(await typeHeading(page).count(), 0);
+      assert.equal(await page.getByRole("region", { name: "Example cases" }).count(), 0);
+      assert.equal(await button(page, "Save draft").count(), 0);
+      assert.equal(await page.getByRole("heading", { name: "Workflow type unavailable" }).count(), 0);
+    };
+    // The reviewer's types are read as the reloaded page starts, and again when the draft is
+    // opened. The second read supersedes the first, so the draft waits on the second. Both are
+    // held, so the reviewer has no types until the test releases one.
+    const superseded = holdNext(typeList("reviewer"));
+    const awaited = holdNext(typeList("reviewer"));
+    const startedAt = requestLog.length;
     await button(page, "Switch fixture identity").click();
     const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
     await dialog.getByLabel("Fixture access code").fill("synthetic-reviewer-switch");
     await button(dialog, "Use fixture identity").click();
     await dialog.waitFor({ state: "hidden", timeout: 30000 });
-    await theirs.seen;
+    await superseded.seen;
+    await page.locator(".identity-label").getByText("reviewer", { exact: true }).waitFor({ timeout: 30000 });
     await page.evaluate(() => {
       window.location.hash = "#/workflows/ticket-desk";
     });
-    // Until the reviewer's own read answers, the draft waits rather than using the analyst's.
-    await page.getByText("Opening the workflow type…").waitFor({ timeout: 30000 });
-    assert.equal(await typeHeading(page).count(), 0);
-    theirs.release();
-    await page.getByText("Opening the workflow type…").waitFor({ state: "detached", timeout: 30000 });
-    // The reviewer may not build or request it: the analyst's builder is not shown.
-    assert.equal(await typeHeading(page).count(), 0);
-    assert.equal(await page.getByRole("region", { name: "Example cases" }).count(), 0);
+    // The read the draft waits on has been made and is held. Until it answers, the draft waits
+    // rather than using the analyst's types.
+    await awaited.seen;
+    await opening.waitFor({ timeout: 30000 });
+    await analystOnly();
+    // The reviewer's own types answer, and the draft's type record is read for the reviewer.
+    const released = answers.length;
+    awaited.release();
+    const record = await answered(
+      (item) => item.role === "reviewer" && item.path === "/api/workflow-types/ticket-review",
+      released,
+    );
+    assert.equal(record.status, 200);
+    await opening.waitFor({ state: "detached", timeout: 30000 });
+    await analystOnly();
+    // The superseded read answers last. The test rewrites it to leave the ticket review out, so
+    // the draft would become unavailable if the page used it. It is checked once the page has
+    // received the answer and drawn two frames.
+    const late = answers.length;
+    const delivered = page.waitForEvent(
+      "requestfinished",
+      (request) => new URL(request.url()).pathname === "/api/workflow-types",
+    );
+    superseded.release(withoutTicket);
+    await answered(typeList("reviewer"), late);
+    await delivered;
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    assert.equal(await opening.count(), 0);
+    await analystOnly();
+    // After the reload, every type read was the reviewer's, and the analyst's session made none.
+    const log = requestLog.slice(startedAt).filter((entry) => entry.page === page.id);
+    const reloadAt = log.findIndex((entry) => entry.navigation);
+    assert.ok(reloadAt >= 0, "the page reloaded after the switch");
+    const typeReads = log
+      .slice(reloadAt + 1)
+      .filter((entry) => entry.path?.startsWith("/api/workflow-types"));
+    assert.deepEqual(
+      typeReads.map((entry) => `${entry.role} ${entry.method} ${entry.path}`),
+      [
+        "reviewer GET /api/workflow-types",
+        "reviewer GET /api/workflow-types",
+        "reviewer GET /api/workflow-types/ticket-review",
+      ],
+    );
     await page.context().close();
   });
 
@@ -1163,45 +1442,90 @@ try {
     await page.context().close();
   });
 
-  const records = (role, from = 0) =>
-    answers
-      .slice(from)
-      .filter((item) => item.role === role && item.path.startsWith("/api/workflow-types/"))
-      .map((item) => item.path);
+  const catalogPath = "/api/workflow-types";
+  const typeReads = (page) => {
+    const reads = new Set();
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (
+        request.method() === "GET" && url.origin === origin &&
+        (url.pathname === catalogPath || url.pathname.startsWith(`${catalogPath}/`))
+      ) {
+        reads.add(url.pathname + url.search);
+      }
+    });
+    return reads;
+  };
+  const openPlainWorkflow = async (page) => {
+    const [catalog] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.request().method() === "GET" && response.url() === `${origin}${catalogPath}`),
+      page.goto(`${origin}/#/workflows/plain-flow`),
+      page.getByRole("heading", { name: "Plain service flow", level: 1 }).waitFor({ timeout: 30000 }),
+    ]);
+    assert.equal(catalog.status(), 200);
+    assert.equal(await catalog.finished(), null);
+    return catalog.json();
+  };
 
   await part("a type's record is read only when a screen needs it", async () => {
-    const from = answers.length;
     const page = await signIn("analyst");
-    await page.goto(`${origin}/#/workflows/plain-flow`);
-    await page.getByRole("heading", { name: "Plain service flow", level: 1 }).waitFor({ timeout: 30000 });
-    await answered(typeList("analyst"), from);
-    await page.waitForTimeout(1000);
-    assert.deepEqual(records("analyst", from), [], "a workflow of no type reads no record");
-    await page.evaluate(() => {
-      window.location.hash = "#/workflows/ticket-desk";
-    });
-    await typeHeading(page).waitFor({ timeout: 30000 });
-    await button(page, "New workflow").click();
-    await page.getByRole("dialog", { name: "New workflow" }).getByRole("radio", { name: "Ticket review" }).waitFor();
-    await page.waitForTimeout(1000);
-    // The pricing review's record is never needed: its reservation comes from the list.
-    assert.deepEqual([...new Set(records("analyst", from))], ["/api/workflow-types/ticket-review"]);
-    await page.context().close();
+    const reads = typeReads(page);
+    try {
+      const offered = await openPlainWorkflow(page);
+      assert.deepEqual(reads, new Set([catalogPath]), "a workflow of no type reads only the catalog");
+      await page.evaluate(() => {
+        window.location.hash = "#/workflows/ticket-desk";
+      });
+      await typeHeading(page).waitFor({ timeout: 30000 });
+      const ticket = `${catalogPath}/ticket-review`;
+      assert.deepEqual(reads, new Set([catalogPath, ticket]), "before the dialog, only Ticket Review needs a detail");
+
+      await button(page, "New workflow").click();
+      const dialog = page.getByRole("dialog", { name: "New workflow" });
+      const choices = offered
+        .filter((item) => item.workflow_id !== "finance-acr-demo-v1")
+        .map(({ label, id, version }) => {
+          const later = offered.some((item) => item.id === id && item.version < version);
+          return [label, `${catalogPath}/${id}${later ? `?version=${version}` : ""}`];
+        });
+      assert.ok(choices.some(([, path]) => path === ticket));
+      await Promise.all(choices.map(([name]) =>
+        dialog.getByRole("radio", { name, exact: true }).waitFor({ timeout: 30000 })));
+      // The reserved pricing canvas uses the catalog. The dialog reads the definitions of
+      // its typed choices, including the explicit later Pricing version.
+      assert.deepEqual(reads, new Set([catalogPath, ...choices.map(([, path]) => path)]),
+        "the dialog reads only the detail for each displayed typed choice");
+
+      const pricingV2 = dialog.getByRole("radio", { name: "Pricing change review (version 2)", exact: true });
+      const pricingV3 = dialog.getByRole("radio", { name: "Pricing change review (version 3)", exact: true });
+      await pricingV2.check();
+      assert.equal(await pricingV3.isChecked(), false);
+      await pricingV3.check();
+      assert.equal(await pricingV2.isChecked(), false);
+      await queue;
+      assert.deepEqual(reads, new Set([catalogPath, ...choices.map(([, path]) => path)]),
+        "switching versions reads no other type detail");
+    } finally {
+      await page.context().close();
+    }
   });
 
   await part("a rule owner, who may not read the pricing type's record, reads only the list", async () => {
     const from = answers.length;
     const page = await signIn("rule-owner");
-    await page.goto(`${origin}/#/workflows/plain-flow`);
-    await page.getByRole("heading", { name: "Plain service flow", level: 1 }).waitFor({ timeout: 30000 });
-    await answered(typeList("rule-owner"), from);
-    await page.waitForTimeout(1000);
-    assert.deepEqual(records("rule-owner", from), []);
-    assert.deepEqual(
-      answers.slice(from).filter((item) => item.role === "rule-owner" && item.status === 403).map((item) => item.path),
-      [],
-    );
-    await page.context().close();
+    const reads = typeReads(page);
+    try {
+      await openPlainWorkflow(page);
+      await queue;
+      assert.deepEqual(reads, new Set([catalogPath]));
+      assert.deepEqual(
+        answers.slice(from).filter((item) => item.page === page.id && item.role === "rule-owner" && item.status === 403).map((item) => item.path),
+        [],
+      );
+    } finally {
+      await page.context().close();
+    }
   });
 
   await part("a completed run of a suspended version keeps its details", async () => {
@@ -1248,7 +1572,8 @@ try {
       .waitFor({ timeout: 30000 });
     return { page, panel };
   };
-  const lookup = (item) => item.method === "GET" && item.path === "/api/releases";
+  const lookup = (item) =>
+    item.method === "GET" && item.path === "/api/workflows/ticket-desk/current-release";
   const requestSent = (age) => (item) =>
     item.method === "POST" && /\/requests$/.test(item.path) && item.sent?.form?.age_minutes === age;
   /** Switches the page's identity to `role` through the fixture's real sign-in. */
@@ -1307,8 +1632,13 @@ try {
     await button(page, "Switch fixture identity").click();
     const dialog = page.getByRole("dialog", { name: "Switch synthetic identity" });
     await dialog.getByLabel("Fixture access code").fill(code);
-    requestLog.push({ page: page.id, confirmed: true });
-    await button(dialog, "Use fixture identity").click();
+    // The dialog can be animating while Playwright waits for an actionable
+    // button. Mark the actual click, before the form handles it.
+    const confirm = button(dialog, "Use fixture identity");
+    await confirm.evaluate((control) => {
+      control.addEventListener("click", () => window.markFixtureClick?.(), { capture: true, once: true });
+    });
+    await confirm.click();
     return dialog;
   };
   const governanceRead = (item) => item.method === "GET" && /^\/api\/releases\/[^/]+\/governance$/.test(item.path);
@@ -1401,39 +1731,6 @@ try {
     await age().waitFor({ timeout: 30000 });
     assert.equal(await age().inputValue(), "85");
     await age().fill("0");
-    await page.context().close();
-  });
-
-  await part("2a: a late refusal of one person's confirmation reads nothing for the next", async () => {
-    const page = await signIn("analyst");
-    await page.goto(`${origin}/#/workflows/ticket-desk`);
-    const panel = page.locator("section", { has: page.getByRole("heading", { name: "Example cases", exact: true }) });
-    await button(panel, "Run cases").waitFor({ timeout: 30000 });
-    // Run the cases of this revision, so a summary is there to confirm.
-    await button(panel, "Run cases").click();
-    await panel.getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
-    const confirm = holdNext(
-      (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/confirm",
-    );
-    await button(panel, "I have read the summary and it does what I meant").click();
-    const confirmRecord = await confirm.seen;
-    await switchTo(page, "developer");
-    const switched = answers.length;
-    // Rewritten here: another window of the analyst's had run the cases again meanwhile.
-    confirm.release(() => ({
-      status: 409,
-      body: { code: "type_results_changed", message: "The case results changed. Review them again." },
-    }));
-    await answered((item) => item === confirmRecord, switched);
-    await page.waitForTimeout(1500);
-    assert.deepEqual(
-      answers
-        .slice(switched)
-        .filter((item) => item !== confirmRecord && item.path === "/api/workflows/ticket-desk/cases")
-        .map((item) => `${item.role} ${item.method} ${item.path}`),
-      [],
-      "the cases are not read again for the developer",
-    );
     await page.context().close();
   });
 
@@ -1580,6 +1877,9 @@ try {
         // Rewritten here for "unreadable": the Studio switched, but its answer cannot be read.
         const swAnswer =
           outcome === "unreadable" ? holdNext((item) => mine(item) && isSwitch(item)) : null;
+        await page.exposeFunction("markFixtureClick", () => {
+          requestLog.push({ page: page.id, confirmed: true });
+        });
         const startedAt = requestLog.length;
         await startSwitch(page, code);
         const switchEntry = await within(sw.seen, 30000, "the switch request");
@@ -1704,8 +2004,11 @@ try {
     role: "requester",
     held: (item) => governanceRead(item),
     trigger: async (page) => {
-      // Rewritten here: the versions are listed without status, so governance is read next.
-      const list = holdNext((item) => item.role === "requester" && lookup(item));
+      // Simulate a server that predates the direct lookup and lists versions
+      // without their status. The fallback must still read governance.
+      refuseOnce("requester", (path) => path === "/api/workflows/ticket-desk/current-release", 404, "not_found");
+      const list = holdNext((item) => item.role === "requester" &&
+        item.method === "GET" && item.path === "/api/releases");
       const opened = openDraft(page);
       await list.seen;
       list.release(withoutStatus);
@@ -1987,6 +2290,11 @@ try {
     page.locator("section", { has: page.getByRole("heading", { name: "Example cases", exact: true }) });
   const firstCaseAge = (page) =>
     casePanel(page).getByRole("group", { name: "Case 1", exact: true }).getByRole("textbox", { name: "Age in minutes" });
+  const frozenCaseResults = async (page) => {
+    const panel = release(page).getByRole("region", { name: "Case results" });
+    await panel.getByRole("row", { name: /aging-ticket/ }).getByText("Passed").waitFor({ timeout: 30000 });
+    return panel.innerText();
+  };
 
   await part("1: a switch does not begin while case edits are unrun; discarding them lets it", async () => {
     const page = await signIn("analyst");
@@ -2023,6 +2331,46 @@ try {
     await switchRefusedWhileHeld(page, "synthetic-developer-switch", WAITING);
     rehearsal.release();
     await casePanel(page).getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
+    await switchAndReload(page, "developer");
+    await page.context().close();
+  });
+
+  await part("2a: a confirmation with no answer holds a switch; its late refusal reads nothing for the next person", async () => {
+    const page = await signIn("analyst");
+    await page.goto(`${origin}/#/workflows/ticket-desk`);
+    const panel = page.locator("section", { has: page.getByRole("heading", { name: "Example cases", exact: true }) });
+    await button(panel, "Run cases").waitFor({ timeout: 30000 });
+    // Run the cases of this revision, so a summary is there to confirm.
+    await button(panel, "Run cases").click();
+    await panel.getByRole("status").getByText(/^Cases ran: /).waitFor({ timeout: 60000 });
+    const confirm = holdNext(
+      (item) => item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/confirm",
+    );
+    await button(panel, "I have read the summary and it does what I meant").click();
+    const confirmRecord = await confirm.seen;
+    // 6D: a confirmation in flight is checked before a switch, as a case run is, so the next
+    // person cannot begin before its answer has arrived.
+    await switchRefusedWhileHeld(page, "synthetic-developer-switch", WAITING);
+    const released = answers.length;
+    // Rewritten here: another window of the analyst's had run the cases again meanwhile.
+    confirm.release(() => ({
+      status: 409,
+      body: { code: "type_results_changed", message: "The case results changed. Review them again." },
+    }));
+    await answered((item) => item === confirmRecord, released);
+    await panel.getByText("The case results changed. Read them again before confirming.").waitFor({ timeout: 30000 });
+    await page.waitForTimeout(1500);
+    // What the refusal reads again is read for the analyst, whose confirmation it was.
+    assert.deepEqual(
+      answers
+        .slice(released)
+        .filter((item) => item !== confirmRecord && item.path === "/api/workflows/ticket-desk/cases")
+        .filter((item) => item.role !== "analyst")
+        .map((item) => `${item.role} ${item.method} ${item.path}`),
+      [],
+      "nothing is read for another person",
+    );
+    // With the answer in, the switch begins.
     await switchAndReload(page, "developer");
     await page.context().close();
   });
@@ -2151,9 +2499,8 @@ try {
     assert.equal(await button(casePanel(page), "Discard case changes").count(), 0, "nothing to discard");
     assert.equal(await group(1).count(), 0, "no case is shown");
     assert.equal(await casePanel(page).getByRole("button", { name: /^(Run cases|Running cases…)$/ }).count(), 0, "nothing to run");
-    // Opened again, the panel shows what the rehearsal saved, with nothing left to run.
-    await goTo(page, "Run history");
-    await goTo(page, "Builder");
+    // Retrying the failed read in place shows what the rehearsal saved.
+    await button(casePanel(page), "Retry loading cases").click();
     await name().waitFor({ timeout: 30000 });
     assert.equal(await name().inputValue(), "ninth-rename");
     assert.equal(await casePanel(page).getByText("Cases changed. Run them again to update results.").count(), 0);
@@ -2194,8 +2541,10 @@ try {
     await name().waitFor({ timeout: 30000 });
     assert.equal(await name().inputValue(), "kept-rename");
     await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ timeout: 30000 });
+    await casePanel(page).getByRole("status").getByText(/has not confirmed the case run/).waitFor({ timeout: 30000 });
     // Discarded, the panel shows what the Studio holds: the name as it was.
     await button(casePanel(page), "Discard case changes").click();
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 30000 });
     assert.equal(await name().inputValue(), original);
     await page.context().close();
   });
@@ -2213,10 +2562,11 @@ try {
     await button(casePanel(page), "Run cases").click();
     await within(rehearsal.seen, 60000, "the rehearsal");
     rehearsal.release(() => ({ status: 503, body: { code: "service_unavailable", message: "Unavailable." } }));
-    await casePanel(page).getByRole("alert").first().waitFor({ timeout: 30000 });
-    await button(casePanel(page), "Discard case changes").waitFor({ timeout: 30000 });
+    await casePanel(page).getByRole("status").getByText(/has not confirmed the case run/).waitFor({ timeout: 30000 });
+    // Reload the saved results when discarding, since the old view predates the attempted run.
     await button(casePanel(page), "Discard case changes").click();
     // Not the name from before the rehearsal: the Studio saved the rename, and that is shown.
+    await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 30000 });
     assert.equal(await name().inputValue(), "tenth-rename");
     // Put the case back as it was.
     await name().fill(original);
@@ -2269,7 +2619,8 @@ try {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-desk`);
     await button(casePanel(page), "Run cases").waitFor({ timeout: 30000 });
-    const ranBy = page.getByRole("region", { name: "Case results" }).getByText(/^Run by /);
+    const ranBy = casePanel(page).getByRole("region", { name: "Case results" }).getByText(/^Run by /);
+    const frozen = await frozenCaseResults(page);
     const earlier = (await ranBy.count()) ? await ranBy.innerText() : "";
     const rehearsal = holdNext(rehearsalSent(page));
     await button(casePanel(page), "Run cases").click();
@@ -2279,20 +2630,13 @@ try {
     await casePanel(page).getByRole("button", { name: "Running cases…", exact: true }).waitFor({ timeout: 30000 });
     rehearsal.release();
     await button(casePanel(page), "Run cases").waitFor({ timeout: 30000 });
-    await page.waitForFunction(
-      (old) => {
-        const line = [...document.querySelectorAll('[aria-label="Case results"] .pricing-meta')]
-          .map((item) => item.textContent ?? "")
-          .find((text) => text.startsWith("Run by "));
-        return !!line && line !== old;
-      },
-      earlier,
-      { timeout: 30000 },
-    );
+    await ranBy.filter({ hasNotText: earlier || /^$/ }).waitFor({ timeout: 30000 });
+    assert.notEqual(await ranBy.innerText(), earlier);
+    assert.equal(await frozenCaseResults(page), frozen, "the submitted run and all its rows are unchanged");
     await page.context().close();
   });
 
-  await part("D: discarding case changes after a failed run clears the panel's error", async () => {
+  await part("D: discarding case changes after a lost answer clears the panel's notice", async () => {
     const page = await signIn("analyst");
     await page.goto(`${origin}/#/workflows/ticket-desk`);
     await firstCaseAge(page).waitFor({ timeout: 30000 });
@@ -2303,9 +2647,10 @@ try {
     await button(casePanel(page), "Run cases").click();
     await within(rehearsal.seen, 60000, "the rehearsal");
     rehearsal.release("network");
-    const shown = casePanel(page).locator(".pricing-error");
+    const shown = casePanel(page).getByRole("status").getByText(/has not confirmed the case run/);
     await shown.waitFor({ timeout: 30000 });
     await button(casePanel(page), "Discard case changes").click();
+    await shown.waitFor({ state: "detached", timeout: 30000 });
     assert.equal(await firstCaseAge(page).inputValue(), was);
     assert.equal(await shown.count(), 0, "the panel's error is gone");
     await page.context().close();
@@ -2353,6 +2698,13 @@ try {
     await page.goto(`${origin}/#/workflows/ticket-desk`);
     await firstCaseAge(page).waitFor({ timeout: 30000 });
     const was = await firstCaseAge(page).inputValue();
+    const name = casePanel(page).getByRole("group", { name: "Case 1", exact: true })
+      .getByRole("textbox", { name: "Name", exact: true });
+    const original = await name.inputValue();
+    const marker = "delayed-draft-only";
+    const frozen = await frozenCaseResults(page);
+    assert.ok(!frozen.includes(marker));
+    await name.fill(marker);
     await firstCaseAge(page).fill(was === "0" ? "1" : "0");
     const rehearsal = holdNext(
       (item) => item.page === page.id && item.method === "POST" && item.path === "/api/workflows/ticket-desk/cases/test",
@@ -2368,8 +2720,11 @@ try {
     await casePanel(page)
       .getByText("Cases changed. Run them again to update results.")
       .waitFor({ state: "detached", timeout: 30000 });
-    await page.getByRole("region", { name: "Case results" }).waitFor({ timeout: 30000 });
+    const draft = casePanel(page).getByRole("region", { name: "Case results" });
+    await draft.getByRole("rowheader", { name: marker, exact: true }).waitFor({ timeout: 30000 });
+    assert.equal(await frozenCaseResults(page), frozen, "draft edits must not replace any submitted result");
     // Put the case back as it was.
+    await name.fill(original);
     await firstCaseAge(page).fill(was);
     await button(casePanel(page), "Run cases").click();
     await casePanel(page).getByText("Cases changed. Run them again to update results.").waitFor({ state: "detached", timeout: 60000 });
@@ -2586,14 +2941,160 @@ try {
       .getByText(/'Draft a ticket summary' is not connected the way a ticket review requires\./)
       .waitFor();
     assert.match(await block(page, "Review").innerText(), /This draft has no Review block\./);
-    await page
-      .getByRole("region", { name: "Problems with this workflow" })
-      .or(page.locator("section", { has: page.getByRole("heading", { name: "Problems with this workflow" }) }))
+    // The missing block's problem is shown on the row of the block that is missing.
+    await block(page, "Review")
       .getByText("This ticket review has no Review block. Every ticket review needs one. Add the Review block and connect it.")
       .waitFor();
     // With a required block missing, the optional block cannot be changed here.
     assert.equal(await button(page, "Remove AI summary (draft)").isDisabled(), true);
     await page.context().close();
+  });
+
+  /** Runs a helper on the same throwaway store, in turn with every request to the Studio. */
+  const inStore = (script, args) => {
+    const done = queue.then(
+      () =>
+        new Promise((resolve, reject) => {
+          execFile(
+            python,
+            [fromHere(script), store, ...args],
+            { cwd: worktree, env: environment, encoding: "utf8", timeout: 120000 },
+            (error, stdout, stderr) =>
+              error ? reject(new Error(stderr || error.message)) : resolve(JSON.parse(stdout)),
+          );
+        }),
+    );
+    queue = done.catch(() => undefined);
+    return done;
+  };
+  /** Sets, or with null clears, one synthetic setting the fixture reads from the store. */
+  const synthetic = async (name, value) => {
+    await queue;
+    if (value === null) await rm(join(store, name), { force: true });
+    else await writeFile(join(store, name), value);
+  };
+
+  await part("PC-03: on a synthetic clock, a waiting review whose source changed, aged or was read again", async () => {
+    const reviewer = await signIn("reviewer");
+    try {
+      // The source is observed 30 minutes before now, so its evidence reaches the hour it may
+      // be used for half an hour before the review itself expires.
+      const observed = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+      const setup = await inStore("./certified-type-aging.py", [observed]);
+      const sent = await studio(
+        "requester",
+        "POST",
+        "/api/submissions",
+        JSON.stringify({ release_id: setup.release_id, inputs: setup.inputs, idempotency_key: "aging-request-0001" }),
+      );
+      assert.equal(sent.status, 202, JSON.stringify(sent.body));
+      const run = await studio("requester", "GET", `/api/runs/${sent.body.id}`);
+      assert.equal(run.body.status, "awaiting_review");
+      const reviewId = run.body.approval.review_id;
+      const before = (await studio("reviewer", "GET", `/api/review-status/${reviewId}`)).body;
+      assert.equal(before.can_decide, true);
+      assert.ok(Date.parse(before.evidence_valid_until) < Date.parse(before.expires_at), JSON.stringify(before));
+      const packetRecord = (await studio("reviewer", "GET", `/api/reviews/${reviewId}`)).body;
+      const decide = (key) =>
+        studio(
+          "reviewer",
+          "POST",
+          `/api/reviews/${reviewId}/decisions`,
+          JSON.stringify({
+            packet_digest: packetRecord.packet_digest,
+            decision: "approve",
+            reason: "Checked the synthetic supplier record.",
+            idempotency_key: key,
+          }),
+        );
+
+      // A source that changed after the packet was made: the review cannot be decided, and the
+      // reviewer is told so before deciding, without being told it is old. The decision sent
+      // anyway is refused as superseded, and the review stays waiting.
+      await synthetic("synthetic-source", "moved-synthetic-version");
+      const moved = (await studio("reviewer", "GET", `/api/review-status/${reviewId}`)).body;
+      assert.deepEqual([moved.can_decide, moved.blocker], [false, null]);
+      await reviewer.goto(`${origin}/#/reviews/${reviewId}`);
+      const packet = reviewer.getByRole("article", { name: "Selected review packet" });
+      await packet.getByLabel("Decision reason").fill("Checked the synthetic supplier record.");
+      await packet
+        .getByText("This request cannot be decided right now. Refresh reviews to check again.")
+        .waitFor({ timeout: 30000 });
+      assert.equal(await button(packet, "Approve packet").isDisabled(), true);
+      assert.equal(await packet.getByText(/too old/).count(), 0);
+      const superseded = await decide("aging-decision-0001");
+      assert.deepEqual([superseded.status, superseded.body?.code], [409, "review_superseded"]);
+      assert.equal((await studio("reviewer", "GET", `/api/reviews/${reviewId}`)).body.status, "pending");
+      await synthetic("synthetic-source", null);
+
+      // On a clock between the evidence's limit and the review's expiry, a source that answers
+      // again with the time it had: the evidence stays too old, so the reviewer is told before
+      // deciding and no decision is taken, though the worker reads the source again.
+      const at = new Date(
+        (Date.parse(before.evidence_valid_until) + Date.parse(before.expires_at)) / 2,
+      ).toISOString();
+      await synthetic("synthetic-source", "@same");
+      await synthetic("synthetic-clock", at);
+      for (const _read of [1, 2]) {
+        const aged = (await studio("reviewer", "GET", `/api/review-status/${reviewId}`)).body;
+        assert.deepEqual([aged.blocker, aged.can_decide], ["evidence_stale", false]);
+      }
+      await reviewer.reload();
+      await packet
+        .getByText("The evidence for this request is now too old to approve. The requester must submit it again.")
+        .first()
+        .waitFor({ timeout: 30000 });
+      assert.equal(await button(packet, "Approve packet").isDisabled(), true);
+      const refusedAged = await decide("aging-decision-0002");
+      assert.deepEqual([refusedAged.status, refusedAged.body?.code], [409, "review_evidence_stale"]);
+      assert.equal((await studio("reviewer", "GET", `/api/reviews/${reviewId}`)).body.status, "pending");
+
+      // The fixture source read again gives a new time: the worker pins the waiting request to
+      // it, and the same review can be decided again with nothing changed in its packet.
+      await synthetic("synthetic-source", null);
+      // The first stale answer scheduled a retry one minute later. Reads
+      // before then must leave the packet blocked, even after source recovery.
+      await synthetic("synthetic-clock", new Date(Date.parse(at) + 59_999).toISOString());
+      const early = (await studio("reviewer", "GET", `/api/review-status/${reviewId}`)).body;
+      assert.deepEqual([early.blocker, early.can_decide], ["evidence_stale", false]);
+      const retryAt = new Date(Date.parse(at) + 60_000).toISOString();
+      assert.ok(Date.parse(retryAt) < Date.parse(before.expires_at));
+      await synthetic("synthetic-clock", retryAt);
+      await studio("reviewer", "GET", `/api/review-status/${reviewId}`);
+      const refreshed = (await studio("reviewer", "GET", `/api/review-status/${reviewId}`)).body;
+      assert.deepEqual([refreshed.blocker, refreshed.can_decide], [null, true], JSON.stringify(refreshed));
+      assert.ok(Date.parse(refreshed.evidence_valid_until) > Date.parse(retryAt));
+      assert.equal((await studio("reviewer", "GET", `/api/reviews/${reviewId}`)).body.packet_digest, packetRecord.packet_digest);
+      await reviewer.reload();
+      await packet.getByLabel("Decision reason").fill("Checked the synthetic supplier record.");
+      await button(packet, "Approve packet").waitFor();
+      assert.equal(await button(packet, "Approve packet").isDisabled(), false);
+      assert.equal(await packet.getByText(/too old/).count(), 0);
+    } finally {
+      await synthetic("synthetic-source", null);
+      await synthetic("synthetic-clock", null);
+      await reviewer.context().close();
+    }
+  });
+
+  await part("Python-created ticket workflows open for inspection in Builder", async () => {
+    const pythonDraft = await studio(
+      "analyst", "POST", "/api/workflow-types/ticket-review/workflows",
+      JSON.stringify({ id: "ticket-sdk", name: "Python ticket desk", optional: ["summary"] }),
+      null, "python",
+    );
+    assert.equal(pythonDraft.status, 201);
+    assert.equal(pythonDraft.body.authoring_surface, "python");
+    const page = await signIn("analyst");
+    try {
+      await page.goto(`${origin}/#/workflows/ticket-sdk`);
+      await page.getByText("This workflow was created in Python.", { exact: false }).waitFor();
+      const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
+      assert.ok(await name.isDisabled());
+      assert.equal(await button(page, "Save draft").count(), 0);
+    } finally {
+      await page.context().close();
+    }
   });
 
   await part("an analyst still cannot edit a workflow that is not a certified type", async () => {
@@ -2607,11 +3108,27 @@ try {
     assert.equal(await typeHeading(page).count(), 0);
     await page.context().close();
   });
+
+  const journeys = { signIn, studio, button, origin, answers, answered, shots };
+  await part("P04: Builder submits an invoice review and independent people decide", () =>
+    checkInvoiceReview(journeys),
+  );
+  await part("P03: compare a saved pricing draft and trace the first change by keyboard", () =>
+    checkPricingComparison(journeys),
+  );
 } finally {
   closing = true;
   await browser?.close();
   await queue;
-  if (store) await rm(store, { recursive: true, force: true });
+  try {
+    if (fixture) {
+      fixture.child.stdin.end();
+      await within(fixture.closed, 5000, "the Studio fixture to close");
+    }
+  } finally {
+    fixture?.child.kill();
+    if (store) await rm(store, { recursive: true, force: true });
+  }
 }
 
 assert.deepEqual(errors, [], "no page errors");

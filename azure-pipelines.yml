@@ -1,0 +1,207 @@
+# Azure Pipelines, in the customer's Azure DevOps (IN-11, IN-12, SE-12; 07-INFRASTRUCTURE.md
+# section 10). This file has not run: the customer's project, repository and agent pool do
+# not exist yet. Until they do, scripts/gate.sh is run on Linux by hand.
+#
+# Stage 1, Gate: scripts/gate.sh on Linux, through scripts/gate_linux.sh, in a container
+# built from scripts/gate_toolchain.Dockerfile. The gate includes the secret scan (gitleaks)
+# and downloads no browser. Stage 2, Build and check: the studio image's build, health,
+# anonymous refusal, its screens, API reference and SDK files, and that the image holds no
+# restricted path. Lane 6A's image is merged, so imageCheck is on. Later stages (storage,
+# inventory and scan, sign and push, deploy) are added by lanes 7B2 and 8B. No stage here
+# signs in to Azure or holds a stored secret.
+#
+# Publication: a folder is published only when the gate's publication check finds it
+# certified (cleared of environment values, whole against its receipt, unchanged since).
+# Each publication step runs only when that variable is true, on failure paths as well, so
+# nothing uncleared reaches the pipeline's artifacts (WK-10).
+#
+# The branch policy this file relies on, which the customer's administrators set and this
+# file does not: main is protected, accepts changes only through pull requests, and requires
+# this pipeline as a build validation that must pass before a pull request completes.
+#
+# Change range: a pull request's range runs from the merge base with its target. A push, to
+# main or to any branch, may carry several commits whose start the agent is not told, so its
+# range is unknown and the breakage check runs.
+#
+# Accepted history: the latest, by Git ancestry, of the successful runs of this pipeline on
+# main; an older run that finished after a newer one does not count. A lookup step asks the
+# build service for every page of them each run, with the job's own token, and writes the
+# answer to a file it has just removed, so nothing left in the workspace is ever taken for
+# the answer. That step is the only one that holds the token; the gate step, the launcher
+# and everything they run do not. A verified empty history (no successful main run yet) leads to the pinned
+# bootstrap commit and the findings measured on it; a lookup that fails stops the run. The
+# launcher then proves the commit an ancestor and holds kept findings to that commit's
+# baseline, so a shrink that passed on one agent still binds the next. Nothing chooses
+# accepted history by hand, and no commit between it and this one is taken in its place.
+
+trigger:
+  branches:
+    include:
+      - '*'
+
+pr:
+  branches:
+    include:
+      - '*'
+
+parameters:
+  # The customer's managed agent pool inside the non-production network (IN-12), named by
+  # the platform team when the project exists.
+  - name: agentPool
+    type: string
+    default: named-by-the-platform-team
+  # Lane 8B's release stages (pipelines/release-stages.yml): build, scan, push and sign by digest,
+  # then deploy to development, test and production, and the packages. Off until the customer's
+  # project, service connections and variable groups exist. With it off, this file expands to the
+  # stages above and nothing else, exactly as it did before the include was added. The
+  # connections and groups are the customer's names and are not written in the repository.
+  - name: releaseStages
+    type: boolean
+    default: false
+  # Empty keeps the signed files of the run. Set only for the approved Azure Artifacts feed.
+  - name: developmentSyntheticPricing
+    type: boolean
+    default: false
+  - name: enableStorageStage
+    type: boolean
+    default: false
+  - name: developmentHasRehearsalApplications
+    type: boolean
+    default: false
+  - name: rehearsalConnection
+    type: string
+    default: ''
+  - name: createKeyRing
+    type: boolean
+    default: false
+  - name: feedName
+    type: string
+    default: ''
+  - name: developmentConnection
+    type: string
+    default: named-by-the-platform-team
+  - name: testConnection
+    type: string
+    default: named-by-the-platform-team
+  - name: productionConnection
+    type: string
+    default: named-by-the-platform-team
+  - name: developmentVariableGroup
+    type: string
+    default: named-by-the-platform-team
+  - name: testVariableGroup
+    type: string
+    default: named-by-the-platform-team
+  - name: productionVariableGroup
+    type: string
+    default: named-by-the-platform-team
+
+variables:
+  imageCheck: true
+  gatePort: 8787
+
+pool:
+  name: ${{ parameters.agentPool }}
+
+stages:
+  - stage: Gate
+    displayName: Gate on Linux
+    jobs:
+      - job: Gate
+        timeoutInMinutes: 180
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 0
+          - bash: |
+              set -euo pipefail
+              record="$(Agent.TempDirectory)/accepted-$(Build.BuildId).json"
+              rm -f "$record"
+              python3 scripts/gate_support.py fetch-accepted \
+                --api "$(System.CollectionUri)$(System.TeamProject)/_apis" \
+                --definition "$(System.DefinitionId)" --repository "$GATE_REPOSITORY" \
+                --branch "$GATE_BRANCH" --pipeline "$GATE_PIPELINE" --out "$record"
+            displayName: Look up the last accepted run of this pipeline
+            env:
+              GATE_REPOSITORY: $(Build.Repository.Name)
+              GATE_BRANCH: refs/heads/main
+              GATE_PIPELINE: $(System.DefinitionName)
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          - bash: |
+              set -euo pipefail
+              target="${TARGET:-}"
+              # Outside a pull request the variable is left unexpanded, as "$(...)".
+              case "$target" in '$('*) target="" ;; esac
+              if [ -n "$target" ]; then
+                since=$(git merge-base HEAD "origin/${target#refs/heads/}") || since=unknown
+              else
+                # A push to ${BRANCH:-a branch}, refs/heads/main included: range unknown.
+                since=unknown
+              fi
+              # Written by the lookup step of this job, which removed any earlier file first.
+              record="$(Agent.TempDirectory)/accepted-$(Build.BuildId).json"
+              scripts/gate_linux.sh --out .demo-tmp/gate-linux/$(Build.BuildId) \
+                --breakage-since "$since" --accepted-record "$record" --port $(gatePort)
+            displayName: Run scripts/gate.sh on Linux
+            env:
+              TARGET: $(System.PullRequest.TargetBranch)
+              BRANCH: $(Build.SourceBranch)
+              RELEASE_PACKAGES: ${{ parameters.releaseStages }}
+              GATE_REPOSITORY: $(Build.Repository.Name)
+              GATE_BRANCH: refs/heads/main
+              GATE_PIPELINE: $(System.DefinitionName)
+              GATE_REQUIRE_RECORD: '1'
+              LANGSMITH_TRACING: 'false'
+          - bash: scripts/gate_publishable.sh gateCertified .demo-tmp/gate-linux/$(Build.BuildId)/run
+            displayName: Check that the gate's output is certified
+            condition: always()
+          - task: PublishPipelineArtifact@1
+            displayName: Keep the gate's certified output
+            condition: and(always(), eq(variables['gateCertified'], 'true'))
+            inputs:
+              targetPath: .demo-tmp/gate-linux/$(Build.BuildId)/run
+              artifact: gate-$(Build.BuildId)
+
+  - stage: ImageCheck
+    displayName: Build and check the studio image
+    dependsOn: Gate
+    condition: and(succeeded(), eq(variables['imageCheck'], 'true'))
+    jobs:
+      - job: Image
+        timeoutInMinutes: 45
+        steps:
+          - checkout: self
+            clean: true
+          - bash: >-
+              scripts/gate_image_check.sh --port $(gatePort)
+              --tag studio-image-check:$(Build.SourceVersion)
+              --out .demo-tmp/image-check/$(Build.BuildId)
+            displayName: Build, start and check the studio image
+          - bash: scripts/gate_publishable.sh imageCertified .demo-tmp/image-check/$(Build.BuildId)
+            displayName: Check that the image check's output is certified
+            condition: always()
+          - task: PublishPipelineArtifact@1
+            displayName: Keep the image check's certified output
+            condition: and(always(), eq(variables['imageCertified'], 'true'))
+            inputs:
+              targetPath: .demo-tmp/image-check/$(Build.BuildId)
+              artifact: image-check-$(Build.BuildId)
+
+  # The release stages. They need the Gate stage above, and they hold no part of the token
+  # boundary: nothing here, and nothing in the template, reads the build service's token.
+  - ${{ if eq(parameters.releaseStages, true) }}:
+      - template: pipelines/release-stages.yml
+        parameters:
+          agentPool: ${{ parameters.agentPool }}
+          buildMockSource: ${{ parameters.developmentSyntheticPricing }}
+          enableStorageStage: ${{ parameters.enableStorageStage }}
+          developmentHasRehearsalApplications: ${{ parameters.developmentHasRehearsalApplications }}
+          rehearsalConnection: ${{ parameters.rehearsalConnection }}
+          createKeyRing: ${{ parameters.createKeyRing }}
+          feedName: ${{ parameters.feedName }}
+          developmentConnection: ${{ parameters.developmentConnection }}
+          testConnection: ${{ parameters.testConnection }}
+          productionConnection: ${{ parameters.productionConnection }}
+          developmentVariableGroup: ${{ parameters.developmentVariableGroup }}
+          testVariableGroup: ${{ parameters.testVariableGroup }}
+          productionVariableGroup: ${{ parameters.productionVariableGroup }}

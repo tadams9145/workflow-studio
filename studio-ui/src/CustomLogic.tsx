@@ -1,4 +1,4 @@
-import { parseWireJson } from "../../packages/eva-workflow-client/src/canonical";
+import { parseWireJson } from "../../packages/workflow-studio-client/src/canonical";
 import {
   compareFrozenExamples,
   type FrozenLogicComparison,
@@ -16,6 +16,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatAuthoringJson } from "./workflow-authoring";
 import { LogicApproval, useRuleApprovals } from "./LogicApproval";
+import {
+  GuidelineDifferences,
+  GuidelineImport,
+  GuidelineRows,
+  guidelineRows,
+} from "./GuidelineTable";
 import { approvalLabel } from "./rule-approval";
 import { LogicAssistance } from "./LogicAssistance";
 import { LogicSelect, LogicText, LogicToggle } from "./LogicFields";
@@ -37,6 +43,7 @@ import {
   logicAccessDenied,
   logicPath,
   logicStatus as status,
+  newLogicId,
   sameLogicValue,
   type LogicApi,
   type LogicBatch,
@@ -132,6 +139,7 @@ export function CustomLogicDialog({
   const [editor, setEditor] = useState(false);
   const [record, setRecord] = useState<LogicRecord | null>(null);
   const [definition, setDefinition] = useState(emptyLogic);
+  const [guidelineEditor, setGuidelineEditor] = useState(false);
   const [visibility, setVisibility] =
     useState<LogicRecord["visibility"]>("private");
   const [reasons, setReasons] = useState<Record<string, string>>({});
@@ -179,6 +187,10 @@ export function CustomLogicDialog({
   );
   const reference =
     pin?.id === itemId ? (pinnedVersion ?? predecessor) : predecessor;
+  const publishedRows = guidelineRows(version?.definition);
+  const previousRows = guidelineRows(predecessor?.definition);
+  const newestRows = guidelineRows(newest?.definition);
+  const draftRows = guidelineRows(definition);
   const dirty =
     editor &&
     (record
@@ -327,6 +339,7 @@ export function CustomLogicDialog({
 
   const start = (template: LogicDefinition) => {
     setEditor(true);
+    setGuidelineEditor(false);
     setRecord(null);
     setReasons({});
     setVisibility(workflowId ? "private" : "shared");
@@ -341,6 +354,28 @@ export function CustomLogicDialog({
     change(template);
     heading.current?.focus();
   };
+
+  const startGuideline = () => {
+    start({ ...emptyLogic(), id: newLogicId("guidelines"), label: "Pricing guideline table" });
+    setGuidelineEditor(true);
+    setTab("guidelines");
+    setVisibility("shared");
+  };
+
+  const previewGuideline = (body: { source: string } | { sample: "baseline" | "revised" }) =>
+    void execute("Preparing guideline draft", async () => {
+      const next = await api<{ definition: LogicDefinition }>(`${path}/guideline-preview`, "POST", {
+        ...body,
+        revision: record?.revision ?? 0,
+        label: definition.label,
+      });
+      if (!active.current || denied.current) return;
+      change({
+        ...next.definition,
+        cases: draftRows ? definition.cases : next.definition.cases,
+      });
+      setNotice("CSV preview ready. Review the table and save your draft.");
+    });
 
   const savedCases = record?.definition.cases ?? [];
   const changedCases = [
@@ -610,7 +645,9 @@ export function CustomLogicDialog({
           </DialogTitle>
           <DialogDescription>
             {editor
-              ? "Author formulas and qualify a saved rule with independent examples."
+              ? guidelineEditor
+                ? "Review guideline rows and test the saved draft with independent examples."
+                : "Author formulas and qualify a saved rule with independent examples."
               : workflowId
                 ? `Choose a published rule version for ${workflowName}.`
                 : "Choose a published rule version."}
@@ -735,13 +772,32 @@ export function CustomLogicDialog({
                   className="logic-tabs"
                   aria-label="Custom logic editor sections"
                 >
-                  <TabsTrigger value="fields">Fields</TabsTrigger>
-                  <TabsTrigger value="program">Program</TabsTrigger>
+                  {guidelineEditor ? (
+                    <TabsTrigger value="guidelines">Guideline table</TabsTrigger>
+                  ) : (
+                    <>
+                      <TabsTrigger value="fields">Fields</TabsTrigger>
+                      <TabsTrigger value="program">Program</TabsTrigger>
+                      <TabsTrigger value="data">Reference data</TabsTrigger>
+                      <TabsTrigger value="assistance">Assistance</TabsTrigger>
+                    </>
+                  )}
                   <TabsTrigger value="examples">Examples</TabsTrigger>
-                  <TabsTrigger value="data">Reference data</TabsTrigger>
                   <TabsTrigger value="versions">Versions</TabsTrigger>
-                  <TabsTrigger value="assistance">Assistance</TabsTrigger>
                 </TabsList>
+                {guidelineEditor && (
+                  <TabsContent value="guidelines">
+                    <GuidelineImport
+                      definition={definition}
+                      saved={!!record}
+                      validIdentity={namePattern.test(definition.id) && !!definition.label.trim()}
+                      onPreview={previewGuideline}
+                    />
+                    {newest && newestRows && draftRows && (
+                      <GuidelineDifferences candidate={draftRows} previous={newestRows} version={newest.version} />
+                    )}
+                  </TabsContent>
+                )}
                 <TabsContent value="fields">
                   <LogicFieldsEditor
                     definition={definition}
@@ -866,6 +922,7 @@ export function CustomLogicDialog({
                 variant="outline"
                 disabled={
                   disabled ||
+                  (guidelineEditor && !draftRows) ||
                   !namePattern.test(definition.id) ||
                   !definition.label.trim() ||
                   !!requiredReasons.length ||
@@ -927,6 +984,11 @@ export function CustomLogicDialog({
                 </Button>
               )}
               {canAuthor && (
+                <Button variant="outline" onClick={startGuideline}>
+                  Import guideline CSV
+                </Button>
+              )}
+              {canAuthor && (
                 <Button variant="ghost" onClick={() => start(supportLogic())}>
                   Choose support queue template
                 </Button>
@@ -959,6 +1021,10 @@ export function CustomLogicDialog({
                   <div className="logic-subgroup">
                     <h3>{version.definition.label}</h3>
                     <p>{version.definition.description}</p>
+                    {publishedRows && <GuidelineRows rows={publishedRows} />}
+                    {publishedRows && previousRows && predecessor && (
+                      <GuidelineDifferences candidate={publishedRows} previous={previousRows} version={predecessor.version} />
+                    )}
                     <details className="logic-card">
                       <summary>
                         Read the published rule and its examples
@@ -1082,7 +1148,9 @@ export function CustomLogicDialog({
                     onClick={() => {
                       applyRecord(selectedItem);
                       setEditor(true);
-                      setTab("fields");
+                      const isGuideline = !!guidelineRows(selectedItem.definition);
+                      setGuidelineEditor(isGuideline);
+                      setTab(isGuideline ? "guidelines" : "fields");
                       heading.current?.focus();
                     }}
                   >
@@ -1097,7 +1165,10 @@ export function CustomLogicDialog({
               </Button>
               {canUse && (
                 <Button
-                  disabled={!version || version.digest === pin?.digest}
+                  disabled={
+                    !version || version.digest === pin?.digest ||
+                    (!!publishedRows && approvalFor(version)?.status !== "approved")
+                  }
                   onClick={() => {
                     if (version) onUse(version);
                   }}

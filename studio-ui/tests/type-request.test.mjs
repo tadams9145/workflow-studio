@@ -10,7 +10,7 @@ const {
   stdin: {
     contents: `
       export * from "./src/type-request.ts";
-      export { responseError } from "../packages/eva-workflow-client/src/errors.ts";
+      export { responseError } from "../packages/workflow-studio-client/src/errors.ts";
     `,
     resolveDir: root,
     loader: "ts",
@@ -239,4 +239,22 @@ test("a lookup error is shown only while the request form is", () => {
   assert.equal(ui.showLookupError(true, false, "Unable."), "Unable.");
   assert.equal(ui.showLookupError(true, true, "Unable."), "", "not beside an accepted run");
   assert.equal(ui.showLookupError(false, false, "Unable."), "", "not without the right to request");
+});
+
+test("a choice is sent exactly as the type declares it, spaces included", () => {
+  const spaced = [
+    {
+      name: "tier",
+      label: "Tier",
+      kind: "choice",
+      default: " gold ",
+      choices: [{ value: " gold ", label: "Gold" }],
+    },
+    { name: "note", label: "Note", kind: "text", default: "", choices: [] },
+  ];
+  assert.deepEqual(ui.requestBody(spaced, { tier: " gold ", note: " hi " }, "key-0000002").form, {
+    tier: " gold ",
+    note: "hi",
+  });
+  assert.deepEqual(ui.askedValues(spaced, { tier: " gold ", note: " hi " }), { tier: " gold ", note: "hi" });
 });

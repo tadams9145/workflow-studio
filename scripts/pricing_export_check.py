@@ -128,7 +128,7 @@ def main() -> None:
     args = parser.parse_args()
     if not _LOOPBACK.fullmatch(args.origin):
         parser.error("Use an explicit http://127.0.0.1:PORT origin.")
-    sdk = _single(args.artifacts.resolve(), "eva_workflow_sdk-*-py3-none-any.whl")
+    sdk = _single(args.artifacts.resolve(), "workflow_studio_sdk-*-py3-none-any.whl")
     dependencies = sorted(args.wheelhouse.resolve().glob("*.whl"))
     if not dependencies:
         parser.error("The wheelhouse holds no wheels.")
@@ -140,7 +140,7 @@ def main() -> None:
     except (ValueError, TypeError, KeyError):
         parser.error("Supply the developer and reviewer access codes as JSON on standard input.")
 
-    from eva_workflow_sdk import Client, DecisionRequest
+    from workflow_studio_sdk import Client, DecisionRequest
 
     with Client.loopback(args.origin) as client:
         client.sign_in_fixture(developer)

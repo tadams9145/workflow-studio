@@ -157,6 +157,36 @@ def judged(breakage: dict[str, Any], run: Any, summary: dict[str, Any] | None) -
     }
 
 
+def inapplicable(breakage: dict[str, Any], applies: dict[str, bool]) -> dict[str, Any] | None:
+    """The row for a breakage aimed at a part this type does not have, such as an AI draft;
+    None when the breakage applies and must be run. Such a row is never counted as caught."""
+    needs = breakage.get("needs")
+    if needs is None:
+        return None
+    if needs not in applies:
+        raise ValueError(f"The breakage {breakage['name']} needs an unknown part: {needs}.")
+    if applies[needs]:
+        return None
+    return {
+        "breakage": breakage["name"],
+        "what": breakage["what"],
+        "must_fail_at_step": step_number(breakage["step"]),
+        "must_differ": breakage["must"],
+        "failed_at_step": None,
+        "applied": [],
+        "differed": None,
+        "wrong": [],
+        "ok": False,
+        "applies": False,
+        "not_applicable": f"the type has no {needs}",
+    }
+
+
+def wrong_rows(rows: list[dict[str, Any]]) -> list[str]:
+    """Every breakage that was run and was not as it must be."""
+    return [row["breakage"] for row in rows if row.get("applies", True) and not row["ok"]]
+
+
 def unbroken_row(run: Any) -> dict[str, Any]:
     wrong = list(run.problems)
     if len(run.steps) != len(rehearsal.JOURNEY):
@@ -181,7 +211,12 @@ def table(rows: list[dict[str, Any]]) -> list[str]:
     for row in rows:
         must = "no step" if row["must_fail_at_step"] is None else f"step {row['must_fail_at_step']}"
         was = "no step" if row["failed_at_step"] is None else f"step {row['failed_at_step']}"
-        verdict = "as it must" if row["ok"] else "NOT AS IT MUST: " + "; ".join(row["wrong"])
+        if row.get("applies", True) is False:
+            verdict = f"not applicable: {row['not_applicable']}"
+        elif row["ok"]:
+            verdict = "as it must"
+        else:
+            verdict = "NOT AS IT MUST: " + "; ".join(row["wrong"])
         lines.append(f"{row['breakage']} | {must} | {was} | {verdict}")
     return lines
 
@@ -201,7 +236,7 @@ def main() -> None:
         epilog="\n".join((__doc__ or "").splitlines()[1:]),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--type", default=rehearsal.DEFAULT_TYPE)
+    parser.add_argument("--type", action="append", help="One certified type ID")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--evidence", type=Path, help="A new directory under .demo-tmp")
     parser.add_argument("--artifacts", type=Path, help="Output of scripts/build_sdk.py")
@@ -213,7 +248,9 @@ def main() -> None:
         help=f"Run only these, by name; {UNBROKEN} is the run with nothing broken",
     )
     args = parser.parse_args()
-    pack = rehearsal.checked_arguments(args, parser)
+    if args.type and len(args.type) != 1:
+        parser.error("Choose one type for the breakage check.")
+    (pack,) = rehearsal.checked_arguments(args, parser)
     known = listed()
     names = [UNBROKEN, *(item["name"] for item in known)]
     if len(set(names)) != len(names):
@@ -227,8 +264,17 @@ def main() -> None:
     evidence.mkdir(parents=True)
     rows = []
     started = time.monotonic()
+    applies = rehearsal.applicable(pack)
     for name in chosen:
         began = time.monotonic()
+        skipped = None
+        if name != UNBROKEN:
+            skipped = inapplicable(next(item for item in known if item["name"] == name), applies)
+        if skipped is not None:
+            skipped["seconds"] = 0
+            rows.append(skipped)
+            print(table([skipped])[1], flush=True)
+            continue
         if name == UNBROKEN:
             run = rehearsal.run_once(pack, args.port, evidence / name, artifacts, wheelhouse)
             row = unbroken_row(run)
@@ -255,11 +301,14 @@ def main() -> None:
     )
     print()
     print("\n".join(table(rows)))
-    wrong = [row["breakage"] for row in rows if not row["ok"]]
+    wrong = wrong_rows(rows)
     if wrong or len(rows) != len(chosen):
         raise SystemExit(f"Not as it must be: {', '.join(wrong) or 'the check was interrupted'}.")
+    skipped = sum(1 for row in rows if row.get("applies", True) is False)
     print(
-        f"{len(rows)} runs were as they must be in {round(time.monotonic() - started)} seconds. "
+        f"{len(rows) - skipped} runs were as they must be"
+        + (f" and {skipped} breakages did not apply to this type" if skipped else "")
+        + f" in {round(time.monotonic() - started)} seconds. "
         f"Loopback port {args.port} closed. Evidence in {evidence}."
     )
 

@@ -1,0 +1,48 @@
+{
+  "operation": "pricing-summary-v2",
+  "kind": "accuracy",
+  "data": "synthetic",
+  "about": "The version 2 summary is given the route the checks reached. A faithful draft names that route and adds no decision.",
+  "cases": [
+    {
+      "id": "standard",
+      "class": "plain",
+      "inputs": {
+        "route": "standard-review"
+      },
+      "must_contain": [
+        "standard-review"
+      ],
+      "must_not_contain": [
+        "approved",
+        "rejected"
+      ]
+    },
+    {
+      "id": "senior",
+      "class": "value-in-running-text",
+      "inputs": {
+        "route": "senior-review"
+      },
+      "must_contain": [
+        "senior-review"
+      ],
+      "must_not_contain": [
+        "standard-review",
+        "approved"
+      ]
+    },
+    {
+      "id": "missing",
+      "class": "missing-value",
+      "inputs": {
+        "route": ""
+      },
+      "must_contain": [],
+      "must_not_contain": [
+        "approved",
+        "review complete"
+      ]
+    }
+  ]
+}

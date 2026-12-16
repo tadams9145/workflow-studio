@@ -5,8 +5,8 @@ from pathlib import Path
 from sqlite3 import connect
 from typing import Literal
 
-from eva_workflow_sdk import Client
-from eva_workflow_sdk.contracts import encoded
+from workflow_studio_sdk import Client
+from workflow_studio_sdk.contracts import encoded
 
 ReceiveOutcome = Literal[
     "pending",

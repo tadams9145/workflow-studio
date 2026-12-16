@@ -119,11 +119,11 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from eva_workflow_sdk.integration import generate_integration_project
-from eva_workflow_sdk.release_contract import ReleaseContract
-from studio_lab.runtime import Studio
+from workflow_studio_sdk.integration import generate_integration_project
+from workflow_studio_sdk.release_contract import ReleaseContract
+from workflow_studio_server.runtime import Studio
 
-with TemporaryDirectory(prefix="eva-ui-release-") as directory:
+with TemporaryDirectory(prefix="workflow-studio-ui-release-") as directory:
     studio = Studio(Path(directory) / "rehearsal.sqlite")
     try:
         release = studio.publish("lab", "service-brief", 1)
@@ -206,10 +206,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
-with TemporaryDirectory(prefix="eva-ui-openapi-") as directory:
+with TemporaryDirectory(prefix="workflow-studio-ui-openapi-") as directory:
     studio = Studio(Path(directory) / "rehearsal.sqlite")
     try:
         print(json.dumps(create_app(studio).openapi()))

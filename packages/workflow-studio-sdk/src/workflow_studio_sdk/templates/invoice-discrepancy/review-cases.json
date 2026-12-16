@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "exact",
+      "inputs": {
+        "invoice_id": "INV-100"
+      },
+      "exercise": "approve",
+      "expected_fields": {
+        "finding": "exact_match",
+        "route": "standard_review"
+      },
+      "expected_packet_fields": {
+        "finding": "exact_match",
+        "route": "standard_review"
+      }
+    },
+    {
+      "name": "upper-limit",
+      "inputs": {
+        "invoice_id": "INV-101"
+      },
+      "exercise": "approve",
+      "expected_fields": {
+        "finding": "within_tolerance",
+        "route": "standard_review"
+      },
+      "expected_packet_fields": {
+        "finding": "within_tolerance",
+        "route": "standard_review"
+      }
+    },
+    {
+      "name": "lower-limit",
+      "inputs": {
+        "invoice_id": "INV-102"
+      },
+      "exercise": "approve",
+      "expected_fields": {
+        "finding": "within_tolerance",
+        "route": "standard_review"
+      },
+      "expected_packet_fields": {
+        "finding": "within_tolerance",
+        "route": "standard_review"
+      }
+    },
+    {
+      "name": "above-limit",
+      "inputs": {
+        "invoice_id": "INV-103"
+      },
+      "exercise": "reject",
+      "expected_fields": {},
+      "expected_packet_fields": {
+        "finding": "price_variance",
+        "route": "return_to_preparer"
+      }
+    },
+    {
+      "name": "below-limit",
+      "inputs": {
+        "invoice_id": "INV-104"
+      },
+      "exercise": "reject",
+      "expected_fields": {},
+      "expected_packet_fields": {
+        "finding": "price_variance",
+        "route": "return_to_preparer"
+      }
+    },
+    {
+      "name": "over-order",
+      "inputs": {
+        "invoice_id": "INV-105"
+      },
+      "exercise": "reject",
+      "expected_fields": {},
+      "expected_packet_fields": {
+        "finding": "excess_quantity",
+        "route": "return_to_preparer"
+      }
+    },
+    {
+      "name": "over-receipt",
+      "inputs": {
+        "invoice_id": "INV-106"
+      },
+      "exercise": "reject",
+      "expected_fields": {},
+      "expected_packet_fields": {
+        "finding": "excess_quantity",
+        "route": "return_to_preparer"
+      }
+    },
+    {
+      "name": "missing-receipt",
+      "inputs": {
+        "invoice_id": "INV-107"
+      },
+      "exercise": "reject",
+      "expected_fields": {},
+      "expected_packet_fields": {
+        "finding": "missing_receipt",
+        "route": "return_to_preparer"
+      }
+    },
+    {
+      "name": "second-department",
+      "inputs": {
+        "invoice_id": "INV-108"
+      },
+      "exercise": "approve",
+      "expected_fields": {
+        "finding": "exact_match",
+        "route": "standard_review"
+      },
+      "expected_packet_fields": {
+        "finding": "exact_match",
+        "route": "standard_review"
+      }
+    },
+    {
+      "name": "inside-limit",
+      "inputs": {
+        "invoice_id": "INV-109"
+      },
+      "exercise": "approve",
+      "expected_fields": {
+        "finding": "within_tolerance",
+        "route": "standard_review"
+      },
+      "expected_packet_fields": {
+        "finding": "within_tolerance",
+        "route": "standard_review"
+      }
+    }
+  ]
+}

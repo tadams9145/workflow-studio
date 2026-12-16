@@ -1,0 +1,42 @@
+{
+  "note": "Kept findings by file and rule, and the recorded test counts. Findings may only shrink, and the gate holds them to accepted history as well. A count's floor is what was recorded less the tests a lane removed under the plan's exceptions (08-SECURITY-AND-TESTS.md section 2); tests a lane adds raise the count above it.",
+  "counts": {
+    "pytest": {
+      "recorded": {
+        "passed": 3746,
+        "skipped": 2
+      },
+      "removed": [
+        {
+          "lane": "6B",
+          "file": "studio_tests/test_frontend_audit.py",
+          "passed": 3,
+          "skipped": 2
+        },
+        {
+          "lane": "7A",
+          "file": "tests/ (28 files), six studio_tests files and the cases of removed code in kept files (06-SPECS section 12, steps 2 and 3)",
+          "passed": 698,
+          "skipped": 0
+        }
+      ]
+    },
+    "ui-tests": {
+      "passed": 213,
+      "skipped": 0
+    },
+    "client-tests": {
+      "passed": 1151,
+      "skipped": 0
+    }
+  },
+  "ruff-lint": [],
+  "ruff-format": [
+    {
+      "file": "source-of-truth/history/handoff/AZURE-AND-MODEL.md",
+      "rule": "format",
+      "count": 1
+    }
+  ],
+  "mypy": []
+}

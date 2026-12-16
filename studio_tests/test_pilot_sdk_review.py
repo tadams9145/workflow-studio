@@ -3,8 +3,8 @@
 from types import SimpleNamespace
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest, StudioRequestError
-from eva_workflow_sdk.contracts import digest
+from workflow_studio_sdk import Client, DecisionRequest, StudioRequestError
+from workflow_studio_sdk.contracts import digest
 
 RUN = "run_" + "a" * 24
 RELEASE = "rel_" + "b" * 24

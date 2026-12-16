@@ -7,9 +7,9 @@ from contextlib import ExitStack
 from datetime import timedelta
 
 import pytest
+from workflow_studio_server import finance, freshness, pricing_demo
+from workflow_studio_server.finance_models import CaseUpdate
 
-from studio_lab import finance, freshness, pricing_demo
-from studio_lab.finance_models import CaseUpdate
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.test_release_suspension import (
     START,
@@ -213,9 +213,13 @@ def test_single_status_uses_the_review_route_access(tmp_path):
         refused = outsider.get(f"/api/review-status/{priced}")
         assert refused.status_code == 403
         assert priced not in {e["review_id"] for e in outsider.get("/api/review-status").json()}
-        assert supplier_review in {
+        # A read-only outsider may not read the supplier packet (ID-14), so its status goes
+        # with it; the run itself still opens without its content.
+        assert supplier_review not in {
             e["review_id"] for e in outsider.get("/api/review-status").json()
         }
+        withheld = outsider.get(f"/api/review-status/{supplier_review}")
+        assert (withheld.status_code, withheld.json()["code"]) == (403, "content_not_permitted")
         nobody = stack.enter_context(type(space["reviewer"].http)(app))
         token, _ = app.state.sessions.mint("lab", "nobody")
         nobody.cookies.set("studio_session", token)

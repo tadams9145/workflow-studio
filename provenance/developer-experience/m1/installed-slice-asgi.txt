@@ -1,3 +1,0 @@
-usage: dx_consumer_package_check.py [-h] --artifacts ARTIFACTS --version
-                                    VERSION (--port PORT | --asgi)
-dx_consumer_package_check.py: error: argument --asgi: not allowed with argument --port

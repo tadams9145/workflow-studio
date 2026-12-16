@@ -1,0 +1,79 @@
+"""Submit request IDs supplied by an upstream application."""
+
+import argparse
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+from workflow_studio_sdk import Client, StudioRequestError
+from store import Store
+from worker import execute, verify_lock
+from workflow import bind
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--origin", required=True)
+    parser.add_argument("--database", type=Path, required=True)
+    parser.add_argument("--id-field", default="@ID_FIELD@")
+    parser.add_argument("--caller", required=True, help="Stable non-secret application identity")
+    parser.add_argument("--event-id", help="Upstream event for a distinct resubmission")
+    parser.add_argument(
+        "--input", type=Path, default=Path(__file__).with_name("example-input.json")
+    )
+    parser.add_argument("--allow-insecure-loopback", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("request_ids", nargs="+")
+    args = parser.parse_args()
+    if not args.caller or (
+        args.event_id is not None and (not args.event_id or len(args.request_ids) != 1)
+    ):
+        parser.error("Use one caller and one request per explicit event ID.")
+    verify_lock()
+    token = sys.stdin.readline(16387).strip()
+    defaults = json.loads(args.input.read_text(encoding="utf-8"))
+    if not token or len(token) > 16384 or not isinstance(defaults, dict):
+        parser.error("Supply an application access token and a JSON input object.")
+    if args.id_field not in defaults or not isinstance(defaults[args.id_field], str):
+        parser.error("Choose a string request ID field in the input object.")
+
+    with Client.application(
+        args.origin, lambda: token, allow_insecure_loopback=args.allow_insecure_loopback
+    ) as client:
+        workflow = bind(client)
+        requests = [
+            workflow.validate_inputs({**defaults, args.id_field: record_id})
+            for record_id in args.request_ids
+        ]
+        store = Store(args.database, environment=args.origin, caller=args.caller)
+        try:
+            for record_id, inputs in zip(args.request_ids, requests, strict=True):
+                event = json.dumps(
+                    ["event", args.event_id] if args.event_id else [args.id_field, record_id],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                key = store.request_key(event)
+                result = execute(
+                    workflow,
+                    store,
+                    "submit",
+                    key,
+                    inputs,
+                    event=event,
+                    lookup=client.get_request_status,
+                )
+                print(json.dumps(result), flush=True)
+        finally:
+            store.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except StudioRequestError as error:
+        print(json.dumps({"error": error.code, "outcome": error.outcome}), file=sys.stderr)
+        raise SystemExit(1) from None
+    except (OSError, sqlite3.Error, ValueError):
+        print("The caller could not read or submit its request IDs.", file=sys.stderr)
+        raise SystemExit(1) from None

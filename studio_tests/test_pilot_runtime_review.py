@@ -4,11 +4,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from eva_workflow_sdk import DecisionRequest, ReviewRecord
+from workflow_studio_sdk import DecisionRequest, ReviewRecord
+from workflow_studio_server import reviews
+from workflow_studio_server.fixtures import review_template
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import reviews
-from studio_lab.fixtures import review_template
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import publish_active
 
 

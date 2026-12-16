@@ -3,13 +3,13 @@
 from pathlib import Path
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest, StudioRequestError
-from eva_workflow_sdk.contracts import digest
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest, StudioRequestError
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
 from examples.custom_logic.fixtures import result, support, support_input, workflow
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import publish_active
 
 AUTHOR = "fictional-custom-logic-author"

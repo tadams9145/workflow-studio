@@ -1,9 +1,0 @@
-{
-  "build_manifest_files": 28,
-  "preserved_files": 184,
-  "differences": [],
-  "studio_tests_passed": 250,
-  "run_renderer_states_passed": 8,
-  "live_redesign_browser_acceptance": "not_run",
-  "reason": "agent session blocks loopback; foreground test command prepared"
-}

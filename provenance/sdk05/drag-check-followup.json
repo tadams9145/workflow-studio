@@ -1,9 +1,0 @@
-{
-  "user_report": "provenance/automated-acceptance/20261112T163958Z-a47a011c/report.json",
-  "failure": "drag displacement assertion counted pointer activation threshold as travel",
-  "change": "Measure travel from activated drag position, assert release stability separately, retain geometry diagnostics on failure",
-  "ui_or_sdk_changed": false,
-  "offline_canvas_cases_passed": 11,
-  "browser_corrected_assertion": "not_run_due_to_agent_Chrome_launch_failure",
-  "agent_report": "provenance/automated-acceptance/20261112T164147Z-18b3bc54/report.json"
-}

@@ -1,9 +1,0 @@
-{
-  "loopback_http": "blocked",
-  "observed_error": "EPERM / PermissionError errno 1 binding an unused loopback listener",
-  "attempts": ["Legacy installed SDK exact-snippet stage", "Direct exact-snippet diagnosis", "Consumer owner unused-port probe"],
-  "affected_checks": ["installed HTTP worker entrypoints", "existing aggregate browser acceptance", "live browser inspection of a new isolated server"],
-  "alternative": "Installed artifacts in disposable external projects with explicit injected transports into a TestClient API host; reported separately from HTTP",
-  "existing_services": "untouched",
-  "human_usability": "unmeasured"
-}

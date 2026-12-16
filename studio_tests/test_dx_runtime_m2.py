@@ -1,21 +1,19 @@
 """Audit the actual HTTP schema and run deterministic fault cases without a listener."""
 
-import shutil
-
 import pytest
-from eva_workflow_sdk import WorkflowBundle
-from eva_workflow_sdk.bundles import Scenario
-from eva_workflow_sdk.contracts import Binding, Edge, Operation, encoded, json_schema
-from eva_workflow_sdk.release_contract import ReleaseContract
-from eva_workflow_sdk.testkit import ReviewSuite
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import WorkflowBundle
+from workflow_studio_sdk.bundles import Scenario
+from workflow_studio_sdk.contracts import Binding, Edge, Operation, encoded, json_schema
+from workflow_studio_sdk.release_contract import ReleaseContract
+from workflow_studio_sdk.testkit import ReviewSuite
+from workflow_studio_server import __version__
+from workflow_studio_server.api import create_app
+from workflow_studio_server.developer_tools import run_rehearsal
+from workflow_studio_server.fixtures import operations, review_template, template
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import __version__
-from studio_lab.api import create_app
-from studio_lab.developer_tools import run_rehearsal
-from studio_lab.fixtures import operations, review_template, template
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 
@@ -30,12 +28,21 @@ def workspace(tmp_path):
         studio.close()
 
 
+# The routes that deliver one file's bytes rather than JSON.
+BINARY_DOWNLOADS = {
+    ("GET", "/api/reviews/{review_id}/attachments/{attachment_id}"),
+    ("GET", "/api/pricing-review/v2/runs/{run_id}/attachments/{attachment_id}"),
+}
+
+
 def test_openapi_audit_covers_every_public_operation_and_validates_body_examples(workspace):
     studio, app, client = workspace
+    # The API reference is declared `read`, so a reader signs in for it, as for any route.
+    enroll_test_principal(client, "author")
     before = studio.db.total_changes
     schema = client.get("/api/openapi.json").json()
     assert schema == app.openapi()
-    audit = schema["x-eva-schema-audit"]
+    audit = schema["x-workflow-studio-schema-audit"]
     assert audit["schema_version"] == 1
     rows = {(item["method"], item["path"]): item for item in audit["operations"]}
     routes = {
@@ -51,10 +58,18 @@ def test_openapi_audit_covers_every_public_operation_and_validates_body_examples
         operation = schema["paths"][path][method.lower()]
         row = rows[method, path]
         status = str(route.status_code or 200)
-        response = operation["responses"][status]["content"]["application/json"]["schema"]
-        if response.get("type") == "array":
-            response = response["items"]
-        assert response["$ref"].startswith("#/components/schemas/")
+        content = operation["responses"][status]["content"]
+        if (method, path) in BINARY_DOWNLOADS:
+            assert content == {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"},
+                }
+            }
+        else:
+            response = content["application/json"]["schema"]
+            if response.get("type") == "array":
+                response = response["items"]
+            assert response["$ref"].startswith("#/components/schemas/")
         assert ("security" in operation) == (path != "/api/session")
         if route.body_field is not None:
             request = operation["requestBody"]["content"]["application/json"]
@@ -80,14 +95,10 @@ def test_capabilities_use_current_read_permission_and_match_openapi_example(work
         "mode": "offline",
         "workflow_schema_versions": [1, 2, 3, 4],
         "release_contract_versions": [1, 2],
-        "logic_languages": ["eva.logic/1"],
-        "logic_evaluators": ["eva.eval/1"],
+        "logic_languages": ["workflow-studio.logic/1"],
+        "logic_evaluators": ["workflow-studio.eval/1"],
         "logic_profiles": ["bounded/1"],
         "logic_source_formats": ["csv_table", "json_table", "spreadsheet_formula"],
-        "logic_proposal_providers": ["offline-fixture/1"],
-        "logic_extension_kinds": ["synthetic_service"]
-        + (["wasm_i32"] if shutil.which("node") else []),
-        "logic_child_calls": True,
         "event_envelope_versions": [1],
     }
     example = app.openapi()["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]

@@ -1,2 +1,0 @@
-PASS hash route formats and rejected addresses
-Browser checks require the Studio loopback origin and --launch or an authorized Chromium CDP loopback endpoint.

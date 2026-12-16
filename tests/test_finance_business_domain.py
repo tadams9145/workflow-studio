@@ -6,11 +6,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import Workflow, WorkflowBundle, validate
-from eva_workflow_sdk.contracts import check_payload, digest
-
-from examples.finance_review.business import make_bundle
-from studio_lab.finance_domain import (
+from workflow_studio_sdk import Workflow, WorkflowBundle, validate
+from workflow_studio_sdk.contracts import check_payload, digest
+from workflow_studio_server.finance_domain import (
     EVALUATOR_DIGEST,
     POLICY_DIGEST,
     FinanceDomainError,
@@ -24,6 +22,8 @@ from studio_lab.finance_domain import (
     validate_freshness,
     workflow_execution_digest,
 )
+
+from examples.finance_review.business import make_bundle
 
 _SOURCE_TIME = "2026-11-16T12:00:00Z"
 _BASE_DOCUMENT = (
@@ -376,7 +376,13 @@ def test_checked_bundle_preserves_exact_review_binding_and_artifact_pins() -> No
     assert validate(spec, operations) == []
     assert operation_digests() == {op_id: digest(op) for op_id, op in operations.items()}
     assert (
-        EVALUATOR_DIGEST == sha256((root / "studio_lab/finance_domain.py").read_bytes()).hexdigest()
+        EVALUATOR_DIGEST
+        == sha256(
+            (
+                root
+                / "packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py"
+            ).read_bytes()
+        ).hexdigest()
     )
     assert {(edge.source, edge.port, edge.target) for edge in spec.edges} == {
         ("opa", "yes", "opa-in-flight"),

@@ -5,16 +5,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import ReleaseContract, WorkflowBundle
-from eva_workflow_sdk.contracts import ReleaseMaterial, ReleaseRecord, digest
+from workflow_studio_sdk import ReleaseContract, WorkflowBundle
+from workflow_studio_sdk.contracts import ReleaseMaterial, ReleaseRecord, digest
+from workflow_studio_server import finance_domain, fixtures, pricing_demo
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import finance_domain, fixtures, pricing_demo
 
 ROOT = Path(__file__).resolve().parents[1]
 SEARCHED = (
     "examples",
-    "packages/eva-workflow-sdk/src/eva_workflow_sdk/templates",
+    "packages/workflow-studio-sdk/src/workflow_studio_sdk/templates",
     "studio_tests",
     "qualification",
 )
@@ -28,9 +28,9 @@ KNOWN = {
     "examples/service_brief.bundle.json",
     "examples/supplier_approval/workflow.bundle.json",
     "examples/supplier_review/workflow.bundle.json",
-    "packages/eva-workflow-sdk/src/eva_workflow_sdk/templates/human-review/branch-workflow.bundle.json",
-    "packages/eva-workflow-sdk/src/eva_workflow_sdk/templates/human-review/workflow.bundle.json",
-    "packages/eva-workflow-sdk/src/eva_workflow_sdk/templates/pricing-review/workflow.bundle.json",
+    "packages/workflow-studio-sdk/src/workflow_studio_sdk/templates/human-review/branch-workflow.bundle.json",
+    "packages/workflow-studio-sdk/src/workflow_studio_sdk/templates/human-review/workflow.bundle.json",
+    "packages/workflow-studio-sdk/src/workflow_studio_sdk/templates/pricing-review/workflow.bundle.json",
 }
 _RELEASE = {"id", "workflow_id", "version", "digest", "material", "created_at"}
 
@@ -38,7 +38,7 @@ _RELEASE = {"id", "workflow_id", "version", "digest", "material", "created_at"}
 def _kind(value: Any) -> str | None:
     if not isinstance(value, dict):
         return None
-    if value.get("format") == "eva.workflow.bundle" and isinstance(value.get("content"), dict):
+    if value.get("format") == "workflow-studio.bundle" and isinstance(value.get("content"), dict):
         return "bundle"
     release = value.get("release")
     if isinstance(release, dict) and _RELEASE <= set(release):

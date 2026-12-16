@@ -149,8 +149,8 @@ def rule_definition() -> dict[str, Any]:
         "id": RULE_ID,
         "label": "Demo ACR machine price comparison",
         "description": "Fictional demo-machine-v1 comparison for one DEMO/USD/each machine price line.",
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": [
             {"name": "opa_status", "type": "string", "enum": ["none", "in_flight"]},

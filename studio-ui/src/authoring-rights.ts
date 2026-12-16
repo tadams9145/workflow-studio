@@ -61,15 +61,17 @@ export function isCertifiedDraft(
  */
 export function authoringRights(
   permissions: readonly string[],
-  workflow: { certified: boolean } | null,
+  workflow: { certified: boolean; surface?: string } | null,
 ): AuthoringRights {
   const author = permissions.includes("author");
   const anyType = permissions.includes("author_uncertified");
   const allowedType = anyType || !workflow || workflow.certified;
+  // Unsaved drafts have no origin yet. The server marks historical drafts unresolved.
+  const editable = workflow?.surface === undefined || workflow.surface === "canvas";
   return {
-    canAuthor: author && allowedType,
+    canAuthor: author && allowedType && editable,
     certifiedOnly: author && !allowedType,
-    canPublish: permissions.includes("publish") && allowedType,
+    canPublish: permissions.includes("publish") && allowedType && editable,
     canStart: author,
     // A draft started with `author_uncertified` alone could not be edited.
     offersBlank: author && anyType,

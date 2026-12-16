@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "ties-by-product-key",
+      "inputs": {
+        "report_date": "2026-03-03"
+      },
+      "exercise": "approve",
+      "expected_fields": {
+        "route": "ready_to_issue",
+        "benchmark_check": "matches",
+        "reconciliation": "balanced",
+        "withheld_check": "none"
+      }
+    },
+    {
+      "name": "mapping-on-report-date",
+      "inputs": {
+        "report_date": "2026-03-04"
+      },
+      "exercise": "approve",
+      "expected_fields": {
+        "route": "ready_to_issue",
+        "benchmark_check": "matches",
+        "reconciliation": "balanced",
+        "withheld_check": "none"
+      }
+    },
+    {
+      "name": "withheld-values-accepted",
+      "inputs": {
+        "report_date": "2026-03-05"
+      },
+      "exercise": "approve",
+      "expected_fields": {
+        "route": "check_findings",
+        "benchmark_check": "matches",
+        "reconciliation": "withheld_values",
+        "withheld_check": "missing_and_masked"
+      }
+    },
+    {
+      "name": "benchmark-differs",
+      "inputs": {
+        "report_date": "2026-03-06"
+      },
+      "exercise": "reject",
+      "expected_fields": {}
+    }
+  ]
+}

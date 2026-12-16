@@ -3,15 +3,15 @@
 from io import BytesIO
 
 import pytest
-from eva_workflow_sdk import ReleaseContract, Workflow, WorkflowBundle
-from eva_workflow_sdk.consumer_lock import load_consumer_lock
-from eva_workflow_sdk.contracts import ReleaseMaterial, ReleaseRecord, digest, encoded
-from eva_workflow_sdk.logic_contract import validate_case_batch, validate_definition_shape
+from workflow_studio_sdk import ReleaseContract, Workflow, WorkflowBundle
+from workflow_studio_sdk.consumer_lock import load_consumer_lock
+from workflow_studio_sdk.contracts import ReleaseMaterial, ReleaseRecord, digest, encoded
+from workflow_studio_sdk.logic_contract import validate_case_batch, validate_definition_shape
+from workflow_studio_server.logic_engine import evaluate_definition, parse_expression
+from workflow_studio_server.server import _BodyError, _request_body
+from workflow_studio_server.strict_json import check_depth
 
 from scripts.verify_logic_limits import KIB, MIB, logic_definition, workflow_spec
-from studio_lab.logic_engine import evaluate_definition, parse_expression
-from studio_lab.server import _BodyError, _request_body
-from studio_lab.strict_json import check_depth
 
 
 def test_loopback_defers_body_reads_until_framing_is_accepted():
@@ -170,80 +170,40 @@ def release_record(workflow, version):
 
 
 @pytest.fixture(scope="module")
-def aggregate():
-    full = [frozen_rule(f"full-{i}", 256 * KIB) for i in range(31)]
-    first = release_record(Workflow.model_validate(workflow_spec("first", full[:16])), 1)
-
-    def parent(last_size):
-        second_rule = frozen_rule("variable", last_size)
-        second = release_record(
-            Workflow.model_validate(workflow_spec("second", [*full[16:], second_rule])), 2
-        )
-        children = [first, second]
-        nodes = [
-            {
-                "id": f"step-{i}",
-                "kind": "subworkflow",
-                "label": "Call",
-                "child": {"release_id": child.id, "release_digest": child.digest},
-            }
-            for i, child in enumerate(children)
-        ]
-        nodes.append(
-            {
-                "id": "end",
-                "kind": "publish",
-                "label": "Publish",
-                "bindings": {"answer": {"source": "step-1", "field": "answer"}},
-            }
-        )
-        return Workflow.model_validate(
-            {
-                "id": "parent",
-                "name": "Aggregate capacity check",
-                "schema_version": 4,
-                "inputs": [],
-                "example_input": {},
-                "nodes": nodes,
-                "logic_definitions": {},
-                "child_releases": {item.digest: item.model_dump() for item in children},
-                "edges": [
-                    {"source": "step-0", "target": "step-1"},
-                    {"source": "step-1", "target": "end"},
-                ],
-            }
-        )
-
-    return parent
+def largest():
+    """The most one workflow can hold: 19 rules at the size limit and a publish block fill the
+    20 blocks. No workflow embeds another (BU-06), so no artifact carries more rules."""
+    rules = [frozen_rule(f"full-{i}", 256 * KIB) for i in range(19)]
+    return Workflow.model_validate(workflow_spec("largest", rules))
 
 
-def test_bundle_canonical_artifact_at_and_over(aggregate):
-    initial_size = 225 * KIB
-    base = WorkflowBundle.build(aggregate(initial_size), [])
-    size_at_limit = initial_size + (8 * MIB - len(base.dumps()))
-    accepted = WorkflowBundle.build(aggregate(size_at_limit), [])
-    assert len(accepted.dumps().encode()) == 8 * MIB
-    assert WorkflowBundle.load(accepted.dumps()).digest == accepted.digest
-    with pytest.raises(ValueError, match="Bundle is too large"):
-        WorkflowBundle.build(aggregate(size_at_limit + 1), [])
+def padded(text, size):
+    """The same document with spaces before its closing brace, at exactly ``size`` bytes."""
+    return text[:-1] + b" " * (size - len(text)) + b"}"
 
 
-def test_release_contract_canonical_artifact_and_manifest_at_and_over(aggregate):
-    initial_size = 225 * KIB
+def test_bundle_canonical_artifact_at_and_over(largest):
+    bundle = WorkflowBundle.build(largest, [])
+    text = bundle.dumps().encode()
+    # The canonical form of the largest workflow stays under the ceiling; the ceiling holds for
+    # any text that is loaded.
+    assert len(text) < 8 * MIB
+    assert WorkflowBundle.load(padded(text, 8 * MIB)).digest == bundle.digest
+    with pytest.raises(ValueError, match="Invalid workflow bundle"):
+        WorkflowBundle.load(padded(text, 8 * MIB + 1))
 
-    def release(last_size):
-        return ReleaseContract(schema_version=2, release=release_record(aggregate(last_size), 3))
 
-    base = release(initial_size)
-    size_at_limit = initial_size + (8 * MIB - len(base.dumps()))
-    accepted = release(size_at_limit)
-    assert len(accepted.dumps().encode()) == 8 * MIB
-    assert ReleaseContract.load(accepted.dumps()).release.digest == accepted.release.digest
-    with pytest.raises(ValueError, match="Release contract is too large"):
-        release(size_at_limit + 1)
+def test_release_contract_canonical_artifact_and_manifest_at_and_over(largest):
+    accepted = ReleaseContract(schema_version=2, release=release_record(largest, 3))
+    text = accepted.dumps().encode()
+    assert len(text) < 8 * MIB
+    loaded = ReleaseContract.load(padded(text, 8 * MIB))
+    assert loaded.release.digest == accepted.release.digest
+    with pytest.raises(ValueError, match="Invalid release contract"):
+        ReleaseContract.load(padded(text, 8 * MIB + 1))
 
     manifest = accepted.manifest("0.10.0")
-    assert len(manifest["logic_digests"]) == 32
+    assert len(manifest["logic_digests"]) == 19
     maximum = encoded(manifest).ljust(256 * KIB)
     assert load_consumer_lock(maximum) == manifest
     with pytest.raises(ValueError, match="Invalid consumer lock manifest"):

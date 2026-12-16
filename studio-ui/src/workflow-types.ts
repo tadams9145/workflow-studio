@@ -77,9 +77,49 @@ export async function readTypeCatalog(api: TypesApi): Promise<TypeCatalog> {
   return { offered, types: [] };
 }
 
-/** Reads one offered type's full record. */
-export function readTypeDetail(api: TypesApi, typeId: string): Promise<WorkflowType> {
-  return api<WorkflowType>(`/workflow-types/${encodeURIComponent(typeId)}`);
+/**
+ * How screens name an offered type: its ID for the type's default (earliest) version, and
+ * `id@version` for a later version offered beside it, such as `pricing-review@2`. A key with
+ * no version always reads the default version, so existing names keep their meaning.
+ */
+export function typeKey(item: OfferedType, offered: OfferedType[]): string {
+  const earlier = offered.some(
+    (other) => other.id === item.id && other.version < item.version,
+  );
+  return earlier ? `${item.id}@${item.version}` : item.id;
+}
+
+/** The key of a type whose full record was read, or undefined when it is no longer offered. */
+export function keyOfType(
+  type: WorkflowType,
+  offered: OfferedType[],
+): string | undefined {
+  const item = offered.find((candidate) => samePin(candidate.pin, type.pin));
+  return item ? typeKey(item, offered) : undefined;
+}
+
+/** The type ID and, for a later version, the version a key names. */
+export function parseTypeKey(key: string): { id: string; version?: number } {
+  const at = key.lastIndexOf("@");
+  if (at <= 0) return { id: key };
+  const version = Number(key.slice(at + 1));
+  return Number.isInteger(version) && version > 0
+    ? { id: key.slice(0, at), version }
+    : { id: key };
+}
+
+function typePath(key: string, suffix = ""): string {
+  const { id, version } = parseTypeKey(key);
+  const query = version === undefined ? "" : `?version=${version}`;
+  return `/workflow-types/${encodeURIComponent(id)}${suffix}${query}`;
+}
+
+/** Reads one offered type's full record, by its key. */
+export function readTypeDetail(
+  api: TypesApi,
+  typeId: string,
+): Promise<WorkflowType> {
+  return api<WorkflowType>(typePath(typeId));
 }
 
 const PRICING_WORKFLOW_ID = "finance-acr-demo-v1";
@@ -114,17 +154,22 @@ export function neededType(
 ): string | undefined {
   if (!catalog || !spec) return undefined;
   const pin = pinOf(spec);
-  if (pin) return catalog.offered.find((item) => samePin(item.pin, pin))?.id;
-  return catalog.offered.find(
-    (item) => item.workflow_id !== null && item.workflow_id === spec.id,
-  )?.id;
+  const keyed = (item: OfferedType | undefined) =>
+    item ? typeKey(item, catalog.offered) : undefined;
+  if (pin) return keyed(catalog.offered.find((item) => samePin(item.pin, pin)));
+  return keyed(
+    catalog.offered.find(
+      (item) => item.workflow_id !== null && item.workflow_id === spec.id,
+    ),
+  );
 }
 
 /** The types the New workflow dialog lists beside the pricing review's own entry. */
 export function dialogTypes(catalog: TypeCatalog | null): string[] {
-  return (catalog?.offered ?? [])
+  const offered = catalog?.offered ?? [];
+  return offered
     .filter((item) => item.workflow_id !== PRICING_WORKFLOW_ID)
-    .map((item) => item.id);
+    .map((item) => typeKey(item, offered));
 }
 
 /** The offered type a draft belongs to: the one its pin names exactly, or the one reserving its ID. */
@@ -136,7 +181,13 @@ export function draftType(
   const pin = pinOf(spec);
   if (pin) return catalog.types.find((item) => samePin(item.pin, pin));
   const id = neededType(catalog, spec);
-  return catalog.types.find((item) => item.definition.id === id);
+  const named = id === undefined ? undefined : parseTypeKey(id);
+  return catalog.types.find(
+    (item) =>
+      item.definition.id === named?.id &&
+      (named.version === undefined ||
+        item.definition.version === named.version),
+  );
 }
 
 /** Creates a draft of one type with its pin and starting cases. */
@@ -145,11 +196,7 @@ export function createTypedDraft(
   typeId: string,
   body: { id: string; name: string; optional: string[] },
 ): Promise<Draft> {
-  return api<Draft>(
-    `/workflow-types/${encodeURIComponent(typeId)}/workflows`,
-    "POST",
-    body,
-  );
+  return api<Draft>(typePath(typeId, "/workflows"), "POST", body);
 }
 
 /**
@@ -180,7 +227,13 @@ export function startTypeRead(
   number: number,
 ): TypeReads {
   if (state.identity !== identity)
-    return { identity, latest: number, status: "loading", catalog: null, failed: [] };
+    return {
+      identity,
+      latest: number,
+      status: "loading",
+      catalog: null,
+      failed: [],
+    };
   // While the types are read again, what was read stays on screen.
   return {
     ...state,
@@ -203,7 +256,7 @@ export function finishTypeRead(
   const kept = [
     ...given,
     ...(state.catalog?.types ?? []).filter(
-      (type) => !given.some((item) => item.definition.id === type.definition.id),
+      (type) => !given.some((item) => samePin(item.pin, type.pin)),
     ),
   ].filter((type) => offered.some((item) => samePin(item.pin, type.pin)));
   return {
@@ -218,7 +271,12 @@ export function finishTypeRead(
  * True when a record read while list read `number` was the latest may still be used: that list
  * is still the latest, it has been read, and it offers exactly the record's pin.
  */
-function recordCurrent(state: TypeReads, identity: string, number: number, pin?: TypePin) {
+function recordCurrent(
+  state: TypeReads,
+  identity: string,
+  number: number,
+  pin?: TypePin,
+) {
   if (state.identity !== identity || state.latest !== number) return false;
   if (state.status !== "read" || !state.catalog) return false;
   return !pin || state.catalog.offered.some((item) => samePin(item.pin, pin));
@@ -231,9 +289,10 @@ export function addTypeDetail(
   number: number,
   type: WorkflowType,
 ): TypeReads {
-  if (!recordCurrent(state, identity, number, type.pin) || !state.catalog) return state;
+  if (!recordCurrent(state, identity, number, type.pin) || !state.catalog)
+    return state;
   const types = [
-    ...state.catalog.types.filter((item) => item.definition.id !== type.definition.id),
+    ...state.catalog.types.filter((item) => !samePin(item.pin, type.pin)),
     type,
   ];
   return { ...state, catalog: { ...state.catalog, types } };
@@ -246,13 +305,18 @@ export function failTypeDetail(
   number: number,
   typeId: string,
 ): TypeReads {
-  if (!recordCurrent(state, identity, number) || state.failed.includes(typeId)) return state;
-  if (!state.catalog?.offered.some((item) => item.id === typeId)) return state;
+  if (!recordCurrent(state, identity, number) || state.failed.includes(typeId))
+    return state;
+  const offered = state.catalog?.offered ?? [];
+  if (!offered.some((item) => typeKey(item, offered) === typeId)) return state;
   return { ...state, failed: [...state.failed, typeId] };
 }
 
 /** The types read for this identity, or null when none have been. */
-export function catalogFor(state: TypeReads, identity: string): TypeCatalog | null {
+export function catalogFor(
+  state: TypeReads,
+  identity: string,
+): TypeCatalog | null {
   return state.identity === identity ? state.catalog : null;
 }
 

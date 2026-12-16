@@ -1,9 +1,0 @@
-{
-  "loopback_attempt": {"port":8805,"host":"127.0.0.1","result":"PermissionError: [Errno 1] Operation not permitted","server_started":false},
-  "default_uv_cache_attempt": {"result":"failed to open ~/.cache/uv/sdists-v9/.git: Operation not permitted"},
-  "fallback":"Writable temporary cache, installed wheel with dependencies copied from existing environment, npm-installed tarball, JSON-lines caller transport to in-process public API",
-  "elevation_attempted":false,
-  "ports_8805_8806_listening_after":false,
-  "existing_databases_used":false,
-  "operating_system_persistence_created":false
-}

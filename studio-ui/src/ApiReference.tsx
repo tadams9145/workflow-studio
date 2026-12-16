@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { pageGate } from "./request-gate";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { GuideLinks } from "./GuideLinks";
 import {
   readApiReference,
   searchApiReference,
@@ -65,16 +66,46 @@ function Endpoint({ operation }: { operation: ApiOperation }) {
   );
 }
 
+// How long typing must pause before the list and its count follow the search. A screen reader
+// echoes each typed character and drops a live update that arrives while it is still speaking
+// (Orca flushes its queue on the next keystroke), so the count changes once, after the pause.
+const SEARCH_SETTLE_MS = 500;
+
+// The search as it is shown once typing pauses; an emptied search (Clear) applies at once.
+function useSettledQuery(query: string): string {
+  const [settled, setSettled] = useState(query);
+  useEffect(() => {
+    if (!query) {
+      setSettled("");
+      return;
+    }
+    const timer = setTimeout(() => setSettled(query), SEARCH_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+  return settled;
+}
+
+// The reference and, beside it, the links to the guides.
 export function ApiReference({ active }: { active: boolean }) {
+  return (
+    <>
+      <ApiReferenceCard active={active} />
+      <GuideLinks />
+    </>
+  );
+}
+
+function ApiReferenceCard({ active }: { active: boolean }) {
   const [open, setOpen] = useState(false);
   const [operations, setOperations] = useState<ApiOperation[]>();
   const [failure, setFailure] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
+  const settledQuery = useSettledQuery(query);
   const searchRef = useRef<HTMLInputElement>(null);
   const retryRef = useRef<HTMLButtonElement>(null);
   const retryFocus = useRef(false);
-  const results = searchApiReference(operations ?? [], query);
+  const results = searchApiReference(operations ?? [], settledQuery);
   useEffect(() => {
     if (!active || !open || operations) return;
     const controller = new AbortController();
@@ -137,7 +168,8 @@ export function ApiReference({ active }: { active: boolean }) {
           target="_blank"
           rel="noopener"
         >
-          Open standalone reference{" "}
+          Open standalone reference
+          <span className="sr-only"> (opens in a new tab)</span>{" "}
           <ArrowUpRight size={15} aria-hidden="true" />
         </a>
       </div>
@@ -186,7 +218,11 @@ export function ApiReference({ active }: { active: boolean }) {
                   </button>
                 )}
               </div>
-              <p role="status" className="section-description">
+              <p
+                role="status"
+                aria-atomic="true"
+                className="section-description"
+              >
                 {results.length
                   ? `${results.length} of ${operations.length} endpoints`
                   : "No endpoints match your search."}

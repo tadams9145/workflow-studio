@@ -1,6 +1,6 @@
-import { canonicalJson } from "../../packages/eva-workflow-client/src/canonical";
-import { validateReleaseLock } from "../../packages/eva-workflow-client/src/release-compatibility";
-import { parseReleaseContract } from "../../packages/eva-workflow-client/src/release-contract";
+import { canonicalJson } from "../../packages/workflow-studio-client/src/canonical";
+import { validateReleaseLock } from "../../packages/workflow-studio-client/src/release-compatibility";
+import { parseReleaseContract } from "../../packages/workflow-studio-client/src/release-contract";
 import type { Release } from "./types";
 
 export type IntegrationProject = {

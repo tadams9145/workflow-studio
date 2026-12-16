@@ -1,0 +1,81 @@
+# The mock source's own image, in the release's build job: built once from 9A's recipe, qualified,
+# listed, scanned, pushed by digest to DEVELOPMENT's registry, bound and signed (05-PLAN.md lane
+# 9A; PC-13, PC-16). Written on paper: it has not run, and nothing here is switched on. It is
+# included by release-stages.yml only when `buildMockSource` is true, and that parameter is false.
+#
+# It is a different image from Studio and the broker, which stay one artifact built by the
+# studio slot. It is never copied to production and never deployed there: it is promoted from
+# development to test and nowhere else, and production's copy, verification and expansion do not
+# read it (deploy-stage.yml, `eligible-images`). It has no connection of its own: it runs in the
+# development build job's one signed-in step, with the same federated identity as the studio push.
+#
+# The build script stops before it builds if the mock's checker (scripts/check_mock_source_image.py,
+# 9A's and the integrator's) is not in the repository, and leaves no qualified marker unless that
+# checker passes; the push script then refuses. So nothing unqualified is pushed. No local image id
+# is named here: every step reads the marker the build step wrote.
+#
+# Order, as for studio: build and qualify; component list; scan, which blocks; push by digest and
+# bind; sign the digest. The steps after this template (the record of images, the digest check, the
+# binding check and the signature check) cover this image like the studio's.
+parameters:
+  - name: connection
+    type: string
+  - name: platform
+    type: string
+  - name: repository
+    type: string
+  # The approved wheel folder of the recipe's offline build, an absolute LOCAL path on the agent.
+  # Empty, the default, is the recipe's ordinary build. It reaches the script as environment.
+  - name: wheels
+    type: string
+    default: ''
+
+steps:
+  - bash: |
+      set -euo pipefail
+      offline=()
+      if [ -n "$MOCK_SOURCE_WHEELS" ]; then
+        offline=(--wheels "$MOCK_SOURCE_WHEELS")
+      fi
+      bash pipelines/scripts/build_mock_source_image.sh \
+        --ids-dir "$(Agent.TempDirectory)/release-ids" \
+        --platform ${{ parameters.platform }} \
+        ${offline[@]+"${offline[@]}"}
+    env:
+      MOCK_SOURCE_WHEELS: ${{ parameters.wheels }}
+    displayName: Build the mock source image once from its own recipe, and qualify it
+
+  - bash: |
+      set -euo pipefail
+      mkdir -p "$(Build.ArtifactStagingDirectory)/release"
+      trivy image --format cyclonedx \
+        --output "$(Build.ArtifactStagingDirectory)/release/mockSource.cdx.json" \
+        "$(cat "$(Agent.TempDirectory)/release-ids/mockSource.qualified")"
+    displayName: Component list for the mock source image
+
+  - bash: |
+      set -euo pipefail
+      trivy image --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+        "$(cat "$(Agent.TempDirectory)/release-ids/mockSource.qualified")"
+    displayName: Scan the mock source image
+
+  - task: AzureCLI@2
+    displayName: Push the mock source image to development's registry, bind its digest and sign it
+    inputs:
+      azureSubscription: ${{ parameters.connection }}
+      scriptType: bash
+      scriptLocation: inline
+      inlineScript: |
+        set -euo pipefail
+        az acr login --name "$(REGISTRY_NAME)" > /dev/null
+        mkdir -p "$(Build.ArtifactStagingDirectory)/release"
+        bash pipelines/scripts/push_release_image.sh \
+          --name mockSource --repository ${{ parameters.repository }} \
+          --registry-server "$(REGISTRY_LOGIN_SERVER)" --build-id $(Build.BuildId) \
+          --ids-dir "$(Agent.TempDirectory)/release-ids" \
+          --bindings "$(Build.ArtifactStagingDirectory)/release/bindings.json" \
+          --commit $(Build.SourceVersion) \
+          --platform ${{ parameters.platform }}
+        pushed="$(cat "$(Agent.TempDirectory)/release-ids/mockSource.pushed")"
+        cosign sign --yes --key "azurekms://$(SIGNING_VAULT_NAME).vault.azure.net/$(SIGNING_KEY_NAME)" "$pushed"
+        echo "mockSource ${pushed#$(REGISTRY_LOGIN_SERVER)/}" >> "$(Build.ArtifactStagingDirectory)/release/refs.txt"

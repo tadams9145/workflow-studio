@@ -10,10 +10,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal
 
-from eva_workflow_sdk import Client, ReleaseContract, generate_client
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from finance_desk.app import create_app
+from workflow_studio_sdk import Client, ReleaseContract, generate_client
 
 
 def load_application(

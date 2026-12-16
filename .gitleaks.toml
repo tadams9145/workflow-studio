@@ -1,0 +1,33 @@
+# The gate's secret scan (scripts/gate.sh): gitleaks' own rules, with narrow allowances for
+# its entropy rule for generic keys. Each allowance is judged on the whole match, so it names
+# the field it excuses as well as the shape of the value: a file's content digest in a
+# manifest, a digest named as one, and a test's or an evidence log's request key. A value of
+# the same shape in any other field, such as a record-signing key, still fails the gate.
+title = "Workflow Studio gate"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "A content digest keyed by its file name, or named as a digest"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = [
+  '''^[A-Za-z0-9_.-]+\.(css|html|js|json|md|mjs|py|sql|svg|ts|tsx|txt)"\s*:\s*"(sha256:)?[0-9a-f]{64}"$''',
+  '''^[a-z_]*sha256"\s*:\s*"[0-9a-f]{64}"$''',
+  '''(^|\s)(Archive )?SHA-256: `[0-9a-f]{64}`?$''',
+]
+
+[[allowlists]]
+description = "A request or idempotency key that is a readable synthetic slug"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = [
+  '''^([A-Za-z_]+\.)*(idempotency_key|Idempotency-Key|request_key|requestKey|key)["']?\s*(=|:|==|===)\s*["'][a-z]+(-[a-z0-9]+)+["']$''',
+]
+
+[[allowlists]]
+description = "A generated idempotency key recorded in an evidence log"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''^idempotency_key': '[0-9a-f]{32}'$''']

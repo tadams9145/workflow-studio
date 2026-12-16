@@ -885,7 +885,7 @@ export function App() {
               <BriefcaseBusiness aria-hidden="true" />
             </span>
             <div>
-              <strong>EVA</strong>
+              <strong>Workflow Studio</strong>
               <span>Finance Review Desk</span>
             </div>
           </div>

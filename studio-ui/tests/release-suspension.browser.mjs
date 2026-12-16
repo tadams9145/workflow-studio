@@ -1,5 +1,6 @@
 // A release owner suspends and restores a pricing version; everyone else only sees its status.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { draft, otherDraft } from "../../scripts/dx_ui_fixtures.mjs";
 import {
   browserTest,
@@ -76,6 +77,44 @@ const evidenceFor = (id, version) => ({
   access: [`Reviewers of version ${version} need the review permission.`],
   recorded_at: time,
 });
+// Add a full submission to the original lifecycle fixture. The test's simulated
+// governance and action assertions are unchanged. Only the comparison cases
+// share an access line so that only the tested summary settings differ.
+function frozenEvidence(snapshot, sameAccess = false) {
+  const hash = value => createHash("sha256").update(JSON.stringify(
+    value, (_, item) => !item || typeof item !== "object" || Array.isArray(item)
+      ? item
+      : Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])),
+  )).digest("hex");
+  const cases = ["approve", "reject", "reject"].map((action, i) => ({
+    name: `case-${i + 1}`, inputs: { synthetic: i }, action,
+    expected_outcome: action === "approve" ? "approved" : "returned",
+    expected_route: action === "approve" ? "route" : "return",
+  }));
+  const results = cases.map(({ inputs, ...item }) => ({
+    ...item, actual_route: item.expected_route, actual_outcome: item.expected_outcome,
+    status: item.action === "approve" ? "completed" : "rejected",
+    passed: true, failures: [], steps: [],
+  }));
+  const run = {
+    revision: snapshot.revision, spec_digest: digest, operations_digest: digest,
+    cases_digest: hash(cases), results,
+  };
+  const { digest: previous, ...description } = snapshot.summary;
+  const access = sameAccess ? ["Reviewers need the review permission."] : snapshot.access;
+  const body = {
+    ...description, access,
+    blocks: [{ label: "Review", kind: "review", settings: [] }],
+  };
+  const summary_digest = hash(body);
+  const results_digest = hash(run);
+  return {
+    ...snapshot, cases, access, summary: { ...body, digest: summary_digest },
+    run: { ...snapshot.run, ...run, results_digest, mode: "synthetic/offline" },
+    confirmation: { ...snapshot.confirmation, results_digest, summary_digest },
+  };
+}
+
 const governanceFor = (status, over = {}) => ({
   release_digest: digest,
   authors: ["analyst"],
@@ -100,7 +139,7 @@ async function until(check, what, timeout = 10_000) {
 }
 
 /** One mocked Studio holding the pricing versions given as [release ID, version, status]. */
-function studio(versions) {
+function studio(versions, sameAccess = false) {
   const state = {
     governance: new Map(
       versions.map(([id, , status]) => [id, governanceFor(status)]),
@@ -130,14 +169,29 @@ function studio(versions) {
     }
     for (const [id, version] of versions) {
       const base = `/api/releases/${id}`;
+      const projected = () => {
+        const latest = versions
+          .filter(([key]) => state.governance.get(key).status === "active")
+          .sort((left, right) => right[1] - left[1])[0];
+        return {
+          ...state.governance.get(id),
+          release_id: id, workflow_id: workflowId, version,
+          submission_policy: "required",
+          activatable: state.governance.get(id).status === "published",
+          activation_cases: null,
+          current: latest
+            ? { ...release, id: latest[0], version: latest[1], status: "active" }
+            : null,
+        };
+      };
       if (path === `${base}/governance`)
         return state.governanceDown
           ? unavailable
-          : { json: state.governance.get(id) };
+          : { json: projected() };
       if (path === `${base}/pricing-cases`)
         return state.evidenceDown
           ? unavailable
-          : { json: evidenceFor(id, version) };
+          : { json: frozenEvidence(evidenceFor(id, version), sameAccess) };
       const change = /\/(quarantine|restore|activate)$/.exec(
         path.slice(base.length),
       );
@@ -155,7 +209,7 @@ function studio(versions) {
         id,
         governanceFor(status, { changed_by: "release-owner", changed_at: at }),
       );
-      return { json: state.governance.get(id) };
+      return { json: projected() };
     }
     return undefined;
   };
@@ -224,6 +278,49 @@ await browserTest(async (newPage) => {
   const status = (scope, words) => scope.getByText(words, { exact: true });
   const heading = (page, words) =>
     page.locator(".title-line").getByText(words, { exact: true });
+  // The version sits once on the Builder's own heading row in the page, centred on the h1's
+  // line. The top bar holds no workflow context and does not repeat the view's name.
+  const middle = async (locator) => {
+    const box = await locator.boundingBox();
+    return box.y + box.height / 2;
+  };
+  const headingRow = async (page) => {
+    const bar = page.locator("header.product-bar");
+    const row = page.locator("main#studio-main .builder-page-heading");
+    assert.equal(await page.locator(".title-line").count(), 1, "one version line");
+    assert.equal(
+      await row.locator(".title-line").count(),
+      1,
+      "the version line is on the heading row",
+    );
+    assert.equal(
+      await bar.locator(".title-line, .product-context").count(),
+      0,
+      "the top bar holds no workflow context",
+    );
+    // The sidebar names the view once, in its navigation, and nowhere else.
+    assert.equal(
+      await bar.evaluate(
+        (node) =>
+          [...node.querySelectorAll("*")].filter(
+            (item) =>
+              !item.closest("nav") &&
+              !item.childElementCount &&
+              item.textContent.trim() === "Builder",
+          ).length,
+      ),
+      0,
+      "the top bar does not repeat the view's name",
+    );
+    assert.equal(await page.locator("[data-draft-state]").count(), 1, "one badge");
+    const title = await middle(row.locator("h1"));
+    const badge = await middle(row.locator("[data-draft-state]"));
+    assert.ok(
+      Math.abs(title - badge) < 4,
+      `the badge is centred on the heading's line (${title}, ${badge})`,
+    );
+    return row;
+  };
   const focused = (locator) =>
     locator.evaluate((element) => element === document.activeElement);
   const choice = (version) => version.getByLabel("Version", { exact: true });
@@ -254,6 +351,7 @@ await browserTest(async (newPage) => {
     await status(version, "Active").waitFor();
     await heading(page, "Active · v1").waitFor({ timeout: 5000 });
     assert.equal(await heading(page, "Draft").count(), 0);
+    await headingRow(page);
     // It follows every change made in the panel.
     await suspend(version);
     await status(version, "Suspended").waitFor();
@@ -456,7 +554,7 @@ await browserTest(async (newPage) => {
     await page.route(slow, async (route) => {
       asked = true;
       await held;
-      await route.fulfill({ json: evidenceFor(secondId, 2) });
+      await route.fulfill({ json: frozenEvidence(evidenceFor(secondId, 2)) });
       answered = true;
     });
     await choice(version).selectOption(secondId);
@@ -485,6 +583,105 @@ await browserTest(async (newPage) => {
     );
     await version.getByText("Reviewers of version 1 need").waitFor();
   });
+
+  await part(
+    "a submitted version says what it changes from the active one",
+    async () => {
+      const versions = [
+        [releaseId, 1, "active"],
+        [secondId, 2, "published"],
+      ];
+      const compared = (version) =>
+        version.getByRole("region", {
+          name: "Compared with version 1, the active version",
+          exact: true,
+        });
+      // One Studio whose named version answers with other evidence, or with a refusal.
+      const answering = (id, answer) => {
+        const desk = studio(versions, true);
+        return {
+          state: desk.state,
+          respond: (request, path) =>
+            path === `/api/releases/${id}/pricing-cases`
+              ? answer
+              : desk.respond(request, path),
+        };
+      };
+      const decides = "A release owner approves or returns it.";
+      const reads = "region (text, optional)";
+      const changed = answering(secondId, {
+        json: frozenEvidence({
+          ...evidenceFor(secondId, 2),
+          summary: {
+            ...summary,
+            reads: [...summary.reads, reads],
+            decides: [decides],
+            digest: `${digest.slice(0, -1)}${digest.endsWith("0") ? "1" : "0"}`,
+          },
+        }, true),
+      });
+      const { page, version } = await opened(changed);
+      const note = compared(version);
+      await status(
+        note,
+        "What the workflow does has changed: 2 lines added and 1 line removed.",
+      ).waitFor({ timeout: 5000 });
+      // The lines stay out of the panel until someone asks for them.
+      const show = button(note, "Show what changed");
+      assert.equal(await show.getAttribute("aria-expanded"), "false");
+      assert.equal(await note.locator("li").count(), 0);
+      await show.focus();
+      await page.keyboard.press("Enter");
+      const hide = button(note, "Hide what changed");
+      await hide.waitFor();
+      assert.equal(await hide.getAttribute("aria-expanded"), "true");
+      assert.equal(await focused(hide), true);
+      const detail = note.locator(
+        `#${await hide.getAttribute("aria-controls")}`,
+      );
+      assert.deepEqual(await detail.getByRole("heading").allInnerTexts(), [
+        "What it reads",
+        "Who decides",
+      ]);
+      // Each line says in words whether it was added or removed.
+      assert.deepEqual(
+        (await detail.locator("li").allInnerTexts()).map((line) =>
+          line.replace(/\s+/g, " ").trim(),
+        ),
+        [
+          `Added: ${reads}`,
+          `Added: ${decides}`,
+          `Removed: ${summary.decides[0]}`,
+        ],
+      );
+      // The active version has nothing to be compared with.
+      await choice(version).selectOption(releaseId);
+      await status(version, "Active").waitFor();
+      assert.equal(await note.count(), 0);
+
+      // A version that changes nothing says so and offers no detail.
+      const same = await opened(studio(versions, true));
+      await status(
+        compared(same.version),
+        "No change to what the workflow does.",
+      ).waitFor({ timeout: 5000 });
+      assert.equal(await compared(same.version).getByRole("button").count(), 0);
+
+      // When the active version cannot be read, the panel says so and claims nothing.
+      const unread = await opened(answering(releaseId, unavailable));
+      await status(
+        compared(unread.version),
+        "Version 1 could not be read, so this version cannot be compared with it. Reload the page to try again.",
+      ).waitFor({ timeout: 20_000 });
+      assert.equal(
+        await compared(unread.version)
+          .getByText(/change/i)
+          .count(),
+        0,
+      );
+      await status(unread.version, submitted).waitFor();
+    },
+  );
 
   await part("the heading after leaving and returning", async () => {
     const desk = studio([
@@ -567,7 +764,7 @@ await browserTest(async (newPage) => {
         arrive = resolve;
       });
       let asked = false;
-      const slow = `**/api/releases/${releaseId}/${change}`;
+      const slow = `${origin}/api/releases/${releaseId}/${change}?versioned=true`;
       await page.route(slow, async (route) => {
         asked = true;
         await heldBack;
@@ -753,8 +950,21 @@ await browserTest(async (newPage) => {
     );
   });
 
+  await part("a retired or declined version reads as such and offers no change", async () => {
+    for (const [state, words] of [["retired", "Retired"], ["declined", "Declined"]]) {
+      const desk = studio([[releaseId, 1, state]]);
+      const { page, version } = await opened(desk);
+      await status(version, words).waitFor({ timeout: 5000 });
+      await heading(page, `${words} · v1`).waitFor();
+      assert.equal(await version.getByText(submitted).count(), 0);
+      for (const name of ["Activate", "Suspend version", "Restore version"])
+        assert.equal(await button(version, name).count(), 0, name);
+      await page.context().close();
+    }
+  });
+
   await part("a status this screen does not know", async () => {
-    const desk = studio([[releaseId, 1, "retired"]]);
+    const desk = studio([[releaseId, 1, "archived"]]);
     const { page, version } = await opened(desk);
     await status(version, "Status unavailable").waitFor({ timeout: 5000 });
     await heading(page, "Status unavailable · v1").waitFor();
@@ -846,6 +1056,48 @@ await browserTest(async (newPage) => {
     errors.push(general.errors);
     await general.page.goto(`${origin}/#/workflows/${otherDraft.spec.id}`);
     await heading(general.page, "Draft").waitFor();
+    // The workflow actions share the heading row with the h1 and the version, centred on its
+    // line; at 1020 px and below the row wraps inside the page instead of running past it.
+    const row = await headingRow(general.page);
+    const actions = row.getByRole("group", {
+      name: "Workflow actions",
+      exact: true,
+    });
+    assert.equal(await actions.count(), 1, "the actions are on the heading row");
+    assert.equal(
+      await general.page
+        .locator("header.product-bar")
+        .getByRole("group", { name: "Workflow actions" })
+        .count(),
+      0,
+      "the top bar holds no workflow actions",
+    );
+    const centre = await middle(row.locator("h1"));
+    assert.ok(
+      Math.abs((await middle(actions)) - centre) < 4,
+      "the actions are centred on the heading's line",
+    );
+    for (const width of [1020, 760, 390]) {
+      await general.page.setViewportSize({ width, height: 900 });
+      const overflow = await row.evaluate((node) => {
+        const outer = node.getBoundingClientRect();
+        const parts = node.querySelectorAll(
+          "h1, .title-line, .title-line > *, fieldset, fieldset > button",
+        );
+        return [
+          ...(outer.right > window.innerWidth + 0.5 ? ["row"] : []),
+          ...(node.scrollWidth > node.clientWidth ? ["scroll"] : []),
+          ...[...parts]
+            .filter((part) => {
+              const box = part.getBoundingClientRect();
+              return box.left < outer.left - 0.5 || box.right > outer.right + 0.5;
+            })
+            .map((part) => part.getAttribute("aria-label") ?? part.className),
+        ];
+      });
+      assert.deepEqual(overflow, [], `${width}: the heading row wraps within the page`);
+    }
+    await general.page.setViewportSize({ width: 1440, height: 1000 });
     const publish = button(general.page, "Publish version");
     await publish.click();
     await heading(general.page, `${submitted} · v2`).waitFor({ timeout: 5000 });

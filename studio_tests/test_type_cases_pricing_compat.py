@@ -3,8 +3,8 @@
 from hashlib import sha256
 
 import pytest
+from workflow_studio_server import pricing_demo, pricing_summary
 
-from studio_lab import pricing_demo, pricing_summary
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.test_certified_journey import lab as lab
 from studio_tests.test_certified_journey import open_lab as open_lab

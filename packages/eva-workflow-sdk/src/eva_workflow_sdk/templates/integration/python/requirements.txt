@@ -1,3 +1,0 @@
---no-index
---find-links ./vendor
-eva-workflow-sdk==@SDK_VERSION@

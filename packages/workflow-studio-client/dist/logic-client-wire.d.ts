@@ -1,0 +1,14 @@
+import type { Data } from "./schema-wire.js";
+import type { LogicDraft, LogicFrozen, LogicSaveRequest, LogicSummary, LogicTestRequest, LogicTestResult, LogicUsage } from "./types.js";
+export declare function logicRevision(data: Data, min?: number): boolean;
+export declare function validateSaveRequest(value: unknown): LogicSaveRequest;
+export declare function logicDraft(value: unknown, id?: string): Promise<LogicDraft>;
+export declare function logicSummaries(value: unknown): Promise<LogicSummary[]>;
+export declare function logicVersion(value: unknown, id: string, version?: number, digest?: string): Promise<LogicFrozen>;
+export declare function logicVersions(value: unknown, id: string): Promise<LogicFrozen[]>;
+export declare function logicUsage(value: unknown): LogicUsage[];
+export declare function logicRevisionRequest(value: unknown, mode: "test" | "publish"): Data;
+export declare function acknowledgement(value: unknown, digest: unknown): void;
+export declare function logicExplanation(value: unknown): void;
+export declare function logicReceipt(value: unknown, payload: unknown): void;
+export declare function logicTestResult(value: unknown, request: LogicTestRequest): LogicTestResult;

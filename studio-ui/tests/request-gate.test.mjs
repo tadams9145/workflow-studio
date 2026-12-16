@@ -38,6 +38,82 @@ test("before a switch begins, every request is sent", async () => {
   assert.equal(gate.closed, false);
 });
 
+test("two fresh tabs share the first completed session read before sending another", async () => {
+  const firstStarted = Promise.withResolvers();
+  const firstDelivery = Promise.withResolvers();
+  let current;
+  let reads = 0;
+  const first = ui.readOpeningSession(async () => {
+    reads++;
+    firstStarted.resolve();
+    await firstDelivery.promise;
+    current = "first";
+    return current;
+  });
+  await firstStarted.promise;
+  const second = ui.readOpeningSession(async () => {
+    reads++;
+    return current;
+  });
+  try {
+    assert.equal(await settles(second), false);
+    assert.equal(reads, 1);
+  } finally {
+    firstDelivery.resolve();
+  }
+  assert.deepEqual(await Promise.all([first, second]), ["first", "first"]);
+  assert.equal(reads, 2);
+});
+
+test("a tab closed during startup releases its place for a sibling", async () => {
+  const closing = await import(
+    `data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}#closing`
+  );
+  const release = Promise.withResolvers();
+  const first = ui.readOpeningSession(() => release.promise);
+  let sent = false;
+  const suppressed = closing.readOpeningSession(() =>
+    closing.pageGate.pass(async () => { sent = true; }),
+  );
+  closing.pageGate.close();
+  release.resolve("author");
+  await first;
+  assert.equal(await settles(suppressed), false);
+  assert.equal(sent, false);
+  const sibling = ui.readOpeningSession(async () => "author");
+  assert.equal(await settles(sibling), true);
+  assert.equal(await sibling, "author");
+});
+
+test("startup waits for a page identity change, never repeating other refusals", async () => {
+  const expired = { statusCode: 401, code: "session_expired" };
+  let reads = 0;
+  const delays = [];
+  const session = await ui.readOpeningSession(async () => {
+    if (++reads === 1) throw expired;
+    return { subject: "author" };
+  }, async (ms) => delays.push(ms));
+  assert.deepEqual(session, { subject: "author" });
+  assert.equal(reads, 2);
+  assert.deepEqual(delays, [50]);
+  let elapsed = 0;
+  const delayed = await ui.readOpeningSession(async () => {
+    if (elapsed < 16_000) throw expired;
+    return { subject: "author" };
+  }, async (ms) => { elapsed += ms; });
+  assert.deepEqual(delayed, { subject: "author" });
+  assert.ok(elapsed >= 16_000 && elapsed <= 18_000);
+  for (const [error, count] of [[expired, 35], [{ ...expired, statusCode: 403 }, 1],
+    [{ ...expired, code: "other" }, 1]]) {
+    reads = 0;
+    await assert.rejects(
+      ui.readOpeningSession(async () => { reads++; throw error; }, async () => {}),
+      (failure) => failure === error,
+    );
+    assert.equal(reads, count);
+  }
+});
+
 test("once a switch begins, nothing is sent, and no caller hears back", async () => {
   const gate = new ui.RequestGate();
   const sent = [];
@@ -152,7 +228,7 @@ test("every request the page makes passes the gate; only the switch is exempt", 
       for (const match of text.matchAll(pattern)) found.push(`${name}: ${match[0]}`);
     // The body of the page's one request helper, reached only through the places checked below.
     const helperBody = (() => {
-      if (name !== "src/App.tsx") return null;
+      if (name !== "src/useStudioWorkspace.tsx") return null;
       const start = text.indexOf("const ungatedRequest = useCallback(");
       if (start < 0) return null;
       const open = text.indexOf("=> {", start) + 3;
@@ -163,6 +239,35 @@ test("every request the page makes passes the gate; only the switch is exempt", 
       }
       return null;
     })();
+    // Token sign-in (lane 7C) is the transport beneath the gate, not a page request: it talks
+    // to the identity provider before the page starts, and afterwards only adds the token to
+    // what the gated helper sends. Its own network use is held to its one environment.
+    if (name === "src/token-sign-in.ts") {
+      // Token sign-in (lane 7C) sends only two things: the identity protocol's token exchange,
+      // to the configured issuer, and the Studio's own API calls that the gated helper above
+      // makes, with the token added. Every line that names the network is listed exactly.
+      const permitted = new Set([
+        "fetch: typeof fetch;",
+        "const response = await env.fetch(`${settings.authority}/oauth2/v2.0/token`, {",
+        "export function tokenFetch(settings: SignInSettings, env: Environment): typeof fetch {",
+        'const response = await env.fetch(url.toString(), { ...init, headers, credentials: "omit" });',
+        "fetch: window.fetch.bind(window),",
+        "window.fetch = studioFetch;",
+        "install: (studioFetch: typeof fetch) => void,",
+      ]);
+      for (const line of text.split("\n")) {
+        const code = line.trim();
+        if (code.startsWith("*") || code.startsWith("//") || code.startsWith("/*")) continue;
+        if (/\bfetch\b/.test(code) && !permitted.has(code)) found.push(`${name}: ${code}`);
+      }
+      // The API send is reached only after the same-origin /api/ check, which refuses the rest.
+      const wrapper = text.slice(text.indexOf("export function tokenFetch("));
+      const guard = wrapper.indexOf('url.origin !== env.location.origin || !url.pathname.startsWith("/api/")');
+      const refusal = wrapper.indexOf("throw new TypeError(", guard);
+      const send = wrapper.indexOf("await env.fetch(url.toString()");
+      if (!(guard > 0 && refusal > guard && send > refusal)) found.push(`${name}: the API send is not behind its check`);
+      continue;
+    }
     // Any use of the name counts, called or not, so an alias or a spaced call is caught too.
     for (const match of text.matchAll(/\bfetch\b/g)) {
       const before = text.slice(Math.max(0, match.index - 40), match.index);
@@ -173,7 +278,7 @@ test("every request the page makes passes the gate; only the switch is exempt", 
     // wrapper every other request goes through (with the wrapper's dependency list), and the
     // exempt switch. Any other use of the name, an alias included, could send without the gate.
     const uses = [...text.matchAll(/\bungatedRequest\b/g)];
-    if (name !== "src/App.tsx") {
+    if (name !== "src/useStudioWorkspace.tsx") {
       for (const _use of uses) found.push(`${name}: ungated helper used`);
       continue;
     }
@@ -195,7 +300,7 @@ test("every request the page makes passes the gate; only the switch is exempt", 
 });
 
 test("the page counts as covered while any dialog App can open is open", () => {
-  const text = readFileSync(join(root, "src/App.tsx"), "utf8");
+  const text = readFileSync(join(root, "src/useStudioWorkspace.tsx"), "utf8");
   const start = text.indexOf("const covered =");
   assert.ok(start >= 0, "App names what covers the page");
   const covered = text.slice(start, text.indexOf(";\n", start));
@@ -204,11 +309,18 @@ test("the page counts as covered while any dialog App can open is open", () => {
   for (const file of sources(join(root, "src")))
     if (/<Dialog\b/.test(readFileSync(file, "utf8")))
       for (const match of readFileSync(file, "utf8").matchAll(/export function (\w+)/g)) dialogs.add(match[1]);
+  // The shell and API view contain the dialogs Studio opens directly.
+  const dialogSource = [
+    join(root, "src/App.tsx"),
+    join(root, "src/StudioShell.tsx"),
+    ...sources(join(root, "src/shell")),
+    ...sources(join(root, "src/views")),
+  ].map((file) => readFileSync(file, "utf8")).join("\n");
   // The state each one is opened by: its `open` value, or the condition it is rendered under.
   const openers = [];
-  for (const match of text.matchAll(/<(\w+)\b[^>]*?\bopen=\{([^}]*)\}/g))
+  for (const match of dialogSource.matchAll(/<(\w+)\b[^>]*?\bopen=\{([^}]*)\}/g))
     if (dialogs.has(match[1])) openers.push(match[2]);
-  for (const match of text.matchAll(/\{([^{}]*?) && \(\s*<(\w+)\b/g))
+  for (const match of dialogSource.matchAll(/\{([^{}]*?) && \(\s*<(\w+)\b/g))
     if (dialogs.has(match[2])) openers.push(match[1]);
   const missing = openers
     .map((expression) => /[A-Za-z_]\w*/.exec(expression.trim())?.[0])

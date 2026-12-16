@@ -7,26 +7,26 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from eva_workflow_sdk import (
-    Client,
-    DecisionRequest,
-    FinanceClient,
-    ReleaseContract,
-    StudioRequestError,
-)
-from eva_workflow_sdk.finance_models import (
-    CaseAssignment,
-    CaseUpdate,
-    DownstreamAppend,
-    Generation,
-    RequestIntent,
-)
 from fastapi import FastAPI, Query, Request
 from fastapi import Path as PathParameter
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
+from workflow_studio_sdk import (
+    Client,
+    DecisionRequest,
+    FinanceClient,
+    ReleaseContract,
+    StudioRequestError,
+)
+from workflow_studio_sdk.finance_models import (
+    CaseAssignment,
+    CaseUpdate,
+    DownstreamAppend,
+    Generation,
+    RequestIntent,
+)
 
 from .business import BusinessDesk, BusinessStore
 from .service import Binder, Desk, require
@@ -453,7 +453,8 @@ def create_app(
     def evidence(request: Request, id: str) -> dict[str, Any]:
         with sessions.access(_token(request)) as record:
             client, principal = current(request, record)
-            return desk.evidence(client, desk.get(principal, assessment_id(id)))
+            row = desk.readable(principal, desk.get(principal, assessment_id(id)))
+            return desk.evidence(client, row)
 
     @app.post(assessment_path + "/{id}/decisions")
     def decide(request: Request, id: str, body: Decision) -> dict[str, Any]:

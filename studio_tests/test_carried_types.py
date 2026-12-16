@@ -5,13 +5,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import ReleaseContract, WorkflowBundle, __version__, generate_client
-from eva_workflow_sdk import certified_types as types
-from eva_workflow_sdk.bundles import BundleContent, Scenario
-from eva_workflow_sdk.certified_types import CertifiedType
-from eva_workflow_sdk.cli import main as cli
-from eva_workflow_sdk.consumer_lock import check_consumer_lock, load_consumer_lock
-from eva_workflow_sdk.contracts import (
+from workflow_studio_sdk import ReleaseContract, WorkflowBundle, __version__, generate_client
+from workflow_studio_sdk import certified_types as types
+from workflow_studio_sdk.bundles import BundleContent, Scenario
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_sdk.cli import main as cli
+from workflow_studio_sdk.consumer_lock import check_consumer_lock, load_consumer_lock
+from workflow_studio_sdk.contracts import (
     ReleaseMaterial,
     ReleaseRecord,
     TypePin,
@@ -19,11 +19,11 @@ from eva_workflow_sdk.contracts import (
     digest,
     encoded,
 )
-from eva_workflow_sdk.integration import generate_integration_project, write_integration_project
-from eva_workflow_sdk.validation import validate, validate_graph
+from workflow_studio_sdk.integration import generate_integration_project, write_integration_project
+from workflow_studio_sdk.validation import validate, validate_graph
+from workflow_studio_server import fixtures, pricing_demo, type_packs
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import fixtures, pricing_demo, type_packs
 from studio_tests import sample_type
 from studio_tests import test_certified_types as type_tests
 
@@ -248,7 +248,7 @@ def test_a_bundle_refuses_a_definition_that_is_not_exactly_its_workflow_s(name):
     with pytest.raises(ValueError):
         BundleContent.model_validate_json(json.dumps(content))
     wire = {
-        "format": "eva.workflow.bundle",
+        "format": "workflow-studio.bundle",
         "version": 2 if content["workflow"]["schema_version"] == 4 else 1,
         "content": content,
         "digest": digest(content),
@@ -654,7 +654,7 @@ def test_the_other_offline_commands_read_a_pinned_bundle_and_a_pinned_release(tm
 def _envelope(content: dict[str, Any], recorded: str | None = None) -> str:
     version = 2 if content["workflow"]["schema_version"] == 4 else 1
     wire = {
-        "format": "eva.workflow.bundle",
+        "format": "workflow-studio.bundle",
         "version": version,
         "content": content,
         "digest": digest(content) if recorded is None else recorded,

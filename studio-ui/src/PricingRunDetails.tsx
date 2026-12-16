@@ -8,6 +8,7 @@ import {
   INACTIVE_NOTE,
   draftLabel,
   historyTitle,
+  stepRecommendation,
   requestFields,
   savedFields,
   typedDetails,
@@ -221,6 +222,20 @@ export function PricingRunDetails({
               )}
               {evidence && !receipt && run.receipts[id] && (
                 <p>Recorded receipt is unavailable.</p>
+              )}
+              {typed && stepRecommendation(receipt, type?.observed, (step as { recommended_route?: unknown } | undefined)?.recommended_route).length > 0 && (
+                <dl
+                  className="acr-evidence-facts step-recommendation"
+                  data-step-recommendation={id}
+                  aria-label="What the rule recommended"
+                >
+                  {stepRecommendation(receipt, type?.observed, (step as { recommended_route?: unknown } | undefined)?.recommended_route).map((item) => (
+                    <div key={item.name}>
+                      <dt>{item.label}</dt>
+                      <dd>{item.value}</dd>
+                    </div>
+                  ))}
+                </dl>
               )}
               {lineage.length > 0 && (
                 <details className="review-evidence" open>

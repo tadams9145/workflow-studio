@@ -1,0 +1,93 @@
+def verify_lock() -> None:
+    from workflow_studio_sdk import ReleaseContract, check_consumer_lock, load_consumer_lock
+
+    root = Path(__file__).parent
+    document = (root / "release-contract.json").read_bytes()
+    if document != release_contract_json.encode("utf-8"):
+        raise ValueError("The contract bytes differ from the generated client.")
+    lock = load_consumer_lock((root / "consumer-lock.json").read_bytes())
+    check_consumer_lock(
+        lock,
+        ReleaseContract.load(document),
+        generator_version=manifest["generator_version"],
+        embedded_contract=release_contract_json,
+    )
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    identity: TextIO | None = None,
+    open_client: Callable[[str], Client] = Client.loopback,
+) -> dict[str, object]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--origin", help="Studio origin")
+    parser.add_argument("--database", type=Path)
+    parser.add_argument("--caller", help="Stable non-secret application identity")
+    parser.add_argument("--application", action="store_true", default=DEFAULT_APPLICATION_PROFILE)
+    parser.add_argument("--allow-insecure-loopback", action="store_true", help=argparse.SUPPRESS)
+    subcommands = parser.add_subparsers(dest="action", required=True)
+    subcommands.add_parser("check-lock")
+    subcommands.add_parser("check-release")
+    for action in ("submit", "inspect", "recover", "replay", "give-up", "consume", *_EVENT_ACTIONS):
+        subcommand = subcommands.add_parser(action)
+        subcommand.add_argument("--key", required=True)
+        if action == "submit":
+            subcommand.add_argument("--input", type=Path, required=True)
+        if action in _EVENT_ACTIONS:
+            subcommand.add_argument("--consumer", required=True)
+        if action == "events":
+            subcommand.add_argument("--limit", type=int, choices=range(1, 101), metavar="1..100")
+    args = parser.parse_args(argv)
+    verify_lock()
+    if args.action == "check-lock":
+        return {"state": "verified", "release_id": manifest["release_id"]}
+    if not args.origin or (args.action != "check-release" and not args.database):
+        parser.error("Supply an origin and, for intent commands, a database.")
+    if args.application and not args.caller and args.action != "check-release":
+        parser.error("Supply --caller with a stable application name, never a token.")
+    inputs = json.loads(args.input.read_text(encoding="utf-8")) if args.action == "submit" else None
+    if args.allow_insecure_loopback and not args.application:
+        parser.error("The test-only HTTP override requires application mode.")
+    limit = 16384 if args.application else 512
+    code = (identity if identity is not None else sys.stdin).readline(limit + 3).strip()
+    if not code or len(code) > limit:
+        parser.error("Supply one application token or synthetic access code on standard input.")
+    connection = (
+        Client.application(
+            args.origin, lambda: code, allow_insecure_loopback=args.allow_insecure_loopback
+        )
+        if args.application
+        else open_client(args.origin)
+    )
+    with connection as client:
+        if not args.application:
+            client.sign_in_fixture(code)
+        workflow = bind(client)
+        if args.action == "check-release":
+            return workflow.check_release()
+        store = Store(args.database, environment=args.origin, caller=args.caller or "fixture")
+        try:
+            return execute(
+                workflow,
+                store,
+                args.action,
+                args.key,
+                inputs,
+                consumer=getattr(args, "consumer", ""),
+                limit=getattr(args, "limit", None) or 25,
+                lookup=client.get_request_status,
+            )
+        finally:
+            store.close()
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main()))
+    except StudioRequestError as error:
+        print(json.dumps({"error": error.code, "outcome": error.outcome}), file=sys.stderr)
+        raise SystemExit(1) from None
+    except (OSError, sqlite3.Error, ValueError):
+        print("Worker could not read or update its configuration or intent.", file=sys.stderr)
+        raise SystemExit(1) from None

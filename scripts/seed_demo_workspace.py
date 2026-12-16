@@ -1,11 +1,11 @@
 """Seed a demo workspace through the real API so the Studio opens with data to show.
 
-Usage: EVA_STORE_MAC_KEY=<hex> python scripts/seed_demo_workspace.py --database <new file>
+Usage: STUDIO_STORE_MAC_KEY=<hex> python scripts/seed_demo_workspace.py --database <new file>
 
 Every write goes through the same routes the screens use, signed in as the fixture roles.
 All data is synthetic. Start the Studio on the seeded file with the same key:
 
-    python -m studio_lab.server --demo --port <port> --database <that file>
+    python -m workflow_studio_server.server --demo --port <port> --database <that file>
 
 Waiting requests are decidable for 30 minutes after seeding, so seed just before presenting.
 """
@@ -25,22 +25,23 @@ sys.path.insert(0, str(ROOT))
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
 
-import studio_lab  # noqa: E402
+import workflow_studio_server  # noqa: E402
 
-if ROOT not in Path(studio_lab.__file__).resolve().parents:
+if ROOT not in Path(workflow_studio_server.__file__).resolve().parents:
     raise SystemExit(
-        "studio_lab was imported from another checkout. Set PYTHONPATH to this checkout's "
-        "packages/eva-workflow-sdk/src, packages/eva-workflow-dev/src and root."
+        "workflow_studio_server was imported from another checkout. Set PYTHONPATH to this checkout's "
+        "packages/workflow-studio-sdk/src, packages/workflow-studio-server/src and root."
     )
 
 from fastapi.testclient import TestClient  # noqa: E402
+from workflow_studio_server import pricing_demo  # noqa: E402
+from workflow_studio_server.api import create_app  # noqa: E402
+from workflow_studio_server.demo_identities import PERMISSIONS, seed_demo  # noqa: E402
+from workflow_studio_server.runtime import Studio  # noqa: E402
+from workflow_studio_server.store.sqlite_anchors import anchor_files  # noqa: E402
+from workflow_studio_server.type_packs import PackFault, format_pack_fault, validate  # noqa: E402
 
 from examples.custom_logic import fixtures as rule_fixtures  # noqa: E402
-from studio_lab import pricing_demo  # noqa: E402
-from studio_lab.api import create_app  # noqa: E402
-from studio_lab.demo_identities import PERMISSIONS, seed_demo  # noqa: E402
-from studio_lab.runtime import Studio  # noqa: E402
-from studio_lab.type_packs import PackFault, validate  # noqa: E402
 
 TEAM = "lab"
 WORKFLOW = pricing_demo.WORKFLOW_ID
@@ -60,7 +61,7 @@ def _files(database: Path) -> list[Path]:
     return [
         database.with_name(database.name + suffix)
         for suffix in ("", ".lock", "-wal", "-shm", "-journal")
-    ]
+    ] + list(anchor_files(database))
 
 
 def _rule(version: int) -> dict[str, Any]:
@@ -86,14 +87,14 @@ def main() -> None:
         # First, so a faulty pack is reported before anything else and no file is created.
         validate()
     except PackFault as fault:
-        raise SystemExit(f"type_pack_invalid: {fault}") from None
+        raise SystemExit(f"type_pack_invalid: {format_pack_fault(fault)}") from None
     database: Path = args.database.resolve()
     if any(path.exists() or path.is_symlink() for path in _files(database)):
         parser.error("Choose a new database file. This one already exists.")
     if not database.parent.is_dir():
         parser.error("The database's directory does not exist.")
-    if not os.environ.get("EVA_STORE_MAC_KEY"):
-        parser.error("Set EVA_STORE_MAC_KEY. Start the Studio with the same key afterwards.")
+    if not os.environ.get("STUDIO_STORE_MAC_KEY"):
+        parser.error("Set STUDIO_STORE_MAC_KEY. Start the Studio with the same key afterwards.")
 
     started = time.monotonic()
     try:
@@ -294,8 +295,8 @@ def main() -> None:
     for deadline in deadlines:
         print(f"  a waiting request must be decided by {deadline}")
     print(f"Rule {rule_id}: version 1 approved by release-owner, version 2 waiting for approval.")
-    print("Start the Studio with the same EVA_STORE_MAC_KEY:")
-    print(f"  python -m studio_lab.server --demo --port <port> --database {database}")
+    print("Start the Studio with the same STUDIO_STORE_MAC_KEY:")
+    print(f"  python -m workflow_studio_server.server --demo --port <port> --database {database}")
 
 
 if __name__ == "__main__":

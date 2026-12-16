@@ -102,6 +102,9 @@ def test_a_release_of_an_older_version_uses_the_newer_offered_pack_s_hooks(lab, 
     assert lab.activate(published["id"]).status_code == 200
     assert asked == [("requester", "read")] * 4 + [("reviewer", "read")] * 6 + [
         ("reviewer", "review"),
+        # The worker rechecks both actors before resuming the persisted decision.
+        ("requester", "submit"),
+        ("reviewer", "review"),
         ("requester", "read"),
         ("requester", "submit"),
         ("release-owner", "read"),
@@ -121,8 +124,9 @@ def test_a_release_whose_type_is_still_offered_is_read_and_acted_on(lab):
 
 def test_the_pricing_review_stays_certified_when_its_pack_is_withdrawn(tmp_path, monkeypatch):
     """Its ID is reserved by a type the SDK ships, so no release or draft becomes uncertified."""
-    from studio_lab import pricing_demo, type_packs
-    from studio_lab.contracts import Denied
+    from workflow_studio_server import pricing_demo, type_packs
+    from workflow_studio_server.contracts import Denied
+
     from studio_tests import test_pricing_runtime as pricing_runtime
 
     service, release = pricing_runtime._studio(tmp_path)

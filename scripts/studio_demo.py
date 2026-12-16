@@ -44,10 +44,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 def demonstrate(database: Path) -> dict:
     from fastapi.testclient import TestClient
-
-    from studio_lab.api import create_app
-    from studio_lab.runtime import Studio
-    from studio_lab.sdk import Client
+    from workflow_studio_server.api import create_app
+    from workflow_studio_server.runtime import Studio
+    from workflow_studio_server.sdk import Client
 
     if database.exists():
         raise FileExistsError("Choose a new database path for the rehearsal.")
@@ -109,7 +108,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     try:
-        with TemporaryDirectory(prefix="eva-studio-rehearsal-") as temporary:
+        with TemporaryDirectory(prefix="workflow-studio-rehearsal-") as temporary:
             result = demonstrate(args.database or Path(temporary) / "studio.sqlite")
         print(json.dumps(result, indent=2))
     except FileExistsError:

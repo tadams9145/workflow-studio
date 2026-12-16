@@ -1,11 +1,16 @@
 /**
  * Work a person would lose by moving to another view and back: a prepared request whose
- * outcome is unknown, and example case edits not yet run. It is kept in memory only, never in
- * browser storage, and only for the identity that left it. When another identity signs in,
- * everything held is dropped, and a slot taken for the earlier identity holds nothing more.
+ * outcome is unknown, and example case edits not yet run. It is kept in memory, and only for
+ * the identity that left it. When another identity signs in, everything held is dropped, and
+ * a slot taken for the earlier identity holds nothing more.
  *
- * An identity switch reloads the page, which forgets everything held here, so a switch does
- * not begin while anything is held: see `holding`.
+ * Given a `RequestStore`, the keys and values of each request that was sent and has no answer
+ * are also kept in the tab's session storage, for the identity that sent it, so that a reload
+ * can recover them (BU-13): the request comes back with its outcome unknown, and only the same
+ * request, with the same key, may be sent again. Nothing else is kept there.
+ *
+ * An identity switch reloads the page, so a switch does not begin while anything is held: see
+ * `holding`.
  */
 
 export type RequestOutcome = "accepted" | "refused" | "unknown";
@@ -16,6 +21,7 @@ export function holdsRequest(outcome: RequestOutcome): boolean {
 }
 
 import { useSyncExternalStore } from "react";
+import type { CaseEditStore } from "./common/case-recovery";
 
 /** One place work can be held: one form or panel of the signed-in person. */
 export interface HeldSlot<T> {
@@ -30,6 +36,12 @@ export interface HeldSlot<T> {
   during<R>(work: Promise<R>): Promise<R>;
   /** How much work is in flight for this slot now; subscribers are told when it changes. */
   running(): number;
+  /**
+   * Counts `work` as in flight against an identity switch, as `during` does, without counting
+   * it in `running`: for an action such as a confirmation, which a panel watching `running`
+   * for work started elsewhere must not mistake for that.
+   */
+  acting<R>(work: Promise<R>): Promise<R>;
 }
 
 /** The slot a typed workflow's request is held in. */
@@ -68,7 +80,110 @@ export function heldBeforeSwitch(holding: Holding): string {
     .join(" ");
 }
 
+/** What is kept across a reload of one unanswered request: its values, key and request. */
+export interface StoredRequest {
+  values: unknown;
+  key: string;
+  intent: unknown;
+}
+
+/** Where the unanswered requests of each identity are kept across a reload. */
+export interface RequestStore {
+  read(identity: string): Record<string, StoredRequest>;
+  write(identity: string, requests: Record<string, StoredRequest>): void;
+  retainIdentity?(identity: string): void;
+}
+
+/** What a request recovered after a reload says beside its Retry control. */
+export const RECOVERED_REQUEST =
+  "This request was sent before the page was reloaded, and its answer was not seen. Retry the same request to recover its status, or check Run history.";
+
+function availableSessionStorage(): Storage | undefined {
+  try {
+    return globalThis.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+const STORED_REQUESTS = "workflow-studio.unanswered-requests.v1";
+
+/**
+ * The tab's session storage as a `RequestStore`. Storage that cannot be read or written, as in
+ * a private window, keeps nothing and breaks nothing: the page then works as it did before.
+ */
+export function sessionRequestStore(
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined = availableSessionStorage(),
+): RequestStore {
+  const all = (): Record<string, Record<string, StoredRequest>> => {
+    try {
+      const raw = storage?.getItem(STORED_REQUESTS);
+      const parsed: unknown = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, Record<string, StoredRequest>>)
+        : {};
+    } catch {
+      return {};
+    }
+  };
+  const save = (next: Record<string, Record<string, StoredRequest>>) => {
+    try {
+      if (Object.keys(next).length)
+        storage?.setItem(STORED_REQUESTS, JSON.stringify(next));
+      else storage?.removeItem(STORED_REQUESTS);
+    } catch {
+      /* Nothing is kept across a reload; what is held in memory is unchanged. */
+    }
+  };
+  return {
+    read: (identity) => {
+      const found = all()[identity];
+      if (!found || typeof found !== "object") return {};
+      return Object.fromEntries(
+        Object.entries(found).filter(
+          ([name, item]) =>
+            name.startsWith("request:") &&
+            !!item &&
+            typeof item === "object" &&
+            typeof item.key === "string" &&
+            item.key !== "" &&
+            !!item.intent &&
+            typeof item.intent === "object",
+        ),
+      );
+    },
+    write: (identity, requests) => {
+      const next = { ...all() };
+      if (Object.keys(requests).length) next[identity] = requests;
+      else delete next[identity];
+      save(next);
+    },
+    retainIdentity: (identity) => {
+      const previous = all();
+      const own = Object.hasOwn(previous, identity)
+        ? previous[identity]
+        : undefined;
+      save(identity && own ? { [identity]: own } : {});
+    },
+  };
+}
+
+/** True for a held request that was sent and has no answer: what a reload must not lose. */
+function unanswered(value: unknown): value is StoredRequest & { state: string } {
+  if (!value || typeof value !== "object") return false;
+  const held = value as { state?: unknown; intent?: unknown; key?: unknown };
+  return (
+    (held.state === "pending" || held.state === "unknown") &&
+    !!held.intent &&
+    typeof held.key === "string"
+  );
+}
+
 export class HeldWork {
+  constructor(
+    private readonly store?: RequestStore,
+    private readonly caseStore?: CaseEditStore,
+  ) {}
   private identity = "";
   // Each sign-in is one generation. A sign-out or a change of identity ends it, and a slot
   // taken in an ended generation reads and writes nothing, even if the same person signs in.
@@ -89,14 +204,111 @@ export class HeldWork {
       this.generation += 1;
       this.entries.clear();
       this.running.clear();
+      this.recovered.clear();
       // Told after rendering, so no form is updated while another is drawn.
       queueMicrotask(() => this.changed());
     }
   }
 
+  /** Establishes scope only after Studio confirms the signed-in identity. */
+  confirmIdentity(
+    identity: string,
+    canRecoverRequests = true,
+    canRecoverCases = true,
+  ) {
+    this.enter(identity);
+    this.store?.retainIdentity?.(canRecoverRequests ? identity : "");
+    this.caseStore?.retainIdentity(canRecoverCases ? identity : "");
+  }
+
+  /** Only restore a stored case edit against the draft revision it was made against. */
+  confirmCaseDrafts(drafts: ReadonlyMap<string, number>): boolean {
+    if (!this.caseStore) return false;
+    const all = this.caseStore.read(this.identity);
+    const verified = Object.fromEntries(
+      Object.entries(all).filter(
+        ([slot, edits]) =>
+          drafts.get(slot.slice("cases:".length)) === edits.revision,
+      ),
+    );
+    if (Object.keys(verified).length === Object.keys(all).length) return false;
+    this.caseStore.write(this.identity, verified);
+    return true;
+  }
+
+  private keepCases(name: string, edits?: HeldCaseEdits<unknown>) {
+    if (!this.caseStore || !name.startsWith("cases:")) return;
+    const current = this.caseStore.read(this.identity);
+    if (edits && Array.isArray(edits.cases) && !edits.fromSavedCases)
+      current[name] = { revision: edits.revision, cases: edits.cases };
+    else delete current[name];
+    this.caseStore.write(this.identity, current);
+  }
+
+  /** Workflow IDs behind the same held work that prevents an identity switch. */
+  blockingWorkflows(): string[] {
+    const slots = new Set([
+      ...this.running.keys(),
+      ...Object.keys(this.store?.read(this.identity) ?? {}),
+      ...Object.keys(this.caseStore?.read(this.identity) ?? {}),
+    ]);
+    for (const [name, value] of this.entries) {
+      const attempt = value as { state: string; seen?: boolean };
+      if (
+        name.startsWith("cases:") ||
+        (name.startsWith("request:") &&
+          !(attempt.state === "accepted" && attempt.seen))
+      )
+        slots.add(name);
+    }
+    const ids = new Set<string>();
+    for (const slot of slots) {
+      const name = /^(?:cases|request):([^#]+)(?:#acting)?$/.exec(slot)?.[1];
+      if (name) ids.add(name);
+    }
+    return [...ids];
+  }
+
+  /** Keeps exactly the current identity's unanswered requests across a reload. */
+  private keep() {
+    if (!this.store || !this.identity) return;
+    const requests = this.store.read(this.identity);
+    // An unopened workflow may still have a request worth recovering after a reload.
+    for (const name of this.recovered) delete requests[name];
+    for (const [name, value] of this.entries)
+      if (name.startsWith("request:") && unanswered(value))
+        requests[name] = { values: value.values, key: value.key, intent: value.intent };
+    this.store.write(this.identity, requests);
+  }
+
+  /** A request kept across a reload comes back once, with its outcome unknown. */
+  private recover(name: string) {
+    if (!this.store || !this.identity || this.entries.has(name)) return;
+    if (!name.startsWith("request:") || this.recovered.has(name)) return;
+    this.recovered.add(name);
+    const kept = this.store.read(this.identity)[name];
+    if (!kept) return;
+    this.entries.set(name, {
+      id: ++attempts,
+      values: kept.values,
+      key: kept.key,
+      intent: kept.intent,
+      state: "unknown",
+      message: RECOVERED_REQUEST,
+    });
+  }
+  // The request slots already looked for in storage in this sign-in.
+  private recovered = new Set<string>();
+
   /** The slot `name` of `identity` in the current sign-in. */
   slot<T>(identity: string, name: string): HeldSlot<T> {
     this.enter(identity);
+    this.recover(name);
+    if (name.startsWith("cases:") && !this.entries.has(name)) {
+      const stored = this.caseStore?.read(identity)[name];
+      if (stored)
+        this.entries.set(name, { ...stored, generation: ++editGenerations });
+    }
     const generation = this.generation;
     const current = () => this.identity === identity && this.generation === generation;
     return {
@@ -104,11 +316,15 @@ export class HeldWork {
       hold: (value: T) => {
         if (!current()) return;
         this.entries.set(name, value);
+        this.keepCases(name, value as HeldCaseEdits<unknown>);
+        if (name.startsWith("request:")) this.keep();
         this.changed();
       },
       drop: () => {
         if (!current() || !this.entries.has(name)) return;
         this.entries.delete(name);
+        this.keepCases(name);
+        if (name.startsWith("request:")) this.keep();
         this.changed();
       },
       subscribe: (listener: () => void) => {
@@ -130,6 +346,20 @@ export class HeldWork {
         return work.finally(done);
       },
       running: () => (current() ? (this.running.get(name) ?? 0) : 0),
+      acting: <R>(work: Promise<R>): Promise<R> => {
+        if (!current()) return work;
+        const key = `${name}#acting`;
+        this.running.set(key, (this.running.get(key) ?? 0) + 1);
+        this.changed();
+        const done = () => {
+          if (!current()) return;
+          const left = (this.running.get(key) ?? 1) - 1;
+          if (left > 0) this.running.set(key, left);
+          else this.running.delete(key);
+          this.changed();
+        };
+        return work.finally(done);
+      },
     };
   }
 
@@ -140,9 +370,11 @@ export class HeldWork {
    * reload would forget it, and a fresh form could send the same request again.
    */
   holding(): Holding {
-    let waiting = this.running.size > 0;
+    let waiting =
+      this.running.size > 0 ||
+      Object.keys(this.store?.read(this.identity) ?? {}).length > 0;
     let answered = false;
-    let edits = false;
+    let edits = Object.keys(this.caseStore?.read(this.identity) ?? {}).length > 0;
     for (const [name, value] of this.entries) {
       if (name.startsWith("request:")) {
         const attempt = value as { state: string; seen?: boolean };
@@ -150,7 +382,11 @@ export class HeldWork {
         // A seen acceptance is kept to be shown again, and is in no switch's way.
         else if (!(attempt.state === "accepted" && attempt.seen)) answered = true;
       }
-      if (name.startsWith("cases:")) edits = true;
+      if (name.startsWith("cases:")) {
+        const cases = value as HeldCaseEdits<unknown>;
+        if (!cases.fromSavedCases) edits = true;
+        else if (cases.uncertainRun) waiting = true;
+      }
     }
     return { waiting, answered, edits };
   }
@@ -161,6 +397,7 @@ export class HeldWork {
     this.generation += 1;
     this.entries.clear();
     this.running.clear();
+    this.recovered.clear();
     this.changed();
   }
 
@@ -207,7 +444,7 @@ export function useHeld<T>(slot: HeldSlot<T>): T | undefined {
  * - unknown: no answer could be read as a refusal; only the same request may be sent again.
  * - accepted: settled; held until a new request is started from it.
  * - refused, ended: settled; held until a form takes it while nothing covers the page. Ended
- *   means nothing was sent (no active version, or the lookup failed).
+ *   means nothing was sent or the Studio confirmed that the key was abandoned.
  */
 export type HeldAttempt<I, R, F = unknown, V = unknown> = {
   id: number;
@@ -216,7 +453,7 @@ export type HeldAttempt<I, R, F = unknown, V = unknown> = {
   intent: I | null;
 } & (
   | { state: "preparing" }
-  | { state: "pending" }
+  | { state: "pending"; recovery?: "status" | "give_up" }
   | { state: "unknown"; message: string }
   | { state: "accepted"; run: R; seen: boolean }
   | { state: "refused"; message: string; failure: F }
@@ -322,11 +559,15 @@ export function endAttempt<I, R, F, V>(
 /** Sends an unknown attempt's same request again, as a new attempt. Returns its number. */
 export function retryAttempt<I, R, F, V>(
   slot: HeldSlot<HeldAttempt<I, R, F, V>>,
+  recovery?: "status" | "give_up",
 ): number | null {
   const held = slot.get();
   if (!slot.isCurrent() || held?.state !== "unknown" || !held.intent) return null;
   const id = ++attempts;
-  slot.hold({ id, values: held.values, key: held.key, intent: held.intent, state: "pending" });
+  slot.hold({
+    id, values: held.values, key: held.key, intent: held.intent, state: "pending",
+    ...(recovery ? { recovery } : {}),
+  });
   return id;
 }
 
@@ -380,6 +621,20 @@ export interface HeldCaseEdits<C> {
   revision: number;
   cases: C[];
   generation: number;
+  fromSavedCases?: true;
+  uncertainRun?: { before: string | undefined; submitted: unknown };
+}
+
+/** Remember a lost case response alongside the edits it ran. */
+export function holdUncertainCaseRun<C>(
+  slot: HeldSlot<HeldCaseEdits<C>>,
+  generation: number | undefined,
+  before: string | undefined,
+  submitted: unknown,
+): void {
+  const held = slot.get();
+  if (held && held.generation === generation)
+    slot.hold({ ...held, uncertainRun: { before, submitted } });
 }
 
 // Edit generations come from one counter that never restarts, so a number once handed out is
@@ -392,6 +647,19 @@ export function holdCaseEdits<C>(
   cases: C[],
 ) {
   slot.hold({ revision, cases, generation: ++editGenerations });
+}
+
+/** Track a run of saved cases without recording it as an edit. */
+export function beginCaseRun<C>(
+  slot: HeldSlot<HeldCaseEdits<C>>,
+  revision: number,
+  cases: C[],
+): number {
+  const held = slot.get();
+  if (held) return held.generation;
+  const generation = ++editGenerations;
+  slot.hold({ revision, cases, generation, fromSavedCases: true });
+  return generation;
 }
 
 /** The generation of the edits held now, which an action records when it starts. */
@@ -434,6 +702,10 @@ export function carryCaseEdits<C>(
 ): C[] | undefined {
   const held = slot.get();
   if (!held || held.revision > revision) return undefined;
+  if (held.fromSavedCases) {
+    if (held.revision < revision) slot.drop();
+    return held.revision === revision && held.uncertainRun ? held.cases : undefined;
+  }
   if (held.revision < revision) holdCaseEdits(slot, revision, held.cases);
   return held.cases;
 }

@@ -7,51 +7,49 @@ from pathlib import Path
 from secrets import token_urlsafe
 
 from collection_examples import (
-    collection_parent,
     completeness_definition,
     procurement_definition,
     procurement_workflow,
 )
-from eva_workflow_sdk import Client
 from fastapi.testclient import TestClient
 from fixtures import workflow
-from journey import Studio as StudioClient
-from journey import adopt_v2, initial_releases
+from journey import adopt_v2, initial_releases, session
+from workflow_studio_server.api import create_app
+from workflow_studio_server.demo_identities import seed_local_roles
+from workflow_studio_server.runtime import Studio
+from workflow_studio_server.server import run_server
+from workflow_studio_server.type_packs import PackFault, format_pack_fault, validate
 
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
-from studio_lab.server import run_server
-from studio_lab.type_packs import PackFault, validate
 
-
-def collection_releases(author):
+def collection_releases(author, owner):
     totals = author.qualify(author.save_rule(procurement_definition(), 0))
-    reviewed = author.publish(procurement_workflow(totals))
-    child = reviewed.release.model_dump(mode="json")
+    reviewed = author.publish(procurement_workflow(totals), owner)
     completeness = author.qualify(author.save_rule(completeness_definition(), 0))
     return {
         "review-procurement-totals": (reviewed, totals),
-        "purchase-intake": (author.publish(collection_parent(child, "purchase-intake")), totals),
-        "purchase-recheck": (author.publish(collection_parent(child, "purchase-recheck")), totals),
         "inspection-document-completeness": (
-            author.publish(workflow("inspection-document-completeness", completeness)),
+            author.publish(workflow("inspection-document-completeness", completeness), owner),
             completeness,
         ),
     }
 
 
 def seed(database, upgrade_intake):
-    author_code = token_urlsafe(24)
+    codes = {role: token_urlsafe(24) for role in ("developer", "release-owner")}
     service = Studio(database)
     try:
-        app = create_app(service, fixture_access={author_code: ("lab", "author")})
-        with TestClient(app) as transport, Client(transport) as client:
-            client.sign_in_fixture(author_code)
-            author = StudioClient(transport, client)
-            releases = initial_releases(author)
+        seed_local_roles(service, "lab")
+        app = create_app(
+            service, fixture_access={code: ("lab", role) for role, code in codes.items()}
+        )
+        with (
+            session(TestClient(app), codes, "developer") as author,
+            session(TestClient(app), codes, "release-owner") as owner,
+        ):
+            releases = initial_releases(author, owner)
             if upgrade_intake:
-                releases["intake-v2"] = adopt_v2(author)
-            releases.update(collection_releases(author))
+                releases["intake-v2"] = adopt_v2(author, owner)
+            releases.update(collection_releases(author, owner))
         return {
             name: {
                 "release_id": contract.release.id,
@@ -69,7 +67,7 @@ def main():
         # Before the port is probed or the database file is created.
         validate()
     except PackFault as fault:
-        raise SystemExit(f"type_pack_invalid: {fault}") from None
+        raise SystemExit(f"type_pack_invalid: {format_pack_fault(fault)}") from None
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ui-directory", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)

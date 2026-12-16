@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { version as sdkVersion } from "../../packages/eva-workflow-client/package.json";
+import { useWorkflowReleases } from "./common/useWorkflowReleases";
+import { LoadMore } from "./common/LoadMore";
+import { useState } from "react";
+import { version as sdkVersion } from "../../packages/workflow-studio-client/package.json";
 import { Code2, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +18,7 @@ import {
   sdkLanguages,
   starterCommands,
 } from "./sdk-examples";
+import { isCertifiedDraft } from "./authoring-rights";
 import type { Draft, Release } from "./types";
 
 function CopyableExample({ label, code }: { label: string; code: string }) {
@@ -50,6 +53,18 @@ function CopyableExample({ label, code }: { label: string; code: string }) {
   );
 }
 
+// A same-ID save needs a known SDK owner. A certified revision also needs
+// its own passing examples and confirmation before it can be submitted.
+function authoringNote(draft: Draft): string | null {
+  if (draft.revision === 0 || draft.authoring_surface === "canvas")
+    return "Edit this workflow in Builder. To author a separate workflow in code, choose an unused workflow ID.";
+  if (draft.authoring_surface !== "python")
+    return "A recorded author must confirm the original editor before this draft can be changed.";
+  if (isCertifiedDraft(draft.spec, null))
+    return "Use the Python SDK to save the draft. Run its example cases, review the results and confirm the summary for the new revision before submitting it.";
+  return null;
+}
+
 export function SdkExamples({
   api,
   draft,
@@ -62,28 +77,15 @@ export function SdkExamples({
   currentRelease: Release | null;
 }) {
   const workflowId = draft.spec.id;
-  const [releases, setReleases] = useState<Release[] | null>(null);
-  const [releaseError, setReleaseError] = useState(false);
+  const note = authoringNote(draft);
+  const list = useWorkflowReleases(api, workflowId, currentRelease?.id ?? "");
+  const releases = list.loading && !list.items.length ? null : list.items;
+  const releaseError = list.error;
   const [selection, setSelection] = useState<{
     workflow: string;
     release: string;
     revision: number;
   }>();
-  useEffect(() => {
-    let active = true;
-    api<Release[]>("/releases").then(
-      (items) => {
-        if (active) setReleases(items);
-      },
-      () => {
-        if (active) setReleaseError(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [api]);
-
   const candidates =
     releases?.filter((item) => item.workflow_id === workflowId) ?? [];
   if (
@@ -109,8 +111,8 @@ export function SdkExamples({
       </h3>
       <p className="section-description">
         Install the SDK {sdkVersion} package for your language in the consumer
-        project. Set <code>EVA_STUDIO_URL</code> to your loopback Studio URL.
-        For fixture identities, set <code>EVA_FIXTURE_ACCESS_CODE</code> locally
+        project. Set <code>STUDIO_URL</code> to your loopback Studio URL.
+        For fixture identities, set <code>STUDIO_FIXTURE_ACCESS_CODE</code> locally
         using the code issued by your foreground server.
       </p>
       {!dirty && candidates.length > 0 && (
@@ -141,8 +143,9 @@ export function SdkExamples({
           </SelectRoot>
         </div>
       )}
+      {!dirty && <LoadMore load={list.loadMore} disabled={list.loading} />}
       <Tabs defaultValue="Python" className="min-w-0">
-        <TabsList aria-label="SDK language">
+        <TabsList aria-label="SDK language" variant="underline">
           {sdkLanguages.map((language) => (
             <TabsTrigger key={language} value={language}>
               {language}
@@ -151,20 +154,22 @@ export function SdkExamples({
         </TabsList>
         {sdkLanguages.map((language) => (
           <TabsContent key={language} value={language} className="min-w-0">
-            <p className="section-description">
-              Save either example as{" "}
-              <code>
-                {language === "Python" ? "example.py" : "example.mts"}
-              </code>{" "}
-              and run{" "}
-              <code>
-                {language === "Python"
-                  ? "python example.py"
-                  : "node example.mts"}
-              </code>
-              .
-            </p>
-            <h4 className="font-semibold">Run a published release</h4>
+            {(release || !note) && (
+              <p className="section-description">
+                Save one example at a time as{" "}
+                <code>
+                  {language === "Python" ? "example.py" : "example.mts"}
+                </code>{" "}
+                and run{" "}
+                <code>
+                  {language === "Python"
+                    ? "python example.py"
+                    : "node example.mts"}
+                </code>
+                .
+              </p>
+            )}
+            <h4>Run a published release</h4>
             {release ? (
               <>
                 <p className="section-description">
@@ -173,7 +178,7 @@ export function SdkExamples({
                 <p className="section-description">
                   Save input JSON that matches this release as{" "}
                   <code>inputs.json</code>. Save the release, inputs and a
-                  unique <code>EVA_REQUEST_KEY</code> (for example, a UUID)
+                  unique <code>STUDIO_REQUEST_KEY</code> (for example, a UUID)
                   together before submitting. Check Run history after an
                   uncertain submission. Replay explicitly with the same key,
                   release and inputs. An accepted run can pause in Review inbox
@@ -194,33 +199,39 @@ export function SdkExamples({
                     : releaseError
                       ? "Published versions could not be loaded. Reopen API & SDK to retry."
                       : releases
-                        ? "This workflow has no published version. Publish the saved draft in Builder first."
+                        ? "This workflow has no published version. Ask an author to submit it from its original editor."
                         : "Loading published versions…"}
               </p>
             )}
-            <h4 className="font-semibold">Save and publish a definition</h4>
-            <p className="section-description">
-              Export workflow JSON to <code>{workflowId}.json</code>. This
-              example writes a new saved revision using revision{" "}
-              {draft.revision} and then publishes it. Use an author identity and
-              have the required synthetic operations approved before publishing.
-              Reload Studio after running the example to see the new revision.
-              The published version cannot run until a different person holding
-              the release owner role activates it.
-              {dirty && " The JSON export includes your unsaved changes."}
-            </p>
-            <CopyableExample
-              label={
-                release
-                  ? `${language} SDK authoring example`
-                  : `${language} SDK example`
-              }
-              code={authoringExample(language, draft)}
-            />
+            <h4>Author a workflow</h4>
+            {note ? (
+              <p className="section-description">{note}</p>
+            ) : (
+              <>
+                <p className="section-description">
+                  Export workflow JSON to <code>{workflowId}.json</code>. This
+                  example saves a new revision based on revision {draft.revision}{" "}
+                  and then publishes it. Use an author identity and have the
+                  required synthetic operations approved before publishing.
+                  Reload Studio after running the example to see the new revision.
+                  A separate release owner must activate the version before it
+                  can run.
+                  {dirty && " The JSON export includes your unsaved changes."}
+                </p>
+                <CopyableExample
+                  label={
+                    release
+                      ? `${language} SDK authoring example`
+                      : `${language} SDK example`
+                  }
+                  code={authoringExample(language, draft)}
+                />
+              </>
+            )}
           </TabsContent>
         ))}
       </Tabs>
-      <h4 className="font-semibold">Start and test a local workflow</h4>
+      <h4>Start and test a local workflow</h4>
       <p className="section-description">
         Install the matching offline developer runtime for the test command. The
         human-review starter tests run in a disposable workspace.

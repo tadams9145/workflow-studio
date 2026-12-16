@@ -5,7 +5,8 @@ import json
 from copy import deepcopy
 
 import pytest
-from eva_workflow_sdk import (
+from fastapi.testclient import TestClient
+from workflow_studio_sdk import (
     AsyncClient,
     Client,
     DecisionRequest,
@@ -14,13 +15,12 @@ from eva_workflow_sdk import (
     __version__,
     generate_client,
 )
-from eva_workflow_sdk.cli import main
-from eva_workflow_sdk.contracts import Binding, FieldSpec, Node, ValueSchema, Workflow
-from fastapi.testclient import TestClient
+from workflow_studio_sdk.cli import main
+from workflow_studio_sdk.contracts import Binding, FieldSpec, Node, ValueSchema, Workflow
+from workflow_studio_server.api import create_app
+from workflow_studio_server.fixtures import review_template
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.api import create_app
-from studio_lab.fixtures import review_template
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 REVIEWER = "synthetic-reviewer-access-code"
@@ -281,6 +281,7 @@ def test_cli_generate_and_inspect_are_pinned_and_redacted(
     monkeypatch.setattr("sys.stdin", io.StringIO(REVIEWER + "\n"))
     export = tmp_path / "redacted.json"
     before = service.db.total_changes
+    reads = len(service.items("access_record", "lab", limit=10_000))
     assert (
         main(
             [
@@ -313,7 +314,12 @@ def test_cli_generate_and_inspect_are_pinned_and_redacted(
     )
     assert "private-code-canary" not in report
     assert transport.get(f"/api/runs/{run.id}").json()["status"] == "blocked"
-    assert service.db.total_changes == before
+    # Nothing is written but the record of that one read of the request (OBS-6).
+    written = service.items("access_record", "lab", limit=10_000)
+    assert [(r["request_id"], r["content"]) for r in written[: len(written) - reads]] == [
+        (run.id, "request")
+    ]
+    assert service.db.total_changes == before + 1
 
 
 @pytest.mark.asyncio

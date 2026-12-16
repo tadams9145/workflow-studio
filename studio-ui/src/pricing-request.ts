@@ -8,12 +8,18 @@ export type PricingApi = <T>(
 ) => Promise<T>;
 export type OpaStatus = "none" | "in_flight";
 
+export function requestedPrice(value: string): string | undefined {
+  const trimmed = value.trim();
+  const amount = trimmed.includes(".") ? trimmed : `${trimmed}.00`;
+  return /^(0|[1-9][0-9]{0,17})\.[0-9]{1,6}$/.test(amount) ? amount : undefined;
+}
+
 type Example = {
   dossier: Record<string, JsonValue> & { acr_id: string };
   generation: number;
 };
 
-type PricingIntent = {
+export type PricingIntent = {
   releaseId: string;
   requested: string;
   opaStatus: OpaStatus;
@@ -27,13 +33,14 @@ export function createPricingIntent(
   releaseId: string,
   requested: string,
   opaStatus: OpaStatus,
+  submissionKey: string = crypto.randomUUID(),
 ): PricingIntent {
   return {
     releaseId,
     requested,
     opaStatus,
     caseKey: crypto.randomUUID(),
-    submissionKey: crypto.randomUUID(),
+    submissionKey,
   };
 }
 

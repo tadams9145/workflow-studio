@@ -9,21 +9,21 @@ from shutil import copyfile
 from types import ModuleType
 
 import pytest
-from eva_workflow_sdk import (
+from fastapi.testclient import TestClient
+from workflow_studio_sdk import (
     Client,
     DecisionRequest,
     ReleaseContract,
     WorkflowBundle,
     generate_client,
 )
-from eva_workflow_sdk.release_comparison import compare_releases
-from fastapi.testclient import TestClient
+from workflow_studio_sdk.release_comparison import compare_releases
+from workflow_studio_server.api import create_app
+from workflow_studio_server.developer import run_bundle_tests
+from workflow_studio_server.runtime import Studio
 
 from examples.finance_review.catalog import install
 from examples.finance_review.evolution import make_bundle
-from studio_lab.api import create_app
-from studio_lab.developer import run_bundle_tests
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import install_fixture
 
 _ROOT = Path(__file__).resolve().parents[1]

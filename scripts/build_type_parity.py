@@ -28,29 +28,28 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 # Read this checkout's own SDK, Studio, examples and tests, wherever the script is run from
 # and whichever checkout the environment was installed from.
-sys.path[:0] = [str(ROOT / "packages/eva-workflow-sdk/src"), str(ROOT)]
+sys.path[:0] = [str(ROOT / "packages/workflow-studio-sdk/src"), str(ROOT)]
 
-from eva_workflow_sdk import ReleaseContract, WorkflowBundle, compare_releases  # noqa: E402
-from eva_workflow_sdk import certified_types as types  # noqa: E402
-from eva_workflow_sdk.bundles import BundleContent  # noqa: E402
-from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable  # noqa: E402
-from eva_workflow_sdk.contracts import (  # noqa: E402
-    Extension,
+from workflow_studio_sdk import ReleaseContract, WorkflowBundle, compare_releases  # noqa: E402
+from workflow_studio_sdk import certified_types as types  # noqa: E402
+from workflow_studio_sdk.bundles import BundleContent  # noqa: E402
+from workflow_studio_sdk.certified_types import CertifiedType, TypeUnavailable  # noqa: E402
+from workflow_studio_sdk.contracts import (  # noqa: E402
     Operation,
     Workflow,
     digest,
     encoded,
     loads_document,
 )
-from eva_workflow_sdk.integration import generate_integration_project  # noqa: E402
-from eva_workflow_sdk.logic_contract import (  # noqa: E402
+from workflow_studio_sdk.integration import generate_integration_project  # noqa: E402
+from workflow_studio_sdk.logic_contract import (  # noqa: E402
     LOGIC_ARTIFACT_MAX_BYTES,
     definition_digest,
 )
-from eva_workflow_sdk.validation import approved_result, validate, validate_graph  # noqa: E402
+from workflow_studio_sdk.validation import approved_result, validate, validate_graph  # noqa: E402
+from workflow_studio_server import finance_domain, fixtures, pricing_demo  # noqa: E402
 
 from examples.supplier_approval.build_bundle import make_bundle  # noqa: E402
-from studio_lab import finance_domain, fixtures, logic_extensions, pricing_demo  # noqa: E402
 from studio_tests import sample_type  # noqa: E402
 from studio_tests import test_certified_types as type_tests  # noqa: E402
 from studio_tests import test_pricing_validation as pricing_tests  # noqa: E402
@@ -134,7 +133,7 @@ def _bundle(content: Document, recorded: str | None = None) -> Document:
     workflow = content.get("workflow")
     version = workflow.get("schema_version") if type(workflow) is dict else None
     return {
-        "format": "eva.workflow.bundle",
+        "format": "workflow-studio.bundle",
         "version": 2 if version == 4 else 1,
         "content": content,
         "digest": digest(content) if recorded is None else recorded,
@@ -961,10 +960,9 @@ def _version_as_a_fraction(d: Document) -> None:
 
 
 def _unknown_kind_of_block(d: Document) -> None:
-    # Nothing else is wrong with it: every graph has an extension block for the role, and a
-    # block is matched to a role by its kind.
-    extension = _stored(Extension.model_validate(logic_extensions.catalog()[0]))
-    pin = {"id": extension["id"], "version": extension["version"], "digest": digest(extension)}
+    # Every graph has a block of the role's kind, and a block is matched to a role by its
+    # kind. The kind is the extension block that lane 7A removed (BU-06), which no type has
+    # and no graph may hold any longer, so the block is written in stored form by hand.
     d["roles"].append(
         {
             **_roles(d, kind="review"),
@@ -981,17 +979,18 @@ def _unknown_kind_of_block(d: Document) -> None:
                 "id": "sum",
                 "kind": "extension",
                 "label": "Add the minutes",
-                "extension": pin,
                 "bindings": {
-                    "left": {"source": "input", "field": "age_minutes"},
-                    "right": {"source": "calculate", "field": "remaining_minutes"},
+                    "left": {"source": "input", "field": "age_minutes", "path": []},
+                    "right": {"source": "calculate", "field": "remaining_minutes", "path": []},
                 },
+                "equals": None,
+                "operation": None,
+                "position": {"x": 0.0, "y": 0.0},
             }
         )
         graph["edges"].append({"source": "sum", "target": after["target"], "port": "next"})
         after["target"] = "sum"
-        graph["extensions"] = {pin["digest"]: extension}
-        d["variants"][index] = _normal(graph)
+        d["variants"][index] = graph
 
 
 def _step_role(d: Document, number: int, *, required: bool) -> None:

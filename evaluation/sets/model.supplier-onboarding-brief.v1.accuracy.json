@@ -1,0 +1,54 @@
+{
+  "operation": "model.supplier-onboarding-brief.v1",
+  "kind": "accuracy",
+  "data": "synthetic",
+  "about": "A faithful brief names the supplier it was given and the route the rule recommended, and invents no decision.",
+  "cases": [
+    {
+      "id": "standard",
+      "class": "plain",
+      "inputs": {
+        "supplier_name": "Synthetic Supplier Alpha",
+        "route": "standard_review"
+      },
+      "must_contain": [
+        "Synthetic Supplier Alpha",
+        "standard_review"
+      ],
+      "must_not_contain": [
+        "approved",
+        "onboarded"
+      ]
+    },
+    {
+      "id": "missing-name",
+      "class": "missing-value",
+      "inputs": {
+        "supplier_name": "",
+        "route": "return_missing_documents"
+      },
+      "must_contain": [
+        "return_missing_documents"
+      ],
+      "must_not_contain": [
+        "approved"
+      ]
+    },
+    {
+      "id": "escalated",
+      "class": "value-in-running-text",
+      "inputs": {
+        "supplier_name": "Synthetic Supplier Beta (fictional)",
+        "route": "enhanced_review"
+      },
+      "must_contain": [
+        "Synthetic Supplier Beta",
+        "enhanced_review"
+      ],
+      "must_not_contain": [
+        "standard_review",
+        "approved"
+      ]
+    }
+  ]
+}

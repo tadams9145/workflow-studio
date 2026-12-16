@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from eva_workflow_sdk import Client
-from eva_workflow_sdk.client import Transport
+from workflow_studio_sdk import Client
+from workflow_studio_sdk.client import Transport
 
 
 def create_review_packet(

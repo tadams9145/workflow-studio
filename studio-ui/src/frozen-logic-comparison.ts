@@ -1,5 +1,5 @@
-import { sha256 } from "../../packages/eva-workflow-client/src/canonical";
-import { validateFrozenLogic } from "../../packages/eva-workflow-client/src/logic-contract";
+import { sha256 } from "../../packages/workflow-studio-client/src/canonical";
+import { validateFrozenLogic } from "../../packages/workflow-studio-client/src/logic-contract";
 import type { Evaluation, LogicApi, LogicBatch } from "./custom-logic";
 import type { LogicCase, LogicFrozen } from "./types";
 import { authoringWire } from "./workflow-authoring";

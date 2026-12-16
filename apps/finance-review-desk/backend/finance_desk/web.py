@@ -1,10 +1,10 @@
 """Bounded same-origin JSON API and locally authored error messages."""
 
-from eva_workflow_sdk import StudioRequestError
-from eva_workflow_sdk.contracts import loads_document
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from workflow_studio_sdk import StudioRequestError
+from workflow_studio_sdk.contracts import loads_document
 
 _MAX_BODY = 8192
 _BUSINESS_MAX_BODY = 65536

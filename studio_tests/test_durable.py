@@ -4,13 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
-from eva_workflow_sdk import Client, StudioRequestError, StudioWaitTimeout
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, StudioRequestError, StudioWaitTimeout
+from workflow_studio_server.api import create_app
+from workflow_studio_server.checkpoints import LocalCheckpoints
+from workflow_studio_server.contracts import Denied
+from workflow_studio_server.runtime import RetryableFixtureError, Studio
 
-from studio_lab.api import create_app
-from studio_lab.checkpoints import LocalCheckpoints
-from studio_lab.contracts import Denied
-from studio_lab.runtime import RetryableFixtureError, Studio
 from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 
@@ -132,7 +132,7 @@ def test_restart_before_dispatch_recovers(tmp_path, stage):
 
 
 @pytest.mark.parametrize("stage", ["before_dispatch", "after_dispatch", "before_commit"])
-def test_uncertain_operation_is_never_replayed(tmp_path, stage):
+def test_uncertain_nonrepeatable_operation_is_never_replayed(tmp_path, stage):
     path = tmp_path / "uncertain.sqlite"
     s = Studio(path)
     r = s.submit(
@@ -149,6 +149,13 @@ def test_uncertain_operation_is_never_replayed(tmp_path, stage):
     s._boundary = crash
     with pytest.raises(Crash):
         s.work_next()
+    # AR-24 permits interrupted reads and drafts. Exercise the retained uncertainty
+    # rule with a nonrepeatable intent; Release 1 refuses to register such an operation.
+    raw = s.get("run", r["id"], "lab")
+    intent = raw["_execution"]["dispatch"]["intent"]
+    intent["operation"]["effect"] = "write"
+    s.put("broker_intent", intent["binding"]["call_id"], "lab", intent)
+    s.put("run", r["id"], "lab", raw)
     s.close()
     s = Studio(path)
     assert not s.work_next()
@@ -388,14 +395,16 @@ def test_lost_acceptance_response_replays_same_queued_run(lab, monkeypatch):
     assert len(client.history()) == 1 and recovered.status == "queued"
 
 
-def test_queue_limit_rejects_atomically(lab):
-    service, _, _, client = lab
+def test_queue_limit_rejects_atomically(monkeypatch, request):
+    # Leave room for both overflow attempts so only the worker queue can refuse them.
+    monkeypatch.setenv("STUDIO_LIMIT_PERSON_REQUESTS_PER_HOUR", "102")
+    service, _, _, client = request.getfixturevalue("lab")
     rel = publish_active(client, "service-brief", 1)["id"]
     for i in range(100):
         client.submit_run(rel, {"case_id": "CASE-1042"}, f"queued-key-{i:04d}")
     with pytest.raises(StudioRequestError) as error:
         client.submit_run(rel, {"case_id": "CASE-1042"}, "overflow-key-001")
-    assert error.value.status_code == 409
+    assert (error.value.status_code, error.value.code) == (409, "queue_full")
     assert len(service.items("run", "lab", -1)) == len(service.items("request", "lab", -1)) == 100
     runs = service.items("run", "lab")
     with service.db:
@@ -407,7 +416,7 @@ def test_queue_limit_rejects_atomically(lab):
         )
     with pytest.raises(StudioRequestError) as error:
         client.submit_run(rel, {"case_id": "CASE-1042"}, "overflow-key-002")
-    assert error.value.status_code == 409
+    assert (error.value.status_code, error.value.code) == (409, "queue_full")
     assert len(service.items("request", "lab")) == 100
 
 

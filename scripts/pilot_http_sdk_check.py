@@ -85,11 +85,11 @@ def fixture_input() -> tuple[str, str]:
 
 
 def local_archives() -> tuple[str, Path, Path]:
-    sdk = ROOT / "packages/eva-workflow-sdk/pyproject.toml"
+    sdk = ROOT / "packages/workflow-studio-sdk/pyproject.toml"
     version = tomllib.loads(sdk.read_text())["project"]["version"]
     directory = ROOT / "artifacts/sdk"
-    wheel = directory / f"eva_workflow_sdk-{version}-py3-none-any.whl"
-    tarball = directory / f"eva-workflow-client-{version}.tgz"
+    wheel = directory / f"workflow_studio_sdk-{version}-py3-none-any.whl"
+    tarball = directory / f"workflow-studio-client-{version}.tgz"
     checksums = {
         filename: checksum
         for checksum, filename in (
@@ -144,14 +144,14 @@ def install(directory: Path) -> tuple[str, str, dict[str, str]]:
             """
 from importlib.util import find_spec
 from pathlib import Path
-import eva_workflow_sdk
+import workflow_studio_sdk
 import httpx
-assert '/python-env/' in eva_workflow_sdk.__file__
+assert '/python-env/' in workflow_studio_sdk.__file__
 assert '/python-env/' in httpx.__file__
-assert all(find_spec(name) is None for name in ('studio_lab', 'langgraph', 'fastapi', 'eva_force'))
+assert all(find_spec(name) is None for name in ('workflow_studio_server', 'langgraph', 'fastapi'))
 for name in ('service.py', 'supplier.py'):
     compile(Path(name).read_bytes(), name, 'exec')
-print(eva_workflow_sdk.__version__)
+print(workflow_studio_sdk.__version__)
 """,
         ],
         directory,
@@ -162,14 +162,14 @@ print(eva_workflow_sdk.__version__)
             "node",
             "--input-type=module",
             "-e",
-            "import { Client, StudioRequestError } from '@eva/workflow-client';"
+            "import { Client, StudioRequestError } from '@workflow-studio/client';"
             "if (typeof Client !== 'function' || typeof StudioRequestError !== 'function') process.exit(1);",
         ],
         directory,
     )
     command("Check TypeScript consumer entry point", ["node", "--check", "service.mjs"], directory)
     node_version = json.loads(
-        (directory / "node_modules/@eva/workflow-client/package.json").read_text()
+        (directory / "node_modules/@workflow-studio/client/package.json").read_text()
     )["version"]
     if python_version != version or node_version != version:
         raise CheckFailed("The installed SDK versions do not match the pilot package version.")
@@ -231,7 +231,7 @@ def main() -> None:
 
     try:
         codes = fixture_input() if args.loopback else ()
-        with tempfile.TemporaryDirectory(prefix="eva-pilot-http-sdk-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="workflow-studio-pilot-http-sdk-") as temporary:
             directory = Path(temporary)
             python, version, dependencies = install(directory)
             consumers: dict[str, object] = {}

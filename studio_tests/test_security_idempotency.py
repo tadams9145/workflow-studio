@@ -1,9 +1,9 @@
 """ST-18: workspace/caller keys cannot disclose another member's run."""
 
 import pytest
+from workflow_studio_server.contracts import Denied
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.contracts import Denied
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import publish_active
 
 

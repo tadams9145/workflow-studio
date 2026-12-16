@@ -1,7 +1,7 @@
 """Qualify the synthetic pricing draft through the same three cases as the analyst."""
 
-from studio_lab import pricing_cases, pricing_demo
-from studio_lab.runtime import Studio
+from workflow_studio_server import pricing_cases, pricing_demo
+from workflow_studio_server.runtime import Studio
 
 
 def qualify_pricing_draft(studio: Studio, revision: int) -> None:

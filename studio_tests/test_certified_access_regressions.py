@@ -2,8 +2,9 @@
 
 from dataclasses import replace
 
-from studio_lab import pricing_demo, type_packs
-from studio_lab.contracts import Denied
+from workflow_studio_server import pricing_demo, type_packs
+from workflow_studio_server.contracts import Denied
+
 from studio_tests import sample_type
 from studio_tests.certified_support import documents
 from studio_tests.pricing_fixtures import qualify_pricing_draft
@@ -175,7 +176,6 @@ def _run_read_paths(run):
     path = f"/api/runs/{run['id']}"
     return [
         path,
-        f"{path}/children",
         f"{path}/events",
         *(f"{path}/evidence/{receipt}" for receipt in run["receipts"].values()),
     ]
@@ -294,13 +294,14 @@ def test_disposable_rehearsal_qualifies_a_type_requiring_real_workspace_grants(l
     assert response.status_code == 200 and response.json()["status"] == "approved", response.text
     assert [call for call in asked if call[1] in {"publish", "submit", "review"}] == [
         ("analyst", "publish"),
-        ("requester", "submit"),
+        # Admission plus the worker's dispatch and receipt authority checks.
+        *[("requester", "submit")] * 5,
         ("reviewer", "review"),
     ]
 
 
 def test_rule_scope_is_checked_before_a_case_route_discloses_the_revision(lab):
-    from studio_lab import custom_logic
+    from workflow_studio_server import custom_logic
 
     workflow = sample_type.pinned_document(workflow_id="private-rule-ticket")
     saved = lab.save(workflow)
@@ -327,7 +328,7 @@ def test_rule_scope_is_checked_before_a_case_route_discloses_the_revision(lab):
 
 
 def _withdraw_approval(lab):
-    from studio_lab import custom_logic
+    from workflow_studio_server import custom_logic
 
     rule = sample_type.rule()
     with lab.studio.lock, lab.studio.db:
@@ -342,7 +343,7 @@ def test_request_api_describes_how_to_resume_or_replace_a_retained_key(lab):
     assert response.status_code == 200, response.text
     route = next(
         row
-        for row in response.json()["x-eva-schema-audit"]["operations"]
+        for row in response.json()["x-workflow-studio-schema-audit"]["operations"]
         if row["path"] == "/api/releases/{release_id}/requests" and row["method"] == "POST"
     )
     notes = " ".join(route["notes"])
@@ -372,7 +373,7 @@ def test_admission_can_reject_a_rule_after_retaining_the_intent(lab):
 
 
 def _rehearse_while_workspace_changes(lab, monkeypatch, change):
-    from studio_lab import type_cases
+    from workflow_studio_server import type_cases
 
     workflow_id = "changing-during-rehearsal"
     saved = lab.save(sample_type.pinned_document(workflow_id=workflow_id))

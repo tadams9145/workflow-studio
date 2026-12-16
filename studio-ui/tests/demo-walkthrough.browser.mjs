@@ -17,6 +17,8 @@ const roles = [
   "developer",
   "rule-owner",
 ];
+// The submitter of the seeded requests and the reviewer read their content; nobody else does.
+const CONTENT_ROLES = new Set(["requester", "reviewer"]);
 const sizes = [
   { width: 1440, height: 900 },
   { width: 1280, height: 720 },
@@ -210,8 +212,17 @@ async function walk(role) {
       const item = run(status);
       if (!item) return "No such run is listed for this role.";
       await open(`#/runs/${item.id}`);
-      if (!(await shown(region(page, "Pricing step history"), 6000)))
-        return "!The step history did not open.";
+      // Request content goes to its submitter, reviewers and auditors (06-SPECS.md section
+      // 14). Every other role opens the run's outline, with no content in it.
+      const outline = page.locator(`[data-run-outline="${item.id}"]`);
+      const history = region(page, "Pricing step history");
+      if (!CONTENT_ROLES.has(role)) {
+        if (!(await shown(outline, 6000))) return "!The run's outline did not open.";
+        if (await history.count()) return "!The request's content was shown to this role.";
+        return;
+      }
+      if (!(await shown(history, 6000))) return "!The step history did not open.";
+      if (await outline.count()) return "!The outline replaced content this role may read.";
     });
   }
 

@@ -7,12 +7,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from eva_workflow_sdk import certified_types as types
-from eva_workflow_sdk.certified_types import CertifiedType
-from eva_workflow_sdk.contracts import encoded
+from workflow_studio_sdk import certified_types as types
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_sdk.contracts import encoded
+from workflow_studio_server.packs import pricing as pricing_pack
 
 from scripts import build_certified_types
-from studio_lab.packs import pricing as pricing_pack
 
 CLIENT = build_certified_types.CLIENT
 SHIPPED = build_certified_types.SHIPPED
@@ -41,7 +41,7 @@ def _entries(source: str) -> list[dict[str, object]]:
 def test_the_client_module_holds_exactly_the_definitions_the_sdk_ships():
     source = CLIENT.read_text(encoding="utf-8")
     assert source == build_certified_types.client_text()
-    assert CLIENT.parent.name == "src" and CLIENT.parent.parent.name == "eva-workflow-client"
+    assert CLIENT.parent.name == "src" and CLIENT.parent.parent.name == "workflow-studio-client"
     shipped = types.builtin()
     entries = _entries(source)
     assert [entry["id"] for entry in entries] == [kind.id for kind in shipped] == ["pricing-review"]
@@ -119,8 +119,8 @@ def test_the_generator_reads_this_checkout_s_own_sdk_and_studio():
         encoding="utf-8"
     )
     # The path is set before the first import of the SDK or the Studio.
-    assert source.index("sys.path[:0] = ") < source.index("from eva_workflow_sdk")
-    assert f"{root}/packages/eva-workflow-sdk/src" in sys.path and root in sys.path
+    assert source.index("sys.path[:0] = ") < source.index("from workflow_studio_sdk")
+    assert f"{root}/packages/workflow-studio-sdk/src" in sys.path and root in sys.path
     for module in (types, pricing_pack):
         # Resolved, because a checkout may be reached through a linked directory.
         assert Path(module.__file__).resolve().is_relative_to(build_certified_types.ROOT)

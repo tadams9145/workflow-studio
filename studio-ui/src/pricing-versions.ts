@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useWorkflowReleases } from "./common/useWorkflowReleases";
 import type { Release } from "./types";
 import {
   heldVersions,
@@ -48,8 +49,15 @@ export function useReleaseVersions(
   const [chosen, setChosen] = useState<string>();
   const [read, setRead] = useState<{ id: string; status: unknown }>();
   const [changes, setChanges] = useState(0);
+  // Which workflow and person the list was last read for, to tell "none" from "not yet".
+  const [listed, setListed] = useState<string>();
+  const list = useWorkflowReleases(
+    api,
+    workflowId,
+    `${key}:${submitted?.id ?? ""}`,
+    enabled,
+  );
   useEffect(() => {
-    let current = true;
     if (submitted) setChosen(undefined);
     // What an earlier panel read is not kept for the panel that is put on screen next.
     setRead(undefined);
@@ -57,27 +65,39 @@ export function useReleaseVersions(
     setVersions((held) =>
       enabled ? orderVersions(held, workflowId, submitted) : [],
     );
-    if (enabled)
-      api<Listed[]>("/releases").then(
-        (listed) => {
-          if (current)
-            setVersions(orderVersions(listed, workflowId, submitted));
-        },
-        () => {
-          if (current) report(unavailable);
-        },
-      );
-    return () => {
-      current = false;
-    };
-  }, [api, enabled, workflowId, submitted, report, unavailable, setVersions]);
-  const onStatus = useCallback((id: string, status: unknown) => {
-    setRead({ id, status });
-    if (typeof status === "string")
-      setVersions((held) =>
-        held.map((item) => (item.id === id ? { ...item, status } : item)),
-      );
-  }, [setVersions]);
+    // A list that is emptied while the panel is away has not been read when it returns.
+    if (!enabled) setListed(undefined);
+  }, [enabled, submitted, workflowId, setVersions]);
+  useEffect(() => {
+    if (!enabled || list.loading) return;
+    if (list.error) {
+      report(unavailable);
+      return;
+    }
+    setVersions(orderVersions(list.items, workflowId, submitted));
+    setListed(key);
+  }, [
+    enabled,
+    list.loading,
+    list.error,
+    list.items,
+    report,
+    unavailable,
+    setVersions,
+    key,
+    workflowId,
+    submitted,
+  ]);
+  const onStatus = useCallback(
+    (id: string, status: unknown) => {
+      setRead({ id, status });
+      if (typeof status === "string")
+        setVersions((held) =>
+          held.map((item) => (item.id === id ? { ...item, status } : item)),
+        );
+    },
+    [setVersions],
+  );
   const onChanged = useCallback(() => setChanges((count) => count + 1), []);
   const onSelect = useCallback((id: string) => {
     setRead(undefined);
@@ -88,6 +108,7 @@ export function useReleaseVersions(
     /** What the release panel is given, or null when there is no version to show. */
     panel: selected && {
       versions,
+      loadMore: list.loading ? undefined : list.loadMore,
       selected,
       onSelect,
       onStatus,
@@ -97,5 +118,8 @@ export function useReleaseVersions(
     heading: selected && panelHeading(selected, read),
     /** How many suspensions, restores and activations the panel has sent. */
     changes,
+    /** Loaded versions of the workflow, newest first, and whether the list has been read. */
+    versions,
+    listed: enabled && listed === key,
   };
 }

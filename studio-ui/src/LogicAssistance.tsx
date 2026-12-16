@@ -6,7 +6,6 @@ import { LogicSelect, LogicText } from "./LogicFields";
 import { LogicBatchResults, LogicIssues } from "./LogicExamples";
 import {
   changedFormulas,
-  expressionSource,
   focusAfterRemoval,
   logicAccessDenied,
   newLogicId,
@@ -15,7 +14,7 @@ import {
   type LogicBatch,
   type LogicIssue,
 } from "./custom-logic";
-import type { LogicDefinition, LogicExpression } from "./types";
+import type { LogicDefinition } from "./types";
 
 type Format = "csv_table" | "json_table" | "spreadsheet_formula";
 type Mapping = { id: string; source: string; destination: string };
@@ -30,29 +29,6 @@ type Proposal = {
   provider: string | null;
 };
 type Preview = Omit<LogicBatch, "revision" | "digest" | "evaluator">;
-
-function literalOptions(definition: LogicDefinition): [string, string][] {
-  const literals: [string, string][] = [];
-  function visit(expr: LogicExpression, label: string) {
-    if ("value" in expr)
-      literals.push([
-        expr.id,
-        `${label} · ${expressionSource(expr)} · ${expr.id}`,
-      ]);
-    if ("args" in expr) expr.args.forEach((arg) => visit(arg, label));
-  }
-  for (const entry of definition.derived) visit(entry.expr, entry.name);
-  for (const [field, expr] of Object.entries(definition.outputs))
-    visit(expr, field);
-  for (const row of definition.table?.rows ?? []) {
-    visit(row.when, `${row.id} condition`);
-    for (const [field, expr] of Object.entries(row.outputs))
-      visit(expr, `${row.id} ${field}`);
-  }
-  for (const [field, expr] of Object.entries(definition.table?.otherwise ?? {}))
-    visit(expr, `Otherwise ${field}`);
-  return literals;
-}
 
 function MappingRows({
   label,
@@ -134,12 +110,9 @@ export function LogicAssistance({
   onDenied: () => void;
 }) {
   const sourceId = useId();
-  const [mode, setMode] = useState<"import" | "offline">("import");
   const [format, setFormat] = useState<Format>("csv_table");
   const [source, setSource] = useState("");
-  const [instruction, setInstruction] = useState("");
   const [target, setTarget] = useState("");
-  const [clauseId, setClauseId] = useState("");
   const [conditions, setConditions] = useState<Mapping[]>([]);
   const [outputs, setOutputs] = useState<Mapping[]>([]);
   const [cells, setCells] = useState<Mapping[]>([]);
@@ -154,7 +127,6 @@ export function LogicAssistance({
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const request = useRef(false);
-  const literal = literalOptions(definition);
   const fields = [
     ...definition.inputs.map((field) => field.name),
     ...definition.derived.map((entry) => entry.name),
@@ -214,23 +186,17 @@ export function LogicAssistance({
     void action("Preparing proposal", async () => {
       setResult(null);
       setTests(null);
-      const response =
-        mode === "import"
-          ? await api<Proposal>("/logic/assistance/import", "POST", {
-              definition,
-              format,
-              source,
-              mapping:
-                format === "spreadsheet_formula"
-                  ? { cells: toMap(cells), target }
-                  : { conditions: toMap(conditions), outputs: toMap(outputs) },
-            })
-          : await api<Proposal>("/logic/assistance/propose", "POST", {
-              definition,
-              provider: "offline-fixture/1",
-              instruction,
-              clause_id: clauseId,
-            });
+      // Rules come from bounded table or formula text only; AI-assisted rule writing is
+      // out of Release 1 (PR-05).
+      const response = await api<Proposal>("/logic/assistance/import", "POST", {
+        definition,
+        format,
+        source,
+        mapping:
+          format === "spreadsheet_formula"
+            ? { cells: toMap(cells), target }
+            : { conditions: toMap(conditions), outputs: toMap(outputs) },
+      });
       setResult({ definition, response });
     });
 
@@ -238,127 +204,82 @@ export function LogicAssistance({
     <div className="logic-stack">
       <fieldset className="logic-subgroup" disabled={!!busy}>
         <legend>Proposal source</legend>
-        <LogicSelect
-          label="Proposal method"
-          value={mode}
-          onChange={(next) => modify(() => setMode(next as typeof mode))}
-          options={[
-            ["import", "Import table or formula"],
-            ["offline", "Offline drafting fixture"],
-          ]}
-        />
-        {mode === "import" ? (
-          <>
-            <LogicSelect
-              label="Source format"
-              value={format}
-              onChange={(next) => modify(() => setFormat(next as Format))}
-              options={[
-                ["csv_table", "CSV table"],
-                ["json_table", "JSON table"],
-                ["spreadsheet_formula", "Spreadsheet formula"],
-              ]}
+        <>
+          <LogicSelect
+            label="Source format"
+            value={format}
+            onChange={(next) => modify(() => setFormat(next as Format))}
+            options={[
+              ["csv_table", "CSV table"],
+              ["json_table", "JSON table"],
+              ["spreadsheet_formula", "Spreadsheet formula"],
+            ]}
+          />
+          <Field
+            label={
+              format === "spreadsheet_formula"
+                ? "Spreadsheet formula"
+                : "Table text"
+            }
+            htmlFor={sourceId}
+            hint={
+              format === "spreadsheet_formula"
+                ? "Map referenced cells to inputs. Excel files, macros and external links are unavailable."
+                : "Use a column named id for each row's identifier. Map the remaining columns to conditions and outputs."
+            }
+          >
+            <Textarea
+              id={sourceId}
+              rows={5}
+              value={source}
+              onChange={(event) => modify(() => setSource(event.target.value))}
+              maxLength={65536}
             />
-            <Field
-              label={
-                format === "spreadsheet_formula"
-                  ? "Spreadsheet formula"
-                  : "Table text"
-              }
-              htmlFor={sourceId}
-              hint={
-                format === "spreadsheet_formula"
-                  ? "Map referenced cells to inputs. Excel files, macros and external links are unavailable."
-                  : "Use a column named id for each row's identifier. Map the remaining columns to conditions and outputs."
-              }
-            >
-              <Textarea
-                id={sourceId}
-                rows={5}
-                value={source}
-                onChange={(event) =>
-                  modify(() => setSource(event.target.value))
-                }
-                maxLength={65536}
+          </Field>
+          {format === "spreadsheet_formula" ? (
+            <>
+              <MappingRows
+                label="Cell mappings"
+                sourceLabel="Cell"
+                destinations={definition.inputs.map((field) => field.name)}
+                rows={cells}
+                onChange={(next) => modify(() => setCells(next))}
               />
-            </Field>
-            {format === "spreadsheet_formula" ? (
-              <>
-                <MappingRows
-                  label="Cell mappings"
-                  sourceLabel="Cell"
-                  destinations={definition.inputs.map((field) => field.name)}
-                  rows={cells}
-                  onChange={(next) => modify(() => setCells(next))}
-                />
-                <LogicSelect
-                  label="Replace derived formula"
-                  value={target}
-                  options={[
-                    ["", "Choose a derived value"],
-                    ...definition.derived.map((entry): [string, string] => [
-                      entry.name,
-                      entry.name,
-                    ]),
-                  ]}
-                  onChange={(next) => modify(() => setTarget(next))}
-                />
-              </>
-            ) : (
-              <>
-                <MappingRows
-                  label="Condition columns"
-                  sourceLabel="Column"
-                  destinations={fields}
-                  rows={conditions}
-                  onChange={(next) => modify(() => setConditions(next))}
-                />
-                <MappingRows
-                  label="Output columns"
-                  sourceLabel="Column"
-                  destinations={definition.output_fields.map(
-                    (field) => field.name,
-                  )}
-                  rows={outputs}
-                  onChange={(next) => modify(() => setOutputs(next))}
-                />
-              </>
-            )}
-          </>
-        ) : (
-          <>
-            <p className="field-hint">
-              The deterministic fixture accepts “Set literal to 45” and asks
-              questions about unsupported instructions.
-            </p>
-            <LogicSelect
-              label="Literal to change"
-              value={clauseId}
-              options={[["", "Choose a literal"], ...literal]}
-              onChange={(next) => modify(() => setClauseId(next))}
-            />
-            <Field label="Instruction" htmlFor={sourceId}>
-              <Textarea
-                id={sourceId}
-                rows={3}
-                value={instruction}
-                onChange={(event) =>
-                  modify(() => setInstruction(event.target.value))
-                }
-                maxLength={2000}
+              <LogicSelect
+                label="Replace derived formula"
+                value={target}
+                options={[
+                  ["", "Choose a derived value"],
+                  ...definition.derived.map((entry): [string, string] => [
+                    entry.name,
+                    entry.name,
+                  ]),
+                ]}
+                onChange={(next) => modify(() => setTarget(next))}
               />
-            </Field>
-          </>
-        )}
-        <Button
-          variant="outline"
-          disabled={
-            mode === "import"
-              ? !source.trim()
-              : !instruction.trim() || !clauseId
-          }
-          onClick={generate}
-        >
+            </>
+          ) : (
+            <>
+              <MappingRows
+                label="Condition columns"
+                sourceLabel="Column"
+                destinations={fields}
+                rows={conditions}
+                onChange={(next) => modify(() => setConditions(next))}
+              />
+              <MappingRows
+                label="Output columns"
+                sourceLabel="Column"
+                destinations={definition.output_fields.map(
+                  (field) => field.name,
+                )}
+                rows={outputs}
+                onChange={(next) => modify(() => setOutputs(next))}
+              />
+            </>
+          )}
+        </>
+        <Button variant="outline" disabled={!source.trim()} onClick={generate}>
           Preview proposal
         </Button>
       </fieldset>

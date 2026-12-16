@@ -1,8 +1,0 @@
-Resolved 1 package in 2ms
-   Building eva-workflow-sdk @ file:///Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab/packages/eva-workflow-sdk
-      Built eva-workflow-sdk @ file:///Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab/packages/eva-workflow-sdk
-Prepared 1 package in 24ms
-Uninstalled 1 package in 12ms
-Installed 1 package in 42ms
- - eva-workflow-sdk==0.2.0 (from file:///Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab/packages/eva-workflow-sdk)
- + eva-workflow-sdk==0.3.0 (from file:///Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab/packages/eva-workflow-sdk)

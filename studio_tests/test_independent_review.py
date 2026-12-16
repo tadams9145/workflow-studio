@@ -4,11 +4,11 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from workflow_studio_server.api import create_app
+from workflow_studio_server.fixtures import template
+from workflow_studio_server.runtime import Studio
+from workflow_studio_server.sdk import Client
 
-from studio_lab.api import create_app
-from studio_lab.fixtures import template
-from studio_lab.runtime import Studio
-from studio_lab.sdk import Client
 from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 
@@ -45,7 +45,7 @@ def test_authored_node_ids_do_not_collide_with_graph_channels(reviewer):
 
 
 def test_finalized_result_survives_graph_failure_after_commit(reviewer, monkeypatch):
-    from studio_lab import graph
+    from workflow_studio_server import graph
 
     _, _, _, client = reviewer
     original = graph.execute
@@ -204,7 +204,7 @@ def test_invalid_stored_json_has_controlled_integrity_diagnostic(reviewer):
 
 @pytest.mark.parametrize("csrf", [None, 1, "", "bad\nheader", "é", "a" * 257])
 def test_sdk_rejects_malformed_bootstrap_without_leaking_content(reviewer, monkeypatch, csrf):
-    from studio_lab.sdk import StudioRequestError
+    from workflow_studio_server.sdk import StudioRequestError
 
     _, _, transport, _ = reviewer
     original = transport.request
@@ -222,7 +222,7 @@ def test_sdk_rejects_malformed_bootstrap_without_leaking_content(reviewer, monke
 
 
 def test_sdk_rejects_incomplete_run_envelope_and_retains_key(reviewer, monkeypatch):
-    from studio_lab.sdk import StudioRequestError
+    from workflow_studio_server.sdk import StudioRequestError
 
     _, _, transport, client = reviewer
     release = publish_active(client, "service-brief", 1)
@@ -251,7 +251,7 @@ def test_non_ascii_csrf_is_a_bounded_denial(reviewer):
 
 @pytest.mark.parametrize("field,value", [("version", True), ("workflow_id", "different-flow")])
 def test_sdk_rejects_inconsistent_publish_envelope(reviewer, monkeypatch, field, value):
-    from studio_lab.sdk import StudioRequestError
+    from workflow_studio_server.sdk import StudioRequestError
 
     _, _, transport, client = reviewer
     original = transport.request
@@ -269,7 +269,7 @@ def test_sdk_rejects_inconsistent_publish_envelope(reviewer, monkeypatch, field,
 
 @pytest.mark.parametrize("read", ["inspect", "evidence", "run"])
 def test_sdk_checks_response_identity(reviewer, monkeypatch, read):
-    from studio_lab.sdk import StudioRequestError
+    from workflow_studio_server.sdk import StudioRequestError
 
     _, _, transport, client = reviewer
     release = publish_active(client, "service-brief", 1)
@@ -298,7 +298,7 @@ def test_sdk_checks_response_identity(reviewer, monkeypatch, read):
 
 
 def test_execution_rechecks_ai_draft_authority_after_admission(reviewer, monkeypatch):
-    from studio_lab import runtime
+    from workflow_studio_server import runtime
 
     _, _, _, client = reviewer
     spec = template().model_dump()

@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from workflow_studio_server import demo_identities, fixtures, pricing_demo
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import demo_identities, fixtures, pricing_demo
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import enroll_test_principal
 from studio_tests.test_custom_logic_runtime import publish_rule, save_rule, support
 

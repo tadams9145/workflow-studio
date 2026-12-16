@@ -2,10 +2,10 @@
 
 import json
 
-from eva_workflow_sdk import WorkflowBundle
-from eva_workflow_sdk.cli import main
+from workflow_studio_sdk import WorkflowBundle
+from workflow_studio_sdk.cli import main
+from workflow_studio_server import server
 
-from studio_lab import server
 from studio_tests.security_fixtures import enroll_test_principal
 
 
@@ -14,8 +14,8 @@ def _output(capsys):
 
 
 def test_starter_rehearses_real_review_paths(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("EVA_STORE_MAC_KEY", raising=False)
-    monkeypatch.delenv("EVA_STORE_MAC_KEY_FILE", raising=False)
+    monkeypatch.delenv("STUDIO_STORE_MAC_KEY", raising=False)
+    monkeypatch.delenv("STUDIO_STORE_MAC_KEY_FILE", raising=False)
     project = tmp_path / "project"
     assert main(["init", str(project), "--template", "human-review"]) == 0
     assert _output(capsys)["created"]
@@ -43,13 +43,13 @@ def test_starter_rehearses_real_review_paths(tmp_path, monkeypatch, capsys):
 
 
 def test_core_authoring_and_optional_runtime_diagnostic(tmp_path, monkeypatch, capsys):
-    from eva_workflow_sdk import cli
+    from workflow_studio_sdk import cli
 
     monkeypatch.setattr(cli, "find_spec", lambda _name: None)
     assert main(["doctor"]) == 0
     report = _output(capsys)
     assert report["authoring"] == "ready" and report["test"] == "unavailable"
-    assert "eva-workflow-dev" in report["next_steps"][0]
+    assert "workflow-studio-server" in report["next_steps"][0]
 
     project = tmp_path / "project"
     assert main(["init", str(project)]) == 0
@@ -146,8 +146,8 @@ def test_dev_passes_current_bundle_to_foreground_server(tmp_path, monkeypatch, c
 
 
 def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatch, capsys):
-    from eva_workflow_sdk import Client
     from fastapi.testclient import TestClient
+    from workflow_studio_sdk import Client
 
     project = tmp_path / "project"
     assert main(["init", str(project)]) == 0
@@ -162,7 +162,7 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
     create_app = server.create_app
     studio = server.Studio
 
-    def track_app(service, *, fixture_access):
+    def track_app(service, *, fixture_access, **options):
         nonlocal app
         expected = {
             "developer": {
@@ -174,7 +174,7 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
                 "publish",
             },
             "analyst": {"read", "author", "publish"},
-            "release-owner": {"read", "approve_tool", "activate", "manage_releases"},
+            "release-owner": {"read", "approve_tool", "activate", "manage_releases", "read_audit"},
             "requester": {"read", "submit"},
             "reviewer": {"read", "review"},
         }
@@ -186,12 +186,13 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
             grant = service.get("finance_grant", subject, "lab")
             assert grant["divisions"] == ["DEMO"]
             assert grant["approval_levels"] == (["DEMO-ZCAF-1"] if subject == "reviewer" else [])
-        app = create_app(service, fixture_access=fixture_access)
+        app = create_app(service, fixture_access=fixture_access, **options)
         return app
 
-    def track_database(path, **kwargs):
-        paths.append(path)
-        return studio(path, **kwargs)
+    def track_database(store, **kwargs):
+        # The server hands the Studio its store; record the file the store opened.
+        paths.append(store.path)
+        return studio(store, **kwargs)
 
     class Foreground:
         def __init__(self, address, _handler, *, bind_and_activate):
@@ -222,8 +223,8 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
     monkeypatch.setattr(server, "ThreadingHTTPServer", Foreground)
     monkeypatch.setattr(server, "Studio", track_database)
     monkeypatch.setattr(server, "create_app", track_app)
-    monkeypatch.delenv("EVA_STORE_MAC_KEY", raising=False)
-    monkeypatch.delenv("EVA_STORE_MAC_KEY_FILE", raising=False)
+    monkeypatch.delenv("STUDIO_STORE_MAC_KEY", raising=False)
+    monkeypatch.delenv("STUDIO_STORE_MAC_KEY_FILE", raising=False)
     server.run_server(
         8788, ui, None, review_fixtures=True, no_worker=True, new_database=True, bundle=bundle
     )

@@ -150,3 +150,73 @@ test("a typed version's submitter who is not among its authors is not offered Ac
   assert.equal(ui.activationOffered(true, { subject: "release-owner" }, submitted), true);
   assert.equal(ui.activationNote(true, "release-owner", submitted), null);
 });
+
+test("a person who only confirmed a version's cases and summary is not offered Activate", () => {
+  // The release owner neither wrote nor submitted it, but confirmed its evidence.
+  const published = governance("published", ["analyst"]);
+  assert.equal(
+    ui.activationOffered(true, { subject: "release-owner" }, published, "release-owner"),
+    false,
+  );
+  assert.equal(
+    ui.activationNote(true, "release-owner", published, "release-owner"),
+    "You confirmed this version's cases and summary, so another person must activate it.",
+  );
+  // Someone else may activate it; an author is still told the author's reason.
+  assert.equal(ui.activationOffered(true, { subject: "reviewer" }, published, "release-owner"), true);
+  assert.equal(ui.activationNote(true, "reviewer", published, "release-owner"), null);
+  assert.equal(
+    ui.activationNote(true, "analyst", published, "analyst"),
+    "You wrote or submitted this version, so another person must activate it.",
+  );
+  // The pricing review's panel bars its confirmer the same way.
+  assert.equal(ui.activationOffered(true, { subject: "analyst" }, published, "analyst"), false);
+  assert.equal(ui.confirmedIt("analyst", "analyst"), true);
+  assert.equal(ui.confirmedIt("release-owner", "analyst"), false);
+  // No confirmer read yet, or an empty one, bars no one by itself.
+  assert.equal(ui.activationOffered(true, { subject: "release-owner" }, published, null), true);
+  assert.equal(ui.activationOffered(true, { subject: "" }, published, ""), true);
+});
+
+test("the release panel hides Activate from the person who confirmed the version", () => {
+  const evidence = {
+    release_id: "rel_1",
+    workflow_id: "pricing-review",
+    version: 1,
+    release_digest: "d".repeat(64),
+    revision: 1,
+    cases: [],
+    run: {},
+    confirmation: { confirmed_by: "release-owner", confirmed_at: "2026-12-04T17:49:30Z" },
+    summary: {},
+    access: [],
+    recorded_at: "2026-12-04T17:49:40Z",
+  };
+  assert.equal(ui.activateVisible(true, governance("published"), evidence), true);
+  assert.equal(
+    ui.activationOffered(
+      ui.activateVisible(true, governance("published"), evidence),
+      { subject: evidence.confirmation.confirmed_by },
+      governance("published"),
+      evidence.confirmation.confirmed_by,
+    ),
+    false,
+  );
+});
+
+test("on the pricing panel too, an editor or submitter is not offered Activate", () => {
+  const published = governance("published", ["analyst"]);
+  // Told who is on screen, the pricing panel follows the server's rule for every barred person.
+  assert.equal(ui.activationOffered(true, { subject: "analyst" }, published, "release-owner"), false);
+  assert.equal(
+    ui.activationOffered(true, { subject: "developer" }, { ...published, publisher: "developer" }, null),
+    false,
+  );
+  assert.equal(ui.activationOffered(true, { subject: "release-owner" }, published, "analyst"), true);
+  // Activate is offered only from the state the lifecycle table allows, with the right.
+  const evidence = { release_digest: "d".repeat(64), confirmation: { confirmed_by: "analyst" } };
+  assert.equal(ui.activateVisible(true, governance("published"), evidence), true);
+  assert.equal(ui.activateVisible(true, governance("active"), evidence), false);
+  assert.equal(ui.activateVisible(true, governance("declined"), evidence), false);
+  assert.equal(ui.activateVisible(false, governance("published"), evidence), false);
+});

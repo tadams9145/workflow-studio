@@ -1,0 +1,60 @@
+# Pass 1 of 07-INFRASTRUCTURE.md section 6, run by hand for one environment: monitoring, registry,
+# key vault, database, identities, container environments and private endpoints, from
+# deploy/platform/foundation.bicep. Written on paper: it has not run.
+#
+# In development the operator runs the first pass the first time and the pipeline afterwards.
+# In test and production the pipeline runs it, after a named approval: the environment named
+# here carries an approval check, so who approved and when is in the pipeline's record. The
+# second pass, which grants access, is an administrator's and never a pipeline identity of the
+# program's (10-RULES.md section 3; deploy/platform/second-pass-requests.md). The third pass is
+# every release, in release-stages.yml.
+#
+# Nothing starts this pipeline by itself.
+trigger: none
+pr: none
+
+parameters:
+  - name: developmentSyntheticPricing
+    type: boolean
+    default: false
+  - name: agentPool
+    type: string
+  - name: environmentKey
+    type: string
+    values:
+      - development
+      - test
+      - production
+  - name: connection
+    type: string
+  - name: variableGroup
+    type: string
+  - name: environmentName
+    type: string
+
+stages:
+  - stage: Foundation
+    displayName: First pass for ${{ parameters.environmentKey }}
+    variables:
+      - group: ${{ parameters.variableGroup }}
+    jobs:
+      - deployment: Foundation
+        displayName: Create the foundation
+        timeoutInMinutes: 120
+        environment: ${{ parameters.environmentName }}
+        pool:
+          name: ${{ parameters.agentPool }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  clean: true
+                - template: templates/arm-deploy.yml
+                  parameters:
+                    connection: ${{ parameters.connection }}
+                    section: foundation
+                    developmentSyntheticPricing: ${{ parameters.developmentSyntheticPricing }}
+                    environmentKey: ${{ parameters.environmentKey }}
+                    mode: deploy
+                    identifiers: $(IDENTIFIERS_FOUNDATION_JSON)

@@ -7,9 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from eva_workflow_sdk import AsyncClient, Client, FinanceClient, StudioRequestError
-from eva_workflow_sdk.bound_workflow import BoundWorkflow
-from eva_workflow_sdk.reviews import DecisionRequest
+from workflow_studio_sdk import AsyncClient, Client, FinanceClient, StudioRequestError
+from workflow_studio_sdk.bound_workflow import BoundWorkflow
+from workflow_studio_sdk.reviews import DecisionRequest
 
 from studio_tests.test_dx_consumer_project import release as release
 from studio_tests.test_pricing_export import exported as exported
@@ -194,8 +194,10 @@ def test_exported_worker_preserves_a_refused_replay_and_consumes_once(exported, 
     submissions = []
     state = "lost"
     approved = False
+    recorded = False
 
     def submit(value, *, request_key, recovery=False):
+        nonlocal recorded
         submissions.append((value, request_key, recovery))
         if state == "lost":
             raise StudioRequestError("Fixture lost acknowledgement.", outcome="unknown")
@@ -203,20 +205,34 @@ def test_exported_worker_preserves_a_refused_replay_and_consumes_once(exported, 
             raise StudioRequestError(
                 "Fixture refused replay.", outcome="unknown" if recovery else "rejected"
             )
+        recorded = True
         return SimpleNamespace(id=_RUN)
+
+    def get_request_status(key):
+        assert key == _KEY
+        if recorded:
+            return SimpleNamespace(state="accepted", run_id=_RUN)
+        return SimpleNamespace(state="unrecorded")
 
     def reopen(run_id):
         assert run_id == _RUN
+        run = SimpleNamespace(id=run_id, inputs=inputs, approval=None)
         return SimpleNamespace(
+            inspect=lambda: run,
             observe=lambda **_: SimpleNamespace(
                 state="completed" if approved else "awaiting_review",
                 approved=approved,
                 fields={"result": "synthetic"},
-                run=SimpleNamespace(approval=None),
-            )
+                run=run,
+            ),
         )
 
-    workflow = SimpleNamespace(validate_inputs=lambda value: value, submit=submit, reopen=reopen)
+    workflow = SimpleNamespace(
+        validate_inputs=lambda value: value,
+        submit=submit,
+        reopen=reopen,
+        get_request_status=get_request_status,
+    )
     path = tmp_path / "worker.sqlite"
     store = worker.Store(path)
     try:

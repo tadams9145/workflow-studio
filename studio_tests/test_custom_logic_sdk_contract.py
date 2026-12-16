@@ -1,7 +1,7 @@
 from copy import deepcopy
 
 import pytest
-from eva_workflow_sdk import (
+from workflow_studio_sdk import (
     BoundWorkflow,
     Client,
     FrozenLogic,
@@ -16,8 +16,8 @@ from eva_workflow_sdk import (
     load_consumer_lock,
     validate_definition_shape,
 )
-from eva_workflow_sdk.contracts import digest, encoded
-from eva_workflow_sdk.release_contract import ReleaseMaterial
+from workflow_studio_sdk.contracts import digest, encoded
+from workflow_studio_sdk.release_contract import ReleaseMaterial
 
 
 def _definition():
@@ -25,8 +25,8 @@ def _definition():
         "id": "support.duration",
         "label": "Support duration",
         "description": "Synthetic duration contract",
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": [{"name": "minutes", "type": "integer"}],
         "output_fields": [{"name": "elapsed", "type": "integer"}],
@@ -101,7 +101,10 @@ def test_operation_free_contract_round_trip_and_generation():
     assert WorkflowBundle.load(bundle.dumps()) == bundle
     lock = load_consumer_lock(encoded(contract.manifest("0.10.0")))
     assert check_consumer_lock(lock, contract)["schema_version"] == 2
-    assert lock["logic_digests"][definition_digest(definition)]["evaluator"] == "eva.eval/1"
+    assert (
+        lock["logic_digests"][definition_digest(definition)]["evaluator"]
+        == "workflow-studio.eval/1"
+    )
 
     generated = {}
     exec(generate_client(contract, "python"), generated)
@@ -170,10 +173,10 @@ def test_workflow_rejects_invalid_pin_material(defect):
 
 def test_unavailable_evaluator_is_inspectable_offline():
     definition = _definition()
-    definition["evaluator"] = "eva.eval/42"
+    definition["evaluator"] = "workflow-studio.eval/42"
     contract = _contract(definition)
     assert ReleaseContract.load(contract.dumps()) == contract
-    assert "eva.eval/42" in generate_client(contract, "typescript")
+    assert "workflow-studio.eval/42" in generate_client(contract, "typescript")
 
 
 class _Response:

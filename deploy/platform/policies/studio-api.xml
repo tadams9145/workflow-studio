@@ -1,0 +1,65 @@
+<!--
+  The gateway's policy for /api/ (07-INFRASTRUCTURE.md section 8.1; IN-03, ID-01, SE-14).
+  Written on paper: not deployed, never run.
+
+  The gateway checks the token's issuer, tenant and audience and passes the call on with the
+  token unchanged: it does not sign in as anything and rewrites no credential. `studio` checks
+  the token again, so a gateway that is wrong or bypassed does not open the application.
+
+  Named values, none secret, are made by production-gateway.bicep: tenant-id, api-audience,
+  login-endpoint, rate-limit-calls.
+
+  POINT TO CHECK: the policy expressions and the claim names below are from the vendor's
+  documentation as the planning session knew it, and have not been run against a gateway. The
+  stable codes in the error section are PLACEHOLDERS until lane 7C fixes the application's own
+  error codes: the gateway's errors must have the application's one shape (a stable code and no detail).
+-->
+<policies>
+  <inbound>
+    <base />
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" require-scheme="Bearer" require-signed-tokens="true">
+      <openid-config url="{{login-endpoint}}{{tenant-id}}/v2.0/.well-known/openid-configuration" />
+      <audiences>
+        <audience>{{api-audience}}</audience>
+      </audiences>
+      <issuers>
+        <issuer>{{login-endpoint}}{{tenant-id}}/v2.0</issuer>
+      </issuers>
+      <required-claims>
+        <claim name="tid" match="all">
+          <value>{{tenant-id}}</value>
+        </claim>
+      </required-claims>
+    </validate-jwt>
+    <rate-limit-by-key calls="{{rate-limit-calls}}" renewal-period="60" counter-key="@(context.Request.Headers.GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;).AsJwt()?.Claims.GetValueOrDefault(&quot;oid&quot;, &quot;unknown&quot;))" />
+    <set-header name="x-request-id" exists-action="skip">
+      <value>@(context.RequestId.ToString())</value>
+    </set-header>
+  </inbound>
+  <backend>
+    <forward-request />
+  </backend>
+  <outbound>
+    <base />
+    <set-header name="Strict-Transport-Security" exists-action="override">
+      <value>max-age=31536000; includeSubDomains</value>
+    </set-header>
+  </outbound>
+  <on-error>
+    <base />
+    <choose>
+      <when condition="@(context.Response.StatusCode == 401)">
+        <set-body>{"code":"gateway_unauthenticated"}</set-body>
+      </when>
+      <when condition="@(context.Response.StatusCode == 429)">
+        <set-body>{"code":"gateway_rate_limited"}</set-body>
+      </when>
+      <otherwise>
+        <set-body>{"code":"gateway_unavailable"}</set-body>
+      </otherwise>
+    </choose>
+    <set-header name="Content-Type" exists-action="override">
+      <value>application/json</value>
+    </set-header>
+  </on-error>
+</policies>

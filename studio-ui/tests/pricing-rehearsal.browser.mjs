@@ -197,6 +197,42 @@ try {
     signIn("analyst"),
   );
   const canvas = region(analyst, "Pricing review canvas");
+  // The step bar says where the draft stands. It is read between milestones, under its
+  // own stage name, so that a wrong line is reported as the bar's and not a milestone's.
+  const stepBar = analyst.getByRole("navigation", {
+    name: "Steps to a submitted version",
+    exact: true,
+  });
+  const stepsAre = async (when, expected) => {
+    stage = `read the steps ${when}`;
+    const read = () =>
+      stepBar
+        .getByRole("listitem")
+        .evaluateAll((items) =>
+          items.map((item) => [
+            item.dataset.step,
+            item.dataset.state,
+            item.querySelector(".step-status").innerText.trim(),
+            item.getAttribute("aria-current"),
+          ]),
+        );
+    const want = (now) =>
+      now.length === expected.length &&
+      now.every(
+        ([key, state, status, current], index) =>
+          key === expected[index][0] &&
+          state === expected[index][1] &&
+          expected[index][2].test(status) &&
+          current === (state === "now" ? "step" : null),
+      );
+    const end = Date.now() + 10_000;
+    let now = await read();
+    while (!want(now) && Date.now() < end) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      now = await read();
+    }
+    assert.ok(want(now), JSON.stringify(now));
+  };
   const palette = canvas.getByRole("complementary", {
     name: "Blocks you can add",
   });
@@ -245,6 +281,12 @@ try {
       await text(canvas, "The server accepted this pricing review.").waitFor();
     },
   );
+  await stepsAre("before the first save", [
+    ["build", "now", /^Not saved yet$/],
+    ["test", "later", /^Save the draft to test it$/],
+    ["submit", "later", /^Pass the example cases first$/],
+  ]);
+  assert.equal(await stepBar.getByRole("button").count(), 1);
 
   await milestone(
     "see server refuse AI-to-save and remove the edge",
@@ -268,6 +310,11 @@ try {
     },
   );
 
+  await stepsAre("after the draft is saved", [
+    ["build", "done", /^Draft saved$/],
+    ["test", "now", /^Example cases not run yet$/],
+    ["submit", "later", /^Pass the example cases first$/],
+  ]);
   const cases = region(analyst, "Example cases");
   const confirm = button(
     cases,
@@ -306,6 +353,116 @@ try {
     assert.equal(await resultRows(cases).count(), 3);
     assert.equal(await submit.isDisabled(), true);
   });
+
+  await milestone(
+    "rerun the same cases and see the drawn case path cleared",
+    async () => {
+      // A drawn path belongs to one run of the cases. Running the same cases again gives
+      // the same results and the same digest, and must still take the old drawing away.
+      const name = exampleCases[2].name;
+      const showPath = (scope) => button(scope, `Show the path of ${name}`);
+      const note = canvas.locator(".case-path-note");
+      const drawn = canvas.locator(
+        ".react-flow__edge.is-taken, .react-flow__edge.is-not-taken, [data-path]",
+      );
+      const saved = async () => {
+        const reply = await analyst.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname.endsWith("/pricing-cases/test"),
+        );
+        assert.equal(reply.status(), 200);
+        return (await reply.json()).run.results_digest;
+      };
+      const first = saved();
+      await runCases();
+      const before = await first;
+      await showPath(cases).waitFor();
+
+      await showPath(cases).click();
+      await note.getByText(`Case ${name}`, { exact: true }).waitFor();
+      assert.equal(await showPath(cases).getAttribute("aria-pressed"), "true");
+      assert.ok((await drawn.count()) > 0);
+
+      const run = button(cases, "Run cases");
+      await run.focus();
+      const second = saved();
+      await analyst.keyboard.press("Enter");
+      const after = await second;
+      assert.match(before, /\S/);
+      assert.equal(after, before);
+      await note.waitFor({ state: "detached" });
+      assert.equal(await drawn.count(), 0);
+      // The person is left on the control they used, with every case's path on offer.
+      await run.waitFor();
+      assert.equal(await run.isEnabled(), true);
+      assert.equal(
+        await run.evaluate((node) => node === document.activeElement),
+        true,
+      );
+      assert.equal(await showPath(cases).getAttribute("aria-pressed"), "false");
+      assert.equal(await showPath(cases).isEnabled(), true);
+      for (const item of exampleCases)
+        await text(
+          resultRows(cases).filter({ hasText: item.name }),
+          "Passed",
+        ).waitFor();
+
+      // While the cases run, the person goes back to the drawing. The reply is held
+      // until the keyboard is in the note, which the new results then take away.
+      await showPath(cases).click();
+      await note.getByText(`Case ${name}`, { exact: true }).waitFor();
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      const path = "**/pricing-cases/test";
+      await analyst.route(path, async (route) => {
+        await held;
+        await route.continue();
+      });
+      const third = saved();
+      await run.click();
+      await button(note, "Clear path").focus();
+      release();
+      assert.equal(await third, before);
+      await analyst.unroute(path);
+      await note.waitFor({ state: "detached" });
+      assert.equal(await drawn.count(), 0);
+      await analyst.waitForFunction(
+        (node) => node === document.activeElement && !node.disabled,
+        await run.elementHandle(),
+      );
+      assert.equal(await showPath(cases).getAttribute("aria-pressed"), "false");
+    },
+  );
+
+  await stepsAre("after the cases pass", [
+    ["build", "done", /^Draft saved$/],
+    ["test", "done", /^All 3 cases passed$/],
+    ["submit", "now", /^Read and confirm the summary$/],
+  ]);
+  stage = "go to a step from the step bar";
+  await stepBar.getByRole("button", { name: /Test/ }).focus();
+  await analyst.keyboard.press("Enter");
+  assert.equal(
+    await heading(cases, "Example cases").evaluate(
+      (node) => node === document.activeElement,
+    ),
+    true,
+  );
+  await stepBar.getByRole("button", { name: /Submit/ }).click();
+  assert.equal(
+    await region(cases, "Plain-language summary").evaluate(
+      (node) => node === document.activeElement,
+    ),
+    true,
+  );
+  await stepBar.getByRole("button", { name: /Build/ }).click();
+  assert.equal(
+    await heading(canvas, "Build").evaluate(
+      (node) => node === document.activeElement,
+    ),
+    true,
+  );
 
   await milestone(
     "observe mismatched expectation fail and restore it",
@@ -350,6 +507,34 @@ try {
       assert.equal(await button(release, "Activate").count(), 0);
     },
   );
+  await stepsAre("after the submission", [
+    ["build", "done", /^Draft saved$/],
+    ["test", "done", /^All 3 cases passed$/],
+    ["submit", "done", /^Version [0-9]+ submitted for activation$/],
+  ]);
+  // A hard reload is a new visit. The bar still names the version, from the server's
+  // record of this exact draft, and neither it nor the panel offers it as ready again.
+  await analyst.reload();
+  await stepsAre("after a reload", [
+    ["build", "done", /^Draft saved$/],
+    ["test", "done", /^All 3 cases passed$/],
+    ["submit", "done", /^Version [0-9]+ submitted for activation$/],
+  ]);
+  await cases
+    .getByText(
+      /^Version [0-9]+ was submitted for activation from this draft and these results\.$/,
+    )
+    .waitFor();
+  assert.equal(
+    await text(cases, "Ready to submit for activation.").count(),
+    0,
+  );
+  // Nothing about it is announced on arrival.
+  assert.equal(
+    await cases.getByRole("status").filter({ hasText: "submitted" }).count(),
+    0,
+  );
+  assert.equal(await submit.isEnabled(), true);
 
   const activatedVersion = await milestone(
     "inspect and activate the exact submitted release as release owner",
@@ -465,15 +650,148 @@ try {
   assert.notEqual(runs[0].caseId, runs[1].caseId);
   assert.notEqual(runs[0].runId, runs[1].runId);
 
-  await milestone("inspect both frozen histories as analyst", async () => {
-    await view(analyst, "Run history").click();
+  // 6D: a request whose evidence is older than the review allows is refused at submission and
+  // starts no run. The form always prepares fresh evidence, so the stale request is sent
+  // through the API in the requester's own session, as the type rehearsal does for what no
+  // screen offers. The evidence is synthetic and is dated 45 minutes ago, past the 30 minutes
+  // the pricing review accepts.
+  await milestone("refuse a request whose evidence is stale and start no run", async () => {
+    const api = requester.context().request;
+    const session = await (await api.get(`${origin}/api/session`)).json();
+    assert.equal(session.subject, "requester");
+    const send = async (method, path, body) => {
+      const response = await api.fetch(`${origin}${path}`, {
+        method,
+        headers: { "x-studio-csrf": session.csrf, "content-type": "application/json" },
+        data: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: response.status(), body: await response.json().catch(() => null) };
+    };
+    const example = await send("POST", "/api/pricing-review/example-input", {
+      requested: "118.00",
+      opa_status: "none",
+    });
+    assert.equal(example.status, 200);
+    const dossier = example.body.dossier;
+    const fresh = dossier.source_as_of;
+    const stale = new Date(Date.parse(fresh) - 45 * 60 * 1000).toISOString();
+    dossier.source_as_of = stale;
+    for (const document of dossier.documents)
+      document.text = document.text.split(fresh).join(stale);
+    const registered = await send("PUT", `/api/finance/cases/${dossier.acr_id}`, {
+      dossier,
+      expected_generation: 0,
+      request_key: `stale-${dossier.acr_id}`,
+    });
+    assert.equal(registered.status, 200, JSON.stringify(registered.body?.code));
+    const releases = await send("GET", "/api/releases");
+    const active = releases.body.find(
+      (item) => item.workflow_id === workflow && item.status === "active",
+    );
+    assert.ok(active, "the pricing review has an active version");
+    assert.equal(String(active.version), activatedVersion);
+    const submitted = await send("POST", "/api/submissions", {
+      release_id: active.id,
+      inputs: { dossier, generation: registered.body.generation },
+      idempotency_key: `stale-run-${dossier.acr_id}`,
+    });
+    assert.ok(submitted.status >= 400 && submitted.status < 500, String(submitted.status));
+    assert.equal(submitted.body?.code, "stale_source");
+    const listed = await send("GET", "/api/runs");
+    assert.equal(
+      listed.body.filter((item) => item.inputs?.dossier?.acr_id === dossier.acr_id).length,
+      0,
+      "a refused stale request starts no run",
+    );
+  });
+
+  // Request content goes to the submitter, reviewers and auditors (06-SPECS.md section 14).
+  // 6D: a model refusal. The scripted model refuses exactly one reserved synthetic request ID,
+  // SCRIPTED_REFUSAL_ACR_ID in packages/workflow-studio-server/src/workflow_studio_server/model_adapter.py (the broker lane's marker). The form
+  // always makes a new ID, so the requester prepares and sends this request through the API in
+  // their own session; the reviewer then reads it on screen and a person decides it.
+  await milestone("a model refusal reaches human review with no AI draft, and a person decides", async () => {
+    const marked = "ACR-999999999999999999999999";
+    const api = requester.context().request;
+    const session = await (await api.get(`${origin}/api/session`)).json();
+    assert.equal(session.subject, "requester");
+    const send = async (method, path, body) => {
+      const response = await api.fetch(`${origin}${path}`, {
+        method,
+        headers: { "x-studio-csrf": session.csrf, "content-type": "application/json" },
+        data: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: response.status(), body: await response.json().catch(() => null) };
+    };
+    const example = await send("POST", "/api/pricing-review/example-input", {
+      requested: "121.00",
+      opa_status: "none",
+    });
+    assert.equal(example.status, 200);
+    const generated = example.body.dossier.acr_id;
+    const dossier = JSON.parse(JSON.stringify(example.body.dossier).split(generated).join(marked));
+    assert.equal(dossier.acr_id, marked);
+    const registered = await send("PUT", `/api/finance/cases/${marked}`, {
+      dossier,
+      expected_generation: 0,
+      request_key: `refusal-${marked}`,
+    });
+    assert.equal(registered.status, 200, JSON.stringify(registered.body?.code));
+    const releases = await send("GET", "/api/releases");
+    const active = releases.body.find(
+      (item) => item.workflow_id === workflow && item.status === "active",
+    );
+    assert.ok(active, "the pricing review has an active version");
+    const submitted = await send("POST", "/api/submissions", {
+      release_id: active.id,
+      inputs: { dossier, generation: registered.body.generation },
+      idempotency_key: `refusal-run-${marked}`,
+    });
+    assert.equal(submitted.status, 202, JSON.stringify(submitted.body?.code));
+    const runId = submitted.body.id;
+    let run = submitted.body;
+    for (let tries = 0; run.status !== "awaiting_review" && tries < 60; tries += 1) {
+      await requester.waitForTimeout(500);
+      run = (await send("GET", `/api/runs/${runId}`)).body;
+    }
+    assert.equal(run.status, "awaiting_review", "the refused draft still reaches a person");
+    const reviewId = run.approval.review_id;
+    const stored = (await send("GET", `/api/reviews/${reviewId}`)).body;
+    assert.equal(Object.hasOwn(stored.packet.fields, "ai_summary"), false);
+
+    // The reviewer's packet: no AI draft, and the reviewer is told so.
+    await reviewer.goto(`${origin}/#/reviews/${reviewId}`);
+    await packet
+      .getByText("No AI draft: the model gave none for this request. Decide from the evidence.")
+      .waitFor();
+    assert.equal(await text(packet, "AI draft").count(), 0);
+    await packet.getByLabel("Decision reason").fill("Decided from the synthetic evidence; no draft was given.");
+    await button(packet, "Approve packet").click();
+    await heading(packet, "Approval recorded").waitFor();
+
+    // The submitter's step history: the model step records the refusal and shows no draft.
+    await view(requester, "Run history").click();
+    await requester.locator(".history-row").filter({ hasText: runId }).click();
+    const history = region(requester, "Pricing step history");
+    await heading(history, blocks.save[1]).waitFor();
+    const model = step(history, "model");
+    await model
+      .getByText(/Model status refused.*Requested model scripted.*Served model scripted/)
+      .waitFor();
+    assert.equal(await text(model, "AI draft").count(), 0);
+    await step(history, "review").getByText(/Reviewed by reviewer/).waitFor();
+    await view(requester, "Builder").click();
+  });
+
+  await milestone("inspect both frozen histories as the requester who submitted them", async () => {
+    await view(requester, "Run history").click();
     for (const [index, run] of runs.entries()) {
       const approved = index === 0;
-      const entry = analyst
+      const entry = requester
         .locator(".history-row")
         .filter({ hasText: run.runId });
       await entry.click();
-      const history = region(analyst, "Pricing step history");
+      const history = region(requester, "Pricing step history");
       await heading(history, blocks.save[1]).waitFor();
       const recordedSteps = history.locator("[data-pricing-step]");
       await recordedSteps.nth(5).waitFor();
@@ -509,7 +827,7 @@ try {
       ).waitFor();
       if (!approved)
         await history.getByText(returnReason, { exact: false }).waitFor();
-      const result = region(analyst, "Saved result");
+      const result = region(requester, "Saved result");
       if (approved) {
         await text(result, "Review approved").waitFor();
         assert.equal(await text(result, "AI draft").count(), 0);
@@ -517,9 +835,34 @@ try {
       } else {
         await text(
           result,
-          "The reviewer rejected this proposal. No result was saved.",
+          "The reviewer returned this proposal. No result was saved.",
         ).waitFor();
       }
+    }
+  });
+
+  await milestone("see both histories as analyst without their content", async () => {
+    await view(analyst, "Run history").click();
+    for (const [index, run] of runs.entries()) {
+      const approved = index === 0;
+      await analyst.locator(".history-row").filter({ hasText: run.runId }).click();
+      const outline = analyst.locator(`[data-run-outline="${run.runId}"]`);
+      await outline.waitFor();
+      await outline
+        .getByText(
+          "Only the person or application that submitted this request, a reviewer, or an auditor, each within their scope for this type, can see its content.",
+          { exact: true },
+        )
+        .waitFor();
+      await outline
+        .getByText(approved ? /^Approved by reviewer at / : /^Returned by reviewer at /)
+        .waitFor();
+      await outline.getByText(/route /).first().waitFor();
+      // The run's steps and route, and nothing of the request, the draft or the result.
+      assert.equal(await region(analyst, "Pricing step history").count(), 0);
+      assert.equal(await region(analyst, "Saved result").count(), 0);
+      assert.equal(await text(analyst, "AI draft").count(), 0);
+      assert.equal(await analyst.getByText(returnReason, { exact: false }).count(), 0);
     }
   });
 

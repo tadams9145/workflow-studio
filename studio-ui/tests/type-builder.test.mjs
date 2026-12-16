@@ -234,3 +234,101 @@ test("each typed panel is shown by the right it needs, independently of the othe
     release: false,
   });
 });
+
+test("each kind of block offers its own ways out, and a saved result none", () => {
+  assert.deepEqual(ui.exitPorts(review), ["approved"]);
+  assert.deepEqual(ui.exitPorts(save), []);
+  assert.deepEqual(ui.exitPorts(rule), ["next"]);
+  assert.deepEqual(ui.exitPorts({ kind: "condition" }), ["yes", "no"]);
+  assert.equal(ui.portWords("approved"), "on approval");
+});
+
+test("an analyst connects and disconnects blocks freely; the draft is not repaired", () => {
+  const full = draft([rule, summary, review, save]);
+  assert.deepEqual(ui.connectionsFrom(full, "review"), [
+    { source: "review", target: "publish", port: "approved" },
+  ]);
+  const cut = ui.disconnect(full, { source: "review", target: "publish", port: "approved" });
+  assert.deepEqual(ui.connectionsFrom(cut, "review"), []);
+  // The draft wired straight from the AI draft to the saved result is kept as made.
+  const wrong = ui.connect(cut, "summary", "publish", "next");
+  assert.deepEqual(ui.connectionsFrom(wrong, "summary"), [
+    { source: "summary", target: "review", port: "next" },
+    { source: "summary", target: "publish", port: "next" },
+  ]);
+  // The same connection twice, to itself or to a missing block, changes nothing.
+  assert.equal(ui.connect(wrong, "summary", "publish", "next"), wrong);
+  assert.equal(ui.connect(wrong, "summary", "summary", "next"), wrong);
+  assert.equal(ui.connect(wrong, "summary", "gone", "next"), wrong);
+  // What is left to connect excludes the block itself and what it already reaches that way.
+  assert.deepEqual(
+    ui.connectTargets(full, "summary", "next").map((item) => item.id),
+    ["calculate", "publish"],
+  );
+});
+
+test("removing a block takes its connections; adding it back restores the type's own", () => {
+  const full = draft([rule, summary, review, save]);
+  const without = ui.removeBlock(full, "review");
+  assert.deepEqual(without.nodes.map((item) => item.id), ["calculate", "summary", "publish"]);
+  assert.deepEqual(without.edges, [{ source: "calculate", target: "summary", port: "next" }]);
+  const restored = ui.addRoleBlock(definition, without, "review");
+  assert.deepEqual(new Set(restored.nodes.map((item) => item.id)), new Set(["calculate", "summary", "review", "publish"]));
+  assert.deepEqual(new Set(restored.edges.map(JSON.stringify)), new Set(full.edges.map(JSON.stringify)));
+  // A block already there is not added twice, and an unknown role adds nothing.
+  assert.equal(ui.addRoleBlock(definition, full, "review"), null);
+  assert.equal(ui.addRoleBlock(definition, full, "other"), null);
+  // An optional block on a draft that fits is added as the type's accepted graph for it.
+  const lean = draft([rule, review, save]);
+  const withSummary = ui.addRoleBlock(definition, lean, "summary");
+  assert.deepEqual(withSummary.edges, definition.variants[0].edges);
+  assert.equal(withSummary.id, "ticket-desk");
+});
+
+test("a refused removal is shown on the row of the block that is missing", () => {
+  const without = ui.removeBlock(draft([rule, summary, review, save]), "review");
+  const issues = [
+    {
+      code: "type_block_missing",
+      message: "This ticket review has no Review block. Every ticket review needs one. Add the Review block and connect it.",
+      node_id: null,
+      field: null,
+    },
+    { code: "type_connection", message: "'Draft' is not connected.", node_id: "summary", field: null },
+    { code: "type_inputs", message: "Fields.", node_id: null, field: null },
+  ];
+  const placed = ui.placeRoleIssues(issues, definition, without);
+  assert.deepEqual(placed.byMissingRole.get("review"), [issues[0]]);
+  assert.deepEqual(placed.byNode.get("summary"), [issues[1]]);
+  assert.deepEqual(placed.general, [issues[2]]);
+  // With the block present, a problem naming no block stays with the workflow.
+  const kept = ui.placeRoleIssues([issues[0]], definition, draft([rule, summary, review, save]));
+  assert.deepEqual(kept.general, [issues[0]]);
+  assert.equal(kept.byMissingRole.size, 0);
+});
+
+test("a block may read another block's output, and stop reading it; nothing is repaired", () => {
+  const outputs = new Map([["model.ticket-brief.v1", ["brief"]]]);
+  const full = draft([rule, summary, review, save]);
+  assert.deepEqual(ui.readableOutputs(full, save, outputs), [
+    { source: "summary", label: "Draft a ticket summary", field: "brief" },
+  ]);
+  // A block does not read its own output.
+  assert.deepEqual(ui.readableOutputs(full, summary, outputs), []);
+  const wired = ui.readField(full, "publish", "summary", "brief");
+  const saved = wired.nodes.find((item) => item.id === "publish");
+  assert.deepEqual(saved.bindings.brief, { source: "summary", field: "brief" });
+  assert.deepEqual(ui.readsFromBlocks(wired, saved), [{ name: "brief", source: "summary", field: "brief" }]);
+  // A name already taken gets the block's name in front.
+  const twice = ui.readField(wired, "publish", "summary", "brief");
+  assert.deepEqual(
+    Object.keys(twice.nodes.find((item) => item.id === "publish").bindings),
+    ["brief", "summary_brief"],
+  );
+  // Reading from a block that is not there, or from itself, changes nothing.
+  assert.equal(ui.readField(full, "publish", "gone", "brief"), full);
+  assert.equal(ui.readField(full, "publish", "publish", "brief"), full);
+  const back = ui.stopReading(wired, "publish", "brief");
+  assert.deepEqual(back.nodes.find((item) => item.id === "publish").bindings, {});
+  assert.equal(ui.stopReading(full, "publish", "nothing"), full);
+});

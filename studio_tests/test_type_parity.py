@@ -11,8 +11,8 @@ from collections import Counter
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import ReleaseContract, WorkflowBundle
-from eva_workflow_sdk.contracts import digest, encoded
+from workflow_studio_sdk import ReleaseContract, WorkflowBundle
+from workflow_studio_sdk.contracts import digest, encoded
 
 from scripts import build_type_parity
 from studio_tests import test_certified_types as type_tests
@@ -70,7 +70,7 @@ def test_the_generator_finds_this_checkout_with_no_python_path(monkeypatch):
         monkeypatch.delitem(sys.modules, name)
     loaded = runpy.run_path(str(script), run_name="build_type_parity")
     assert loaded["FIXTURE"] == build_type_parity.FIXTURE
-    assert sys.path[:2] == [f"{root}/packages/eva-workflow-sdk/src", root]
+    assert sys.path[:2] == [f"{root}/packages/workflow-studio-sdk/src", root]
     found = sys.modules["examples.supplier_approval.build_bundle"].__file__
     assert found is not None and found.startswith(root)
 
@@ -273,7 +273,7 @@ def test_a_document_s_text_is_the_concatenation_of_its_pieces():
 
 
 def test_the_exported_project_is_the_one_the_sdk_writes_for_the_pinned_release():
-    from eva_workflow_sdk.integration import generate_integration_project
+    from workflow_studio_sdk.integration import generate_integration_project
 
     project = TABLE["project"]
     text = _text(project["release"])

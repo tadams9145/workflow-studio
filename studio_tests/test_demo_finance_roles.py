@@ -3,14 +3,14 @@
 from contextlib import ExitStack
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest, FinanceClient, StudioRequestError
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest, FinanceClient, StudioRequestError
+from workflow_studio_server import finance_domain
+from workflow_studio_server.api import create_app
+from workflow_studio_server.demo_identities import PERMISSIONS, seed_local_roles
+from workflow_studio_server.runtime import Studio
 
 from examples.finance_review.business import install
-from studio_lab import finance_domain
-from studio_lab.api import create_app
-from studio_lab.demo_identities import PERMISSIONS, seed_local_roles
-from studio_lab.runtime import Studio
 
 
 def test_demo_finance_grants_and_permissions_are_both_required(tmp_path):

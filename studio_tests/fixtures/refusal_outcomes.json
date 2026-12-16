@@ -3,828 +3,912 @@
     "statuses": [403],
     "outcome": "rejected",
     "reason": "Submission and review decision check current access before their writes.",
-    "sources": ["studio_lab/reviews.py:33", "studio_lab/reviews.py:96", "studio_lab/runtime.py:845", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:33", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:96", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:845", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "analysis_acknowledgement": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "The publication and qualification checks run before any version or audit write.",
-    "sources": ["studio_lab/custom_logic.py:417", "studio_lab/custom_logic.py:466", "studio_lab/custom_logic.py:892", "studio_lab/custom_logic.py:949", "studio_lab/custom_logic.py:953"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:417", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:466", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:892", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:949", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:953"]
+  },
+  "api_rate_limited": {
+    "statuses": [429],
+    "outcome": "rejected",
+    "reason": "The API refuses a caller before dispatching its request.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api_limits.py:68"]
   },
   "author_unknown": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Publication checks the attributed draft revision before inserting governance, audit or release rows.",
-    "sources": ["studio_lab/governance.py:68", "studio_lab/runtime.py:701"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/governance.py:68", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:701"]
+  },
+  "authoring_surface_mismatch": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "An editor mismatch prevents saving, modifying case evidence or submitting a release.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/authoring_surface.py:43"]
+  },
+  "authoring_surface_unknown": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "A historical draft with no recorded editor remains read-only until its origin is resolved.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/authoring_surface.py:37"]
+  },
+  "body_refused": {
+    "statuses": [422],
+    "outcome": "unknown",
+    "reason": "A body no store can hold (a zero character, an unpaired surrogate) or one carrying the reserved $shape key is refused by the store. A route that commits more than one transaction may already have committed one, so a write's outcome is unknown (lane 7B2, AR-26).",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/store/bodies.py:32", "packages/workflow-studio-server/src/workflow_studio_server/store/shaping.py:35"]
+  },
+  "case_artifacts_unavailable": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "Activation checks frozen executable case artifacts before recording an activation result, changing the release state, or auditing activation.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:594", "packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:632", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:209", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:218"]
   },
   "case_coverage": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Rule publication and import qualification check case coverage before installing versions.",
-    "sources": ["studio_lab/custom_logic.py:417", "studio_lab/custom_logic.py:436", "studio_lab/custom_logic.py:466", "studio_lab/custom_logic.py:949"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:417", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:436", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:466", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:949"]
   },
   "case_failure": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Rule publication and import qualification require passing cases before inserting versions.",
-    "sources": ["studio_lab/custom_logic.py:417", "studio_lab/custom_logic.py:429", "studio_lab/custom_logic.py:466", "studio_lab/custom_logic.py:949"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:417", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:429", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:466", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:949"]
   },
   "case_reason_required": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Draft saves, staged publication and qualification validate reasons before their transactions write rows.",
-    "sources": ["studio_lab/custom_logic.py:261", "studio_lab/custom_logic.py:334", "studio_lab/custom_logic.py:498", "studio_lab/custom_logic.py:924", "studio_lab/custom_logic.py:953"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:261", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:334", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:498", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:924", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:953"]
+  },
+  "case_run_limited": {
+    "statuses": [429],
+    "outcome": "rejected",
+    "reason": "The case set is refused before running or saving cases.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:324"]
   },
   "catalog_limit": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Registration, connector import and workflow import check capacity before inserting any operations.",
-    "sources": ["studio_lab/runtime.py:368", "studio_lab/runtime.py:442", "studio_lab/runtime.py:552"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:368", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:442", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:552"]
+  },
+  "certification_invalid": {
+    "statuses": [422],
+    "outcome": "rejected",
+    "reason": "Certification validates the signers, required fields and date before writing a record or audit entry.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/versions.py:375", "packages/workflow-studio-server/src/workflow_studio_server/versions.py:385", "packages/workflow-studio-server/src/workflow_studio_server/versions.py:398", "packages/workflow-studio-server/src/workflow_studio_server/versions.py:405"]
+  },
+  "certification_provisional_refused": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "The certification setting is checked before a provisional record is written.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/versions.py:377", "packages/workflow-studio-server/src/workflow_studio_server/versions.py:405"]
+  },
+  "certification_required": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "Activation requires a counting certification record before recording the activation or moving the release.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/versions.py:439", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:204", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:218"]
+  },
+  "certification_type_unknown": {
+    "statuses": [404],
+    "outcome": "rejected",
+    "reason": "Certification resolves the exact offered type and version before writing any record or audit entry.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/versions.py:357", "packages/workflow-studio-server/src/workflow_studio_server/versions.py:401", "packages/workflow-studio-server/src/workflow_studio_server/versions.py:405"]
   },
   "certified_type_changed": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Saves and imports check that the workflow keeps its certified type before they write.",
-    "sources": ["studio_lab/runtime.py:95", "studio_lab/runtime.py:872"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:95", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:872"]
   },
   "certified_type_unavailable": {
     "statuses": [404, 422],
     "outcome": "unknown",
     "reason": "Drafts, admissions and release actions refuse before writing, but any read-back of a release can also raise it after a request has committed.",
-    "sources": ["studio_lab/runtime.py:87", "studio_lab/runtime.py:826", "studio_lab/runtime.py:901", "studio_lab/runtime.py:911", "studio_lab/api.py:805", "studio_lab/api.py:1116"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:87", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:826", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:901", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:911", "packages/workflow-studio-server/src/workflow_studio_server/api.py:805", "packages/workflow-studio-server/src/workflow_studio_server/api.py:1116"]
   },
   "checkpoint_integrity": {
     "statuses": [409],
     "outcome": "unknown",
     "reason": "Checkpoint verification can fail during execution of an already saved run.",
-    "sources": ["studio_lab/checkpoints.py:61", "studio_lab/checkpoints.py:85", "studio_lab/graph.py:135", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/checkpoints.py:61", "packages/workflow-studio-server/src/workflow_studio_server/checkpoints.py:85", "packages/workflow-studio-server/src/workflow_studio_server/graph.py:135", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "checkpoint_limit": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "The checkpoint limit is checked during execution after run admission.",
-    "sources": ["studio_lab/checkpoints.py:67", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/checkpoints.py:67", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "checkpoint_scope": {
     "statuses": [403],
     "outcome": "unknown",
     "reason": "Checkpoint scope is checked during execution after run admission.",
-    "sources": ["studio_lab/checkpoints.py:38", "studio_lab/runtime.py:1180"]
-  },
-  "child_blocked": {
-    "statuses": [409],
-    "outcome": "unknown",
-    "reason": "Dispatch saves the parent-child link before recording the child's blocked result.",
-    "sources": ["studio_lab/child_calls.py:160", "studio_lab/runtime.py:1180"]
-  },
-  "child_integrity": {
-    "statuses": [409],
-    "outcome": "unknown",
-    "reason": "Admission can fail cleanly, but the same verifier family also checks saved child and receipt records.",
-    "sources": ["studio_lab/child_calls.py:55", "studio_lab/child_calls.py:148", "studio_lab/runtime.py:1247", "studio_lab/runtime.py:1813"]
-  },
-  "child_rejected": {
-    "statuses": [409],
-    "outcome": "unknown",
-    "reason": "Dispatch saves the parent-child link before recording the child's rejected result.",
-    "sources": ["studio_lab/child_calls.py:160", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/checkpoints.py:38", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "condition_type": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "The condition is evaluated after saving the run and its started step.",
-    "sources": ["studio_lab/runtime.py:1451", "studio_lab/runtime.py:1585", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1451", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1585", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "conflicting_source": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
+  },
+  "content_not_permitted": {
+    "statuses": [403],
+    "outcome": "unknown",
+    "reason": "Content entitlement is checked on reads. A write's outcome remains unknown when its response carries this read refusal.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/content_access.py:143", "packages/workflow-studio-server/src/workflow_studio_server/api.py:608", "packages/workflow-studio-server/src/workflow_studio_server/api.py:1235", "packages/workflow-studio-server/src/workflow_studio_server/api.py:1305"]
   },
   "csrf_denied": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "The route dependency verifies CSRF before calling the handler.",
-    "sources": ["studio_lab/api.py:305"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:305"]
   },
   "cursor_expired": {
     "statuses": [410],
     "outcome": "unknown",
     "reason": "Only event reads emit this code, so there is no write admission guarantee.",
-    "sources": ["studio_lab/run_events.py:100", "studio_lab/api.py:904"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/run_events.py:100", "packages/workflow-studio-server/src/workflow_studio_server/api.py:904"]
   },
   "decision_defect": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Rule publication and import qualification check decision table defects before writing versions.",
-    "sources": ["studio_lab/custom_logic.py:417", "studio_lab/custom_logic.py:466", "studio_lab/custom_logic.py:949"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:417", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:466", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:949"]
+  },
+  "decline_reason_required": {
+    "statuses": [422],
+    "outcome": "rejected",
+    "reason": "Declining a submitted version requires a nonblank reason before a state or audit write.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/governance.py:189", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:218"]
   },
   "draft_authority": {
     "statuses": [403],
     "outcome": "unknown",
     "reason": "Execution checks whether an existing draft or receipt can authorize the next step.",
-    "sources": ["studio_lab/reviews.py:194", "studio_lab/runtime.py:1359", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:194", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1359", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "draft_conflict": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Draft and pricing revision checks occur before writes or inside the transaction that rolls back the refusal.",
-    "sources": ["studio_lab/runtime.py:623", "studio_lab/runtime.py:645", "studio_lab/custom_logic.py:284", "studio_lab/custom_logic.py:362", "studio_lab/custom_logic.py:887", "studio_lab/pricing_cases.py:93", "studio_lab/pricing_cases.py:260"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:623", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:645", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:284", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:362", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:887", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:93", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:260"]
   },
   "durable_required": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "HTTP run admission rejects durable-only work before inserting a run, and execution failures become saved run reasons.",
-    "sources": ["studio_lab/runtime.py:868", "studio_lab/runtime.py:875", "studio_lab/runtime.py:879", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1388"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:868", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:875", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:879", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1388"]
   },
   "empty_result": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "Execution checks result contents after run admission.",
-    "sources": ["studio_lab/runtime.py:1451", "studio_lab/runtime.py:1593", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1451", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1593", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "evaluation_deadline": {
     "statuses": [503],
     "outcome": "rejected",
     "reason": "An HTTP deadline refusal comes from the prewrite case batch, while runtime deadlines stop an admitted run.",
-    "sources": ["studio_lab/custom_logic.py:384", "studio_lab/custom_logic.py:419", "studio_lab/custom_logic.py:466", "studio_lab/custom_logic.py:949", "studio_lab/runtime.py:1557", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:384", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:419", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:466", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:949", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1557", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "event_integrity": {
     "statuses": [409],
     "outcome": "unknown",
     "reason": "Only event reads verify the event page and emit this code.",
-    "sources": ["studio_lab/run_events.py:122", "studio_lab/api.py:904"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/run_events.py:122", "packages/workflow-studio-server/src/workflow_studio_server/api.py:904"]
   },
   "evidence_integrity": {
     "statuses": [409],
     "outcome": "unknown",
     "reason": "Run response readback can fail evidence verification after the run and receipts commit.",
-    "sources": ["studio_lab/runtime.py:983", "studio_lab/runtime.py:1224", "studio_lab/runtime.py:1264", "studio_lab/runtime.py:1835"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:983", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1224", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1264", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1835"]
   },
   "execution_unavailable": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "The fallback is used when execution stops after run admission.",
-    "sources": ["studio_lab/runtime.py:969", "studio_lab/runtime.py:1183", "studio_lab/runtime.py:1501"]
-  },
-  "extension_input": {
-    "statuses": [422],
-    "outcome": "unknown",
-    "reason": "Extension runtime inputs are checked after run admission, and no clean HTTP refusal path is established.",
-    "sources": ["studio_lab/extension_calls.py:55", "studio_lab/logic_extensions.py:217", "studio_lab/logic_extensions.py:282", "studio_lab/runtime.py:1399", "studio_lab/runtime.py:1180"]
-  },
-  "extension_integrity": {
-    "statuses": [409],
-    "outcome": "unknown",
-    "reason": "Reconciliation verifies before updating, but postcommit run readback can also verify extension evidence.",
-    "sources": ["studio_lab/extension_calls.py:30", "studio_lab/extension_calls.py:191", "studio_lab/extension_calls.py:213", "studio_lab/runtime.py:983", "studio_lab/runtime.py:1249"]
-  },
-  "extension_unavailable": {
-    "statuses": [503],
-    "outcome": "unknown",
-    "reason": "The WASM execution error can occur after admission and is saved on the run.",
-    "sources": ["studio_lab/logic_extensions.py:220", "studio_lab/logic_extensions.py:240", "studio_lab/runtime.py:1538", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:969", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1183", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1501"]
   },
   "finance_case_conflict": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Case update and assignment check the generation before changing the case.",
-    "sources": ["studio_lab/finance.py:583", "studio_lab/finance.py:631"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:583", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:631"]
   },
   "finance_case_limit": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "The case update checks capacity before inserting a source generation.",
-    "sources": ["studio_lab/finance.py:589"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:589"]
   },
   "finance_case_superseded": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Admission, claim and review decision check the current Finance binding before committing their writes.",
-    "sources": ["studio_lab/finance.py:281", "studio_lab/finance.py:335", "studio_lab/finance.py:727", "studio_lab/reviews.py:300", "studio_lab/runtime.py:928"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:281", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:335", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:727", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:300", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:928"]
   },
   "finance_case_unregistered": {
     "statuses": [404],
     "outcome": "rejected",
     "reason": "Finance writes look up the source case before committing work.",
-    "sources": ["studio_lab/finance.py:254", "studio_lab/finance.py:279", "studio_lab/finance.py:624", "studio_lab/finance_events.py:115"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:254", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:279", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:624", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:115"]
   },
   "finance_claim_unavailable": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Claim handling requires a disposition before saving a claim or intent.",
-    "sources": ["studio_lab/finance.py:722"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:722"]
   },
   "finance_cursor_expired": {
     "statuses": [410],
     "outcome": "rejected",
     "reason": "Only the read-only Finance event feed issues an expired-cursor refusal.",
-    "sources": ["studio_lab/finance_events.py:168", "studio_lab/finance_events.py:190", "studio_lab/api.py:962"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:168", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:190", "packages/workflow-studio-server/src/workflow_studio_server/api.py:962"]
   },
   "finance_event_conflict": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Event append checks the event identity and sequence before inserting the event or intent.",
-    "sources": ["studio_lab/finance_events.py:32", "studio_lab/finance_events.py:122", "studio_lab/finance_events.py:136"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:32", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:122", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:136"]
   },
   "finance_event_gap": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Event append checks the next required sequence before writing the feed.",
-    "sources": ["studio_lab/finance_events.py:138"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:138"]
   },
   "finance_event_revision": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Event append validates current revision before inserting event records.",
-    "sources": ["studio_lab/finance_events.py:47", "studio_lab/finance_events.py:51", "studio_lab/finance_events.py:57", "studio_lab/finance_events.py:143"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:47", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:51", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:57", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:143"]
   },
   "finance_event_time": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Event time is validated before saving the event identity, feed or intent.",
-    "sources": ["studio_lab/finance_events.py:102", "studio_lab/finance_events.py:144"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:102", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:144"]
   },
   "finance_event_transition": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Event append verifies the disposition and transition before writing records.",
-    "sources": ["studio_lab/finance_events.py:36", "studio_lab/finance_events.py:143"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:36", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:143"]
   },
   "finance_invalid_dossier": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Updates validate the source dossier before archive, case or intent writes.",
-    "sources": ["studio_lab/finance.py:535", "studio_lab/finance.py:575"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:535", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:575"]
   },
   "finance_reason_required": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "A source change requires a reason before archiving the old generation.",
-    "sources": ["studio_lab/finance.py:599"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:599"]
   },
   "finance_release_untrusted": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance write handlers verify pins during preflight or within their write transaction.",
-    "sources": ["studio_lab/finance.py:151", "studio_lab/finance.py:208", "studio_lab/finance.py:275", "studio_lab/finance.py:347", "studio_lab/runtime.py:661", "studio_lab/runtime.py:867"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:151", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:208", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:275", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:347", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:661", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:867"]
   },
   "finance_revision_conflict": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Case update checks the source revision before archiving the prior generation.",
-    "sources": ["studio_lab/finance.py:595"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:595"]
   },
   "finance_role_denied": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "Finance write authorization and replay identity checks precede the requested mutation.",
-    "sources": ["studio_lab/finance.py:100", "studio_lab/finance.py:278", "studio_lab/finance.py:576", "studio_lab/finance.py:626", "studio_lab/finance_events.py:116", "studio_lab/runtime.py:804"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:100", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:278", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:576", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:626", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:116", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:804"]
   },
   "finance_run_integrity": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance handler validations precede commit, including snapshot checks inside the mutation transaction.",
-    "sources": ["studio_lab/finance.py:261", "studio_lab/finance.py:573", "studio_lab/finance.py:622", "studio_lab/finance.py:705", "studio_lab/finance_events.py:113", "studio_lab/runtime.py:928"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance.py:261", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:573", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:622", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:705", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:113", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:928"]
   },
   "fixture_sign_in_denied": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "The fixture access check precedes minting the new session.",
-    "sources": ["studio_lab/api.py:427"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:427"]
   },
   "future_source": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "idempotency_conflict": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Replay lookup and fingerprint checks never issue the requested mutation again.",
-    "sources": ["studio_lab/runtime.py:791", "studio_lab/runtime.py:800", "studio_lab/runtime.py:816", "studio_lab/finance.py:527"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:791", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:800", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:816", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:527"]
   },
   "incomplete_source": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "independent_activator_required": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "Release transition checks the actor before changing governance or audit rows.",
-    "sources": ["studio_lab/governance.py:113"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/governance.py:113"]
   },
   "independent_approver_required": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "Tool and rule approval check independence before approval or audit writes.",
-    "sources": ["studio_lab/runtime.py:389", "studio_lab/custom_logic.py:631", "studio_lab/custom_logic.py:655"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:389", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:631", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:655"]
   },
   "independent_publisher_required": {
     "statuses": [403],
     "outcome": "unknown",
     "reason": "Existing compatibility code with no current HTTP emitter or verified write guarantee.",
-    "sources": ["studio_lab/governance.py:68", "studio_lab/runtime.py:701"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/governance.py:68", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:701"]
   },
   "independent_reviewer": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "Review and claim handlers check reviewer independence before their writes.",
-    "sources": ["studio_lab/reviews.py:269", "studio_lab/reviews.py:300", "studio_lab/finance.py:340"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:269", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:300", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:340"]
   },
   "integrity_failed": {
     "statuses": [409],
     "outcome": "unknown",
     "reason": "Stored-row verification can fail while reading back a committed run.",
-    "sources": ["studio_lab/runtime.py:292", "studio_lab/runtime.py:940", "studio_lab/runtime.py:983", "studio_lab/runtime.py:1810"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:292", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:940", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:983", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1810"]
   },
   "invalid_binding": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "Input binding resolution occurs in an already admitted run.",
-    "sources": ["studio_lab/runtime.py:1345", "studio_lab/runtime.py:1354", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1345", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1354", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "invalid_case_reason": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Draft save and import qualification validate case reasons before writing audits or versions.",
-    "sources": ["studio_lab/custom_logic.py:271", "studio_lab/custom_logic.py:334", "studio_lab/custom_logic.py:895", "studio_lab/custom_logic.py:916", "studio_lab/custom_logic.py:953"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:271", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:334", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:895", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:916", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:953"]
   },
   "invalid_cases": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Rule and pricing case validation precedes all main-store writes for the request.",
-    "sources": ["studio_lab/custom_logic.py:382", "studio_lab/custom_logic.py:419", "studio_lab/custom_logic.py:949", "studio_lab/pricing_cases.py:237", "studio_lab/pricing_cases.py:242"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:382", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:419", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:949", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:237", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:242"]
   },
   "invalid_cursor": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "Cursor validation is only used by event reads.",
-    "sources": ["studio_lab/run_events.py:80", "studio_lab/finance_events.py:182", "studio_lab/api.py:904", "studio_lab/api.py:962"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/run_events.py:80", "packages/workflow-studio-server/src/workflow_studio_server/finance_events.py:182", "packages/workflow-studio-server/src/workflow_studio_server/api.py:904", "packages/workflow-studio-server/src/workflow_studio_server/api.py:962"]
   },
   "invalid_definition": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "HTTP definition validation precedes writes, while runtime evaluation failures are saved in the run.",
-    "sources": ["studio_lab/logic_engine.py:126", "studio_lab/logic_engine.py:401", "studio_lab/custom_logic.py:115", "studio_lab/custom_logic.py:292", "studio_lab/runtime.py:1721", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/logic_engine.py:126", "packages/workflow-studio-server/src/workflow_studio_server/logic_engine.py:401", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:115", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:292", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1721", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "invalid_dossier": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "invalid_expression": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Parsing uses a non-persisting handler, so the parser refusal cannot follow a write.",
-    "sources": ["studio_lab/api.py:646"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:646"]
   },
   "invalid_import": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "The import parser rejects the document before opening the write block.",
-    "sources": ["studio_lab/runtime.py:500", "studio_lab/runtime.py:522", "studio_lab/runtime.py:555"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:500", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:522", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:555"]
   },
   "invalid_inputs": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Run admission validates input before inserting run or request rows.",
-    "sources": ["studio_lab/runtime.py:883", "studio_lab/runtime.py:928"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:883", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:928"]
   },
   "invalid_projection": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "Result and review projections are checked during execution of an admitted run.",
-    "sources": ["studio_lab/validation.py:51", "studio_lab/reviews.py:207", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/validation.py:51", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:207", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "invalid_request": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Request model validation and canonical document validation precede the requested writes.",
-    "sources": ["studio_lab/api.py:295", "studio_lab/custom_logic.py:140", "studio_lab/custom_logic.py:292", "studio_lab/runtime.py:614", "studio_lab/runtime.py:690"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:295", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:140", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:292", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:614", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:690"]
   },
   "invalid_source_time": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "invalid_variant": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Type creation checks the chosen optional roles before it saves the draft.",
-    "sources": ["studio_lab/api.py:872"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:872"]
   },
   "invalid_workflow": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Import and publish reject invalid workflow material before commit, including pricing checks inside the write transaction.",
-    "sources": ["studio_lab/runtime.py:526", "studio_lab/runtime.py:594", "studio_lab/runtime.py:656", "studio_lab/pricing_cases.py:105", "studio_lab/pricing_cases.py:235", "studio_lab/pricing_cases.py:260"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:526", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:594", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:656", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:105", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:235", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:260"]
   },
   "logic_conflict": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Logic identity conflicts are 409 and are checked before draft, version or import writes.",
-    "sources": ["studio_lab/custom_logic.py:675", "studio_lab/custom_logic.py:775", "studio_lab/custom_logic.py:1030", "studio_lab/runtime.py:554"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:675", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:775", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:1030", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:554"]
   },
   "logic_integrity": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Share, approval and attestation integrity checks precede any commit in their write handlers.",
-    "sources": ["studio_lab/custom_logic.py:197", "studio_lab/custom_logic.py:663", "studio_lab/custom_logic.py:727", "studio_lab/custom_logic.py:1036"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:197", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:663", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:727", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:1036"]
   },
   "logic_mismatch": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Draft saves verify the logic ID before writing draft or revision records.",
-    "sources": ["studio_lab/custom_logic.py:286", "studio_lab/custom_logic.py:342"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:286", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:342"]
   },
   "logic_route_required": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Schema routing checks happen before any workflow or qualification write.",
-    "sources": ["studio_lab/api.py:614", "studio_lab/api.py:630", "studio_lab/api.py:637", "studio_lab/custom_logic.py:845", "studio_lab/custom_logic.py:885"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:614", "packages/workflow-studio-server/src/workflow_studio_server/api.py:630", "packages/workflow-studio-server/src/workflow_studio_server/api.py:637", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:845", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:885"]
   },
   "logic_scope": {
     "statuses": [403, 422],
     "outcome": "rejected",
     "reason": "Save and import checks reject invalid visibility or access before committing rows.",
-    "sources": ["studio_lab/custom_logic.py:288", "studio_lab/custom_logic.py:690", "studio_lab/custom_logic.py:757", "studio_lab/runtime.py:611", "studio_lab/runtime.py:651"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:288", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:690", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:757", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:611", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:651"]
   },
   "logic_unpublished": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "The required staged or published rule is verified before committing any requested rows.",
-    "sources": ["studio_lab/custom_logic.py:706", "studio_lab/custom_logic.py:920", "studio_lab/custom_logic.py:953", "studio_lab/runtime.py:651"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:706", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:920", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:953", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:651"]
   },
   "missing_facts": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
+  },
+  "not_writer": {
+    "statuses": [503],
+    "outcome": "rejected",
+    "reason": "A standby without the store's lease refuses every write before any handler runs (lane 7B2); clients wait and repeat.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/standby.py:27", "packages/workflow-studio-server/src/workflow_studio_server/store/postgres.py:363"]
   },
   "operation_conflict": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Bundle import checks existing operation content before entering the write block.",
-    "sources": ["studio_lab/runtime.py:539", "studio_lab/runtime.py:555"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:539", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:555"]
   },
   "operation_exists": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Operation registration checks existence before performing the requested insert.",
-    "sources": ["studio_lab/runtime.py:364", "studio_lab/runtime.py:436", "studio_lab/demo_identities.py:100"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:364", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:436", "packages/workflow-studio-server/src/workflow_studio_server/demo_identities.py:100"]
   },
   "operation_revoked": {
     "statuses": [403, 409],
     "outcome": "rejected",
     "reason": "HTTP write handlers check approvals before commit, while execution errors become saved run reasons.",
-    "sources": ["studio_lab/runtime.py:704", "studio_lab/runtime.py:761", "studio_lab/runtime.py:967", "studio_lab/governance.py:131", "studio_lab/reviews.py:101", "studio_lab/pricing_cases.py:268"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:704", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:761", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:131", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:101", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:268"]
   },
   "origin_denied": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "Origin middleware rejects the request before it reaches a route handler.",
-    "sources": ["studio_lab/api.py:180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:180"]
+  },
+  "origin_unknown": {
+    "statuses": [409],
+    "outcome": "unknown",
+    "reason": "A provenance refusal can stop an already admitted run. The reason alone does not establish that the run was never accepted.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/evidence.py:25", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1595", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1452"]
   },
   "outcome_unknown": {
     "statuses": [409, 422],
     "outcome": "unknown",
     "reason": "The code explicitly signals uncertain effects and can follow a synthetic ledger commit.",
-    "sources": ["studio_lab/extension_calls.py:77", "studio_lab/logic_extensions.py:312", "studio_lab/runtime.py:1500"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1500"]
   },
   "permission_denied": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "HTTP mutations check permission before committing requested work, and execution errors are saved on the run.",
-    "sources": ["studio_lab/api.py:354", "studio_lab/reviews.py:25", "studio_lab/reviews.py:300", "studio_lab/runtime.py:967", "studio_lab/extension_calls.py:187"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:354", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:25", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:300", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "pricing_cases_failing": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Confirmation checks passing case results before updating the case report.",
-    "sources": ["studio_lab/pricing_cases.py:310", "studio_lab/pricing_cases.py:319"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:310", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:319"]
   },
   "pricing_cases_required": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Publication either checks missing cases before writing or rolls back the release transaction.",
-    "sources": ["studio_lab/pricing_cases.py:331", "studio_lab/pricing_cases.py:341", "studio_lab/runtime.py:666", "studio_lab/runtime.py:701", "studio_lab/finance.py:54"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:331", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:341", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:666", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:701", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:54"]
   },
   "pricing_cases_unavailable": {
     "statuses": [404],
     "outcome": "rejected",
     "reason": "Pricing handlers check workflow identity before their writes, and publication snapshots are transactional.",
-    "sources": ["studio_lab/pricing_cases.py:96", "studio_lab/pricing_cases.py:232", "studio_lab/pricing_cases.py:260", "studio_lab/pricing_cases.py:302", "studio_lab/runtime.py:701"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:96", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:232", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:260", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:302", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:701"]
   },
   "pricing_evidence_unavailable": {
     "statuses": [404],
     "outcome": "rejected",
     "reason": "Activation reads pricing evidence before updating governance or audit rows.",
-    "sources": ["studio_lab/pricing_cases.py:379", "studio_lab/governance.py:129", "studio_lab/governance.py:136"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:379", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:129", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:136"]
   },
   "pricing_rehearsal_failed": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "The disposable rehearsal may fail before the request enters its persistent write transaction.",
-    "sources": ["studio_lab/pricing_cases.py:243", "studio_lab/pricing_cases.py:260"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:243", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:260"]
   },
   "pricing_results_changed": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Confirmation validates the results digest before updating the case report.",
-    "sources": ["studio_lab/pricing_cases.py:304", "studio_lab/pricing_cases.py:319"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:304", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:319"]
   },
   "pricing_summary_changed": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Confirmation validates the summary digest before updating the case report.",
-    "sources": ["studio_lab/pricing_cases.py:308", "studio_lab/pricing_cases.py:319"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:308", "packages/workflow-studio-server/src/workflow_studio_server/pricing_cases.py:319"]
   },
   "queue_full": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Durable admission checks queue capacity before inserting anything.",
-    "sources": ["studio_lab/runtime.py:917", "studio_lab/runtime.py:928"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:917", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:928"]
   },
-  "reconcile_conflict": {
+  "release_declined": {
     "statuses": [409],
     "outcome": "rejected",
-    "reason": "Reconciliation emits only 409 and checks the recoverable state before updating the run.",
-    "sources": ["studio_lab/extension_calls.py:201", "studio_lab/extension_calls.py:209", "studio_lab/api.py:741"]
+    "reason": "A fresh request is refused before admission. An exact replay of an accepted request is returned before the version-state check.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/versions.py:67", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1111", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1122"]
   },
   "release_inactive": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Admission, transitions and decisions require an active or attributed release before their writes, and run errors are saved.",
-    "sources": ["studio_lab/governance.py:97", "studio_lab/governance.py:105", "studio_lab/runtime.py:849", "studio_lab/runtime.py:928", "studio_lab/reviews.py:297", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/governance.py:97", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:105", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:849", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:928", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:297", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "release_integrity": {
     "statuses": [409],
     "outcome": "unknown",
     "reason": "Synchronous run setup and receipt readback can verify a release after admission has committed.",
-    "sources": ["studio_lab/runtime.py:738", "studio_lab/runtime.py:940", "studio_lab/runtime.py:964", "studio_lab/runtime.py:1230"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:738", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:940", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:964", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1230"]
+  },
+  "release_retired": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "A fresh request is refused before admission and a late review decision is refused before writing. Closing an earlier run reports a run reason.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/versions.py:67", "packages/workflow-studio-server/src/workflow_studio_server/versions.py:100", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1122", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:301"]
   },
   "release_state": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Release transitions validate the starting state before updating governance or audit rows.",
-    "sources": ["studio_lab/governance.py:122", "studio_lab/governance.py:136"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/governance.py:122", "packages/workflow-studio-server/src/workflow_studio_server/governance.py:136"]
   },
   "release_unavailable": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "HTTP admission checks catalog availability before inserting rows, while the worker records later loss as a run reason.",
-    "sources": ["studio_lab/runtime.py:889", "studio_lab/runtime.py:928", "studio_lab/runtime.py:1148", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:889", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:928", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1148", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
+  },
+  "request_abandoned": {
+    "outcome": "rejected",
+    "statuses": [
+      409
+    ]
   },
   "request_integrity": {
     "statuses": [409],
     "outcome": "unknown",
     "reason": "An existing idempotent request is present but cannot be verified, so the original effect is uncertain.",
-    "sources": ["studio_lab/runtime.py:796", "studio_lab/runtime.py:812"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:796", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:812"]
+  },
+  "request_rate_limited": {
+    "statuses": [429],
+    "outcome": "rejected",
+    "reason": "Admission checks the authenticated caller before inserting the request or its run.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1110"]
+  },
+  "request_retained": {
+    "statuses": [409],
+    "outcome": "unknown",
+    "reason": "Admission saved the scoped request key with its run. Retention removes the run and keeps the key consumed, so the original result remains unavailable after a refused replay.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1124", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1265", "packages/workflow-studio-server/src/workflow_studio_server/content_access.py:513", "packages/workflow-studio-server/src/workflow_studio_server/audit_retention.py:91"]
   },
   "request_too_large": {
     "statuses": [413],
     "outcome": "rejected",
     "reason": "Request and canonical size limits are checked before the mutation or on non-persisting handlers.",
-    "sources": ["studio_lab/strict_json.py:97", "studio_lab/custom_logic.py:140", "studio_lab/custom_logic.py:292", "studio_lab/runtime.py:614", "studio_lab/runtime.py:690"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/strict_json.py:97", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:140", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:292", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:614", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:690"]
   },
   "reserved_operation": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "All operation reservations are checked before register, approve or import writes.",
-    "sources": ["studio_lab/runtime.py:374", "studio_lab/runtime.py:396", "studio_lab/runtime.py:440", "studio_lab/runtime.py:545"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:374", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:396", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:440", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:545"]
   },
   "retry_limit": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "The limit is reached after the durable run has already been saved.",
-    "sources": ["studio_lab/runtime.py:1176", "studio_lab/runtime.py:1422"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1176", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1422"]
   },
   "review_conflict": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "The decision handler checks the digest and existing decision before changing any records.",
-    "sources": ["studio_lab/reviews.py:276", "studio_lab/reviews.py:286", "studio_lab/reviews.py:312"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:276", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:286", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:312"]
   },
   "review_denied": {
     "statuses": [403, 409],
     "outcome": "unknown",
     "reason": "The refusal belongs to continuation of an already saved review run.",
-    "sources": ["studio_lab/reviews.py:335", "studio_lab/runtime.py:1661", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:335", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1661", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
+  },
+  "review_evidence_mismatch": {
+    "statuses": [409],
+    "outcome": "rejected",
+    "reason": "The HTTP decision checks receipt lineage before persisting a decision. Continuation failures on admitted runs are returned as run state.",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/evidence.py:43", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:85", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:312", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:324", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1452"]
   },
   "review_evidence_stale": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "HTTP decisions check freshness before writing, while worker checks can block an admitted run.",
-    "sources": ["studio_lab/freshness.py:104", "studio_lab/reviews.py:103", "studio_lab/reviews.py:300", "studio_lab/reviews.py:312", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/freshness.py:104", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:103", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:300", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:312", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "review_expired": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "The HTTP decision checks expiry before writing, while worker expiry is a run result.",
-    "sources": ["studio_lab/reviews.py:93", "studio_lab/reviews.py:300", "studio_lab/reviews.py:312", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:93", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:300", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:312", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "review_integrity": {
     "statuses": [409],
     "outcome": "unknown",
     "reason": "The readback of a run verifies its saved review packet and evidence.",
-    "sources": ["studio_lab/reviews.py:62", "studio_lab/reviews.py:75", "studio_lab/runtime.py:983", "studio_lab/runtime.py:1847"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:62", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:75", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:983", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1847"]
   },
   "review_not_waiting": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "The decision handler checks the run is waiting before writing a decision or unpausing.",
-    "sources": ["studio_lab/reviews.py:293", "studio_lab/reviews.py:312"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:293", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:312"]
   },
   "review_source_unverified": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "HTTP decisions verify the source before committing, while execution failures become run reasons.",
-    "sources": ["studio_lab/freshness.py:53", "studio_lab/freshness.py:97", "studio_lab/reviews.py:300", "studio_lab/reviews.py:312", "studio_lab/runtime.py:1455", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/freshness.py:53", "packages/workflow-studio-server/src/workflow_studio_server/freshness.py:97", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:300", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:312", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1455", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "review_superseded": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "HTTP decisions check source versions before committing, while execution failures become run reasons.",
-    "sources": ["studio_lab/freshness.py:68", "studio_lab/freshness.py:99", "studio_lab/reviews.py:300", "studio_lab/reviews.py:312", "studio_lab/runtime.py:1715", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/freshness.py:68", "packages/workflow-studio-server/src/workflow_studio_server/freshness.py:99", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:300", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:312", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1715", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "rule_approval_mismatch": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Approval checks the exact digest before writing either the approval or its audit record.",
-    "sources": ["studio_lab/custom_logic.py:649", "studio_lab/custom_logic.py:657", "studio_lab/custom_logic.py:660"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:649", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:657", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:660"]
   },
   "rule_unapproved": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "A type request may already have retained its key and inputs when admission refuses to create a run. Publication and activation check rule approvals before writing their records. A worker can record this as the reason a run was blocked.",
-    "sources": ["studio_lab/runtime.py:104", "studio_lab/runtime.py:736", "studio_lab/runtime.py:935", "studio_lab/runtime.py:1144", "studio_lab/type_cases.py:139"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:104", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:736", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:935", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1144", "packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:139"]
   },
   "service_unavailable": {
     "statuses": [500],
     "outcome": "unknown",
     "reason": "The unexpected-error handler can respond after the route has committed.",
-    "sources": ["studio_lab/api.py:190"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:190"]
   },
   "session_expired": {
     "statuses": [401],
     "outcome": "rejected",
     "reason": "The session must be valid before a route can perform the requested write.",
-    "sources": ["studio_lab/api.py:129", "studio_lab/api.py:260"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:129", "packages/workflow-studio-server/src/workflow_studio_server/api.py:260"]
+  },
+  "shape_unsupported": {
+    "statuses": [409],
+    "outcome": "unknown",
+    "reason": "A record written at a shape newer than this build can read is refused when read, never returned raw. A route may meet it while reading back after its commit, so a write's outcome is unknown (AR-26).",
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/store/shaping.py:66"]
   },
   "stale_source": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "step_denied": {
     "statuses": [403, 409],
     "outcome": "unknown",
     "reason": "Step checks apply to an existing run and can fail after that run was admitted.",
-    "sources": ["studio_lab/reviews.py:168", "studio_lab/reviews.py:176", "studio_lab/runtime.py:1297", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/reviews.py:168", "packages/workflow-studio-server/src/workflow_studio_server/reviews.py:176", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1297", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "step_in_flight": {
     "statuses": [409],
     "outcome": "unknown",
     "reason": "The step already has a recorded invocation owner in a durable run.",
-    "sources": ["studio_lab/runtime.py:1285", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1285", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "type_cases_failing": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Confirmation checks the judged results before it writes the confirmation.",
-    "sources": ["studio_lab/type_cases.py:402"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:402"]
   },
   "type_cases_required": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Publication either checks missing cases before writing or rolls back the release transaction.",
-    "sources": ["studio_lab/type_cases.py:420", "studio_lab/type_cases.py:426", "studio_lab/type_cases.py:432"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:420", "packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:426", "packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:432"]
   },
   "type_cases_unavailable": {
     "statuses": [404],
     "outcome": "rejected",
     "reason": "The case routes check that the draft is certified before any write.",
-    "sources": ["studio_lab/type_cases.py:167"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:167"]
   },
   "type_evidence_unavailable": {
     "statuses": [404],
     "outcome": "rejected",
     "reason": "Activation checks stored evidence before changing governance or audit rows.",
-    "sources": ["studio_lab/type_cases.py:466", "studio_lab/type_cases.py:538"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:466", "packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:538"]
   },
   "type_invalid_cases": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Cases are checked before the rehearsal runs and before any case record is written.",
-    "sources": ["studio_lab/type_cases.py:323", "studio_lab/type_case_runner.py:87", "studio_lab/type_case_runner.py:162", "studio_lab/api.py:931"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:323", "packages/workflow-studio-server/src/workflow_studio_server/type_case_runner.py:87", "packages/workflow-studio-server/src/workflow_studio_server/type_case_runner.py:162", "packages/workflow-studio-server/src/workflow_studio_server/api.py:931"]
   },
   "type_mismatch": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "HTTP definition validation rejects before writing, while evaluation type failures are stored with the run.",
-    "sources": ["studio_lab/logic_engine.py:144", "studio_lab/logic_engine.py:401", "studio_lab/custom_logic.py:292", "studio_lab/runtime.py:1721", "studio_lab/runtime.py:967"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/logic_engine.py:144", "packages/workflow-studio-server/src/workflow_studio_server/logic_engine.py:401", "packages/workflow-studio-server/src/workflow_studio_server/custom_logic.py:292", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1721", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967"]
   },
   "type_rehearsal_failed": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "A rehearsal that cannot run leaves the workspace's case record unwritten.",
-    "sources": ["studio_lab/type_cases.py:328", "studio_lab/type_case_runner.py:138"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:328", "packages/workflow-studio-server/src/workflow_studio_server/type_case_runner.py:138"]
   },
   "type_results_changed": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Confirmation compares the result digest before it writes the confirmation.",
-    "sources": ["studio_lab/type_cases.py:392"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:392"]
   },
   "type_summary_changed": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Confirmation compares the summary digest before it writes the confirmation.",
-    "sources": ["studio_lab/type_cases.py:398"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/type_cases.py:398"]
   },
   "unavailable": {
     "statuses": [403, 404],
     "outcome": "unknown",
     "reason": "A missing row may be discovered during postcommit readback, and the hosted UI can also emit a 403.",
-    "sources": ["studio_lab/runtime.py:282", "studio_lab/runtime.py:940", "studio_lab/runtime.py:1219", "studio_lab/runtime.py:1813", "studio_lab/hosted.py:182", "studio_lab/hosted.py:185"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:282", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:940", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1219", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1813", "packages/workflow-studio-server/src/workflow_studio_server/hosted.py:182", "packages/workflow-studio-server/src/workflow_studio_server/hosted.py:185"]
   },
   "uncertified_workflow": {
     "statuses": [403],
     "outcome": "rejected",
     "reason": "Import, save and publish check type authoring authority before committing requested rows.",
-    "sources": ["studio_lab/runtime.py:524", "studio_lab/runtime.py:609", "studio_lab/runtime.py:649", "studio_lab/runtime.py:703"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:524", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:609", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:649", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:703"]
   },
   "unsupported_amount": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "unsupported_change": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "unsupported_currency": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "unsupported_document": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "unsupported_evaluator": {
     "statuses": [422],
     "outcome": "unknown",
     "reason": "Static validation filters out this code and execution can report it after persisting run evidence.",
-    "sources": ["studio_lab/logic_engine.py:119", "studio_lab/logic_engine.py:401", "studio_lab/logic_engine.py:420", "studio_lab/runtime.py:1721"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/logic_engine.py:119", "packages/workflow-studio-server/src/workflow_studio_server/logic_engine.py:401", "packages/workflow-studio-server/src/workflow_studio_server/logic_engine.py:420", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1721"]
   },
   "unsupported_opa": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "unsupported_policy": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "unsupported_unit": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Finance checks the source before committing admission, review or claim, and assessment errors become saved run reasons.",
-    "sources": ["studio_lab/finance_domain.py:88", "studio_lab/finance.py:216", "studio_lab/finance.py:284", "studio_lab/finance.py:349", "studio_lab/runtime.py:967", "studio_lab/runtime.py:1180"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/finance_domain.py:88", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:216", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:284", "packages/workflow-studio-server/src/workflow_studio_server/finance.py:349", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:967", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1180"]
   },
   "worker_fenced": {
     "statuses": [403, 409],
     "outcome": "unknown",
     "reason": "Worker fences check ownership of an already admitted run.",
-    "sources": ["studio_lab/runtime.py:1004", "studio_lab/runtime.py:1012", "studio_lab/runtime.py:1071", "studio_lab/runtime.py:1281"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1004", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1012", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1071", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:1281"]
   },
   "workflow_exists": {
     "statuses": [409],
     "outcome": "rejected",
     "reason": "Import checks for the existing draft before inserting any rows.",
-    "sources": ["studio_lab/runtime.py:528", "studio_lab/runtime.py:555"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/runtime.py:528", "packages/workflow-studio-server/src/workflow_studio_server/runtime.py:555"]
   },
   "workflow_mismatch": {
     "statuses": [422],
     "outcome": "rejected",
     "reason": "Both saves validate the workflow address before calling persistence.",
-    "sources": ["studio_lab/api.py:616", "studio_lab/api.py:624"]
+    "sources": ["packages/workflow-studio-server/src/workflow_studio_server/api.py:616", "packages/workflow-studio-server/src/workflow_studio_server/api.py:624"]
   }
 }

@@ -1,5 +1,0 @@
-All checks passed!
-Success: no issues found in 28 source files
-........................................................................ [ 90%]
-........                                                                 [100%]
-80 passed in 3.61s

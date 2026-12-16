@@ -21,6 +21,7 @@
 // through the API, in the session of the same signed-in role. A step the type has no part
 // for is reported as not applicable, never as passed.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   constants,
   copyFileSync,
@@ -37,6 +38,7 @@ const roles = [
   "requester",
   "reviewer",
   "developer",
+  "rule-owner",
 ];
 const confirmWords = "I have read the summary and it does what I meant";
 const submitted = "Submitted, waiting for activation";
@@ -46,7 +48,7 @@ const actionWords = { approve: "Approve", reject: "Return" };
 const reviewWords = {
   pending: "Pending",
   approved: "Approved",
-  rejected: "Rejected",
+  rejected: "Returned",
 };
 const draftNote =
   "Written by AI and shown for the review. It was left out of the saved result.";
@@ -76,8 +78,8 @@ const runWords = {
   },
   rejected: {
     status: "Returned",
-    listed: "Rejected",
-    summarised: "Review rejected",
+    listed: "Returned",
+    summarised: "Request returned",
   },
 };
 // How one decision is made and recorded on the reviewer's screen.
@@ -88,8 +90,8 @@ const decided = {
     run: "completed",
   },
   returned: {
-    press: "Reject packet",
-    recorded: "Rejection recorded",
+    press: "Return packet",
+    recorded: "Return recorded",
     run: "rejected",
   },
 };
@@ -107,6 +109,86 @@ const squeezed = (value) => String(value).replace(/\s+/g, " ").trim();
 /** A value as the screens print it: text as it is, anything else as JSON. */
 const printed = (value) =>
   squeezed(typeof value === "string" ? value : JSON.stringify(value));
+/** A JSON value with every object's keys in order, so equal values print alike. */
+const canonical = (value) =>
+  Array.isArray(value)
+    ? value.map(canonical)
+    : value && typeof value === "object"
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, canonical(value[key])]),
+        )
+      : value;
+/** Whether two JSON values are equal in structure and content, whatever their key order. */
+const sameValue = (left, right) =>
+  JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+/** The digest the Studio keeps for a value: sorted keys, no spaces, ASCII only. */
+const studioDigest = (value) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify(canonical(value)).replace(
+        /[\u0080-\uffff]/g,
+        (character) =>
+          `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ),
+    )
+    .digest("hex");
+/**
+ * A list the rule recorded with ranks, read in that recorded rank order; null for anything
+ * else. Every entry must be a record with a distinct whole-number rank.
+ */
+const rankedRows = (value) => {
+  if (!Array.isArray(value) || !value.length) return null;
+  const ranks = new Set();
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    if (!Number.isInteger(item.rank) || ranks.has(item.rank)) return null;
+    ranks.add(item.rank);
+  }
+  return [...value].sort((left, right) => left.rank - right.rank);
+};
+/** A ranked list's table as a person reads it: the column names, then each row's cells. */
+const rankedTable = (rows) => {
+  const columns = [
+    "rank",
+    ...Object.keys(rows[0]).filter((name) => name !== "rank"),
+  ];
+  const cell = (value) =>
+    value === undefined
+      ? ""
+      : typeof value === "object" && value !== null
+        ? JSON.stringify(value)
+        : String(value);
+  return squeezed(
+    [
+      ...columns,
+      ...rows.flatMap((row) => columns.map((name) => cell(row[name]))),
+    ].join(" "),
+  );
+};
+/** A saved value as the step history prints it: a ranked list in its recorded rank order. */
+const printedSaved = (value) => printed(rankedRows(value) ?? value);
+/**
+ * A value as the rule explanation prints it: a list item by item, a record name by name,
+ * as nested lists on the screen, read here as their words in order.
+ */
+const shownValue = (value) =>
+  Array.isArray(value)
+    ? value.length
+      ? value.map(shownValue).join(" ")
+      : "Empty list"
+    : value && typeof value === "object"
+      ? Object.keys(value).length
+        ? Object.entries(value)
+            .map(([name, item]) => `${name} ${shownValue(item)}`)
+            .join(" ")
+        : "Empty record"
+      : value === null
+        ? "null"
+        : value === ""
+          ? "Empty string"
+          : squeezed(value);
 /** A clock time as the run list and the run summary print it. */
 const clock = (value) =>
   `${new Date(value).toLocaleTimeString("en-US", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", second: "2-digit" })} UTC`;
@@ -561,6 +643,7 @@ export async function rehearse({
         method,
         headers: {
           "x-studio-csrf": session.csrf,
+          "x-studio-authoring-surface": "canvas",
           "content-type": "application/json",
         },
         data: body === undefined ? undefined : JSON.stringify(body),
@@ -714,6 +797,7 @@ export async function rehearse({
     const owner = await signIn("release-owner");
     const requester = await signIn("requester");
     const reviewer = await signIn("reviewer");
+    const ruleOwner = await signIn("rule-owner");
     await settled();
     assert.deepEqual(diagnostics, [], "signing in met no error and no refusal");
 
@@ -1014,20 +1098,42 @@ export async function rehearse({
           {
             what: "every field, where it came from and its value",
             row: ".result-field",
-            cell: "strong, strong + *, :scope > p, :scope > pre",
+            cell: "strong, strong + *, :scope > p, :scope > pre, :scope > .ranked-list-scroll, :scope > details > summary",
+            // A list the rule recorded with ranks is a table in that rank order, with the
+            // exact value as recorded behind its own summary.
             expected: Object.entries(fields).map(([name, value]) => [
               name,
               origins[name] === "ai_draft"
                 ? "AI draft"
                 : origins[name].replaceAll("_", " "),
-              typeof value === "object" && value !== null
-                ? squeezed(JSON.stringify(value, null, 2))
-                : squeezed(value),
+              ...(rankedRows(value)
+                ? [rankedTable(rankedRows(value)), "Exact value as recorded"]
+                : [
+                    typeof value === "object" && value !== null
+                      ? squeezed(JSON.stringify(value, null, 2))
+                      : squeezed(value),
+                  ]),
             ]),
           },
         ],
         { whole: true },
       );
+      for (const [name, value] of Object.entries(fields)) {
+        const rows = rankedRows(value);
+        if (!rows) continue;
+        const table = article
+          .locator(".result-field")
+          .filter({
+            has: reviewer.getByText(name, { exact: true }),
+          })
+          .locator("table.ranked-list tbody tr");
+        // The rows a person reads are in rising recorded rank, one for each entry.
+        assert.deepEqual(
+          (await table.locator("td:first-child").allInnerTexts()).map(Number),
+          rows.map((row) => row.rank),
+          `the packet's ${name} reads in its recorded rank order`,
+        );
+      }
       return review;
     };
     /**
@@ -1089,6 +1195,14 @@ export async function rehearse({
                 submitter,
                 `${reviewTime(review.packet.created_at)} UTC`,
                 `Decide by ${words}`,
+                // The request's own single values, so one packet can be told from another.
+                ...Object.entries(review.packet.fields)
+                  .filter(
+                    ([name, value]) =>
+                      review.packet.origins[name] === "caller" &&
+                      ["string", "number", "boolean"].includes(typeof value),
+                  )
+                  .map(([name, value]) => `${name} ${String(value)}`),
                 reviewId,
               ],
             ],
@@ -1127,6 +1241,11 @@ export async function rehearse({
       );
       return { status, words };
     };
+    // This fresh workspace has only the rehearsed generic type active. Its
+    // requester must see both empty states, and no other status or alert.
+    const runMessages = [
+      "No active pricing workflow is available here. No pricing requests in your history yet.",
+    ];
     /**
      * The rule step's receipt in the inspector: the rule, the row it chose, every clause, and
      * so what it recommended for this run, whatever the example cases happen to assert.
@@ -1146,23 +1265,44 @@ export async function rehearse({
         recommended.length,
         "the rule's receipt holds what it recommended",
       );
-      for (const [name, value] of recommended)
-        assert.ok(
-          explanation.entries.some(
-            (entry) => entry.field === name && entry.value === value,
-          ),
-          `the receipt's explanation gives ${name}`,
+      // The receipt is whole: it holds every output the frozen rule declares, no error,
+      // and the digest the Studio keeps for exactly these outputs.
+      const rule = frozen?.logic_definitions?.[pin.digest]?.definition;
+      assert.ok(rule, "the frozen release holds the rule the receipt names");
+      assert.deepEqual(
+        recommended.map(([name]) => name).sort(),
+        rule.output_fields.map((field) => field.name).sort(),
+        "the receipt holds every output the rule declares",
+      );
+      assert.equal(receipt.logic.error ?? null, null);
+      assert.equal(
+        studioDigest(receipt.payload),
+        receipt.content_digest,
+        "the receipt's digest is over exactly these outputs",
+      );
+      // Each output the explanation traces must be the value the receipt holds. An output
+      // with no clause in the explanation is accepted only when the explanation says it
+      // was truncated, and the whole receipt is attested above.
+      for (const [name, value] of recommended) {
+        const traced = explanation.entries.filter(
+          (entry) => entry.field === name,
         );
+        if (traced.length)
+          assert.ok(
+            traced.some((entry) => sameValue(entry.value, value)),
+            `the receipt's explanation gives ${name}`,
+          );
+        else
+          assert.equal(
+            explanation.truncated,
+            true,
+            `the receipt's explanation gives ${name}, or says it was truncated`,
+          );
+      }
       assert.ok(
         explanation.entries.length,
         "the receipt's explanation has clauses",
       );
-      const shown = (value) =>
-        value === null
-          ? "null"
-          : value === ""
-            ? "Empty string"
-            : squeezed(value);
       const opener = page.getByRole("button", { name: stepName }).first();
       await named(opener, stepName);
       await opener.click();
@@ -1188,7 +1328,7 @@ export async function rehearse({
       if (explanation.selected_row)
         parts.push({
           what: "the row the rule chose",
-          cell: ".logic-subgroup > p",
+          cell: ".logic-subgroup > p:first-of-type",
           expected: [
             [
               `Selected row ${explanation.selected_row === "otherwise" ? "Otherwise" : explanation.selected_row}`,
@@ -1198,19 +1338,25 @@ export async function rehearse({
       parts.push({
         what: "every clause and what it gave, the recommendation among them",
         row: "ol.logic-clause-list > li",
-        cell: "dt, dd",
+        cell: ":scope > dl > div > dt, :scope > dl > div > dd",
         expected: explanation.entries.map((entry) =>
           Object.entries(entry).flatMap(([name, value]) => [
             name,
-            shown(value),
+            shownValue(value),
           ]),
         ),
       });
+      if (explanation.truncated)
+        parts.push({
+          what: "the note that the explanation was truncated",
+          cell: ".logic-subgroup > p:last-of-type",
+          expected: [["Explanation detail was truncated."]],
+        });
       await sameRegion(
         `the rule explanation in the receipt inspector${history}`,
         inspector.locator("details.logic-receipt"),
         parts,
-        { whole: true },
+        { whole: true, messages: runMessages },
       );
       await inspector.scrollIntoViewIfNeeded();
       return Object.fromEntries(recommended);
@@ -1231,6 +1377,11 @@ export async function rehearse({
       );
       assert.ok(["completed", "rejected"].includes(run.status));
       const history = frozenSpec ? "" : " of a suspended version's run";
+      await region(page, "Pricing requests, version 2")
+        .getByRole("status")
+        .filter({ hasText: "No active pricing workflow is available here." })
+        .filter({ hasText: "No pricing requests in your history yet." })
+        .waitFor();
       await sameRegion(
         `the run's row in the run list${history}`,
         page.locator(".history-row").filter({ hasText: run.id }),
@@ -1248,7 +1399,7 @@ export async function rehearse({
             ],
           },
         ],
-        { whole: true },
+        { whole: true, messages: runMessages },
       );
       await sameRegion(
         `the run summary${history}`,
@@ -1269,7 +1420,7 @@ export async function rehearse({
             ],
           },
         ],
-        { whole: true },
+        { whole: true, messages: runMessages },
       );
       // How each step ended, from the run's own record of its steps.
       const latest = new Map();
@@ -1356,10 +1507,40 @@ export async function rehearse({
             ],
           ],
         });
+      if (ruleRole && run.receipts[ruleRole.node]) {
+        // PC-03: the rule's step names what it recommended, as its receipt holds it, under
+        // the name the type gives that value. A suspended version's run is shown without its
+        // frozen definition, so the page does not know its type and uses the rule's own name.
+        const ruleReceipt = accepted(
+          await call(
+            page,
+            "GET",
+            `/api/runs/${run.id}/evidence/${run.receipts[ruleRole.node]}`,
+          ),
+        );
+        const names = new Map(
+          type.observed.map((field) => [
+            field.path?.length === 1 ? field.path[0] : field.name,
+            field.label,
+          ]),
+        );
+        parts.push({
+          what: "what the rule recommended, in the rule's step",
+          row: `[data-step-recommendation="${ruleRole.node}"] > div`,
+          cell: "dt, dd",
+          expected: Object.entries(ruleReceipt.payload ?? {}).map(
+            ([name, value]) => [
+              squeezed((frozenSpec && names.get(name)) || name),
+              value === null ? "None" : printed(value),
+            ],
+          ),
+        });
+      }
       await sameRegion(
         `the step history${history || " of the run"}`,
         details,
         parts,
+        { messages: runMessages },
       );
       const saved = details.locator('section[aria-label="Saved result"]');
       if (run.status === "completed") {
@@ -1383,11 +1564,11 @@ export async function rehearse({
               row: "dl > div",
               cell: "dt, dd",
               expected: Object.entries(run.result.fields).map(
-                ([name, value]) => [name, printed(value)],
+                ([name, value]) => [name, printedSaved(value)],
               ),
             },
           ],
-          { whole: true },
+          { whole: true, messages: runMessages },
         );
         assert.ok(!("ai_summary" in run.result.fields));
         assert.ok(
@@ -1449,9 +1630,14 @@ export async function rehearse({
       await analyst.waitForURL((url) => url.hash === workflowHash);
       await heading(analyst, `${label} blocks`).waitFor();
       await text(analyst, noProblems).waitFor();
+      await text(
+        region(analyst, "Compare draft examples"),
+        "Optional synthetic rehearsal. It leaves submission and activation checks unchanged.",
+      ).waitFor();
       const draft = accepted(
         await call(analyst, "GET", `/api/workflows/${workflowId}`),
       );
+      assert.equal(draft.authoring_surface, "canvas");
       assert.deepEqual(draft.spec.certified_type, plan.pin);
       assert.equal(draft.spec.name, workflowName);
       assert.deepEqual(
@@ -1499,70 +1685,102 @@ export async function rehearse({
 
     // T3 ---------------------------------------------------------------------------------------
 
-    const builderLimit =
-      "The builder for a certified type offers no control that connects blocks or removes a required block, so the change is made through the API and the refusal is then read on the screen.";
-    /** Changes a draft in a way no screen offers and shows that the Studio refuses it. */
-    const refuse = async (id, suffix, change, code) => {
+    /**
+     * Changes a scratch draft of the type in the builder, as an analyst does, saves it there,
+     * and shows that the Studio refuses it: its refusal is read on the screen where the change
+     * was made, submission is refused and no version is made. `act` makes the change on screen
+     * and returns the row whose refusal is read; `saved` checks what the Studio now holds.
+     */
+    const refuseOnScreen = async (id, suffix, act, saved, code) => {
       const draft = await scratchDraft(id, suffix);
-      const spec = structuredClone(draft.spec);
-      change(spec);
+      await open(analyst, `#/workflows/${draft.spec.id}`);
+      const builder = region(analyst, `${label} blocks`);
+      await text(builder, noProblems).waitFor();
+      const row = await act(builder);
+      await builder
+        .getByText(/^The server found [0-9]+ problems? with this draft\.$/)
+        .waitFor();
+      await press(analyst, "Save draft");
+      await analyst
+        .getByText("Save the draft to run its example cases.")
+        .waitFor({ state: "detached" });
+      const kept = accepted(
+        await call(analyst, "GET", `/api/workflows/${draft.spec.id}`),
+      );
+      assert.ok(kept.revision > draft.revision, "the builder saved the draft");
+      saved(kept.spec);
       const checked = accepted(
-        await call(analyst, "POST", validateRoute(spec), spec),
+        await call(analyst, "POST", validateRoute(kept.spec), kept.spec),
       );
       assert.equal(checked.valid, false);
       const issue = checked.issues.find((item) => item.code === code);
-      assert.ok(
-        issue,
-        `expected ${code} among ${checked.issues.map((item) => item.code)}`,
-      );
-      const saved = accepted(
-        await call(analyst, "PUT", draftRoute(spec), {
-          spec,
-          revision: draft.revision,
-        }),
-      );
+      assert.ok(issue, `expected ${code} among ${checked.issues.map((item) => item.code)}`);
+      // The refusal is shown on the row of the block it names.
+      await text(row, issue.message).waitFor();
       refused(
-        await call(analyst, "POST", `/api/workflows/${spec.id}/publish`, {
-          revision: saved.revision,
+        await call(analyst, "POST", `/api/workflows/${draft.spec.id}/publish`, {
+          revision: kept.revision,
         }),
         422,
         "invalid_workflow",
       );
-      assert.deepEqual(await versionsOf(spec.id), []);
-      await open(analyst, `#/workflows/${spec.id}`);
-      const builder = region(analyst, `${label} blocks`);
-      await builder
-        .getByText(/^The server found [0-9]+ problems? with this draft\.$/)
-        .waitFor();
-      await text(builder, issue.message).first().waitFor();
+      assert.deepEqual(await versionsOf(draft.spec.id), []);
       // With the draft refused, nothing on the screen submits it.
       const submit = button(analyst, "Submit for activation");
       if (await submit.count()) assert.equal(await submit.isDisabled(), true);
       await shot(analyst, suffix);
       save("refused-draft", {
-        workflow_id: spec.id,
+        workflow_id: draft.spec.id,
         refused_with: code,
         message: issue.message,
         at_submission: "invalid_workflow",
+        changed_on_screen: true,
       });
+      return { row, issue };
     };
+    const blockRow = (builder, role) =>
+      builder
+        .getByRole("list", { name: `${label} blocks` })
+        .getByRole("listitem", { name: roleLabel(role), exact: true });
+    const onScreenNote =
+      "The change is made and saved in the builder. Submission is then sent through the API, as no screen submits a draft the server has refused.";
     if (draftRole)
       await step("draft_refused", async (note) => {
-        note(builderLimit);
+        // 6D: the builder lets a block read another block's output (BU-01), so the AI draft's
+        // text is wired into the saved result on screen, and refused on the saved result's row.
+        note(onScreenNote);
         const catalog = accepted(await call(analyst, "GET", "/api/catalog"));
         const operation = catalog.find(
           (item) => item.operation.id === draftRole.operation,
         )?.operation;
         assert.ok(operation?.outputs?.length);
-        await refuse(
+        const output = operation.outputs[0].name;
+        // A new draft names its blocks as the type's own graph does.
+        const draftLabel = type.definition.variants
+          .flatMap((variant) => variant.nodes)
+          .find((item) => item.id === draftRole.node).label;
+        await refuseOnScreen(
           ids.draft_saved,
           "draft-saved",
-          (spec) => {
-            node(spec, saveRole).bindings.rehearsal_draft = {
-              source: draftRole.node,
-              field: operation.outputs[0].name,
-            };
+          async (builder) => {
+            const row = blockRow(builder, saveRole);
+            const fields = row.getByRole("group", {
+              name: `Fields ${roleLabel(saveRole)} reads from other blocks`,
+            });
+            await fields.locator("summary").click();
+            await fields
+              .getByLabel(`${roleLabel(saveRole)} reads`, { exact: true })
+              .selectOption({ label: `${draftLabel} · ${output}` });
+            await press(fields, "Read field");
+            return row;
           },
+          (spec) =>
+            assert.ok(
+              Object.values(node(spec, saveRole).bindings).some(
+                (binding) => binding.source === draftRole.node && binding.field === output,
+              ),
+              "the saved result reads the AI draft's text",
+            ),
           "draft_authority",
         );
       });
@@ -1572,18 +1790,28 @@ export async function rehearse({
         "This type has no AI draft block, so there is no AI text to wire to the saved result.",
       );
     await step("review_required", async (note) => {
-      note(builderLimit);
-      await refuse(
+      // 6D: the typed builder removes any block (BU-01), so the review is removed on screen,
+      // the draft is saved there, and the refusal is read on the review block's own row.
+      note(onScreenNote);
+      const reviewLabel = roleLabel(reviewRole);
+      const { row } = await refuseOnScreen(
         ids.no_review,
         "no-review",
+        async (builder) => {
+          const row = blockRow(builder, reviewRole);
+          await press(row, `Remove ${reviewLabel}`);
+          return row;
+        },
         (spec) => {
-          spec.nodes = spec.nodes.filter((item) => item.id !== reviewRole.node);
-          spec.edges = spec.edges.filter(
-            (edge) => ![edge.source, edge.target].includes(reviewRole.node),
+          assert.equal(node(spec, reviewRole), undefined);
+          assert.equal(
+            spec.edges.some((edge) => [edge.source, edge.target].includes(reviewRole.node)),
+            false,
           );
         },
         `${type.definition.code_prefix}_block_missing`,
       );
+      await text(row, `This draft has no ${reviewLabel} block.`).waitFor();
     });
 
     await step("uncertified", async (note) => {
@@ -2100,6 +2328,64 @@ export async function rehearse({
           },
         );
         refused(then, 409, "type_cases_required");
+
+        // 6D: a rule owner, signed in, writes and publishes a rule of their own. Their role
+        // cannot approve it, and a second person, the release owner, approves it in the Studio.
+        const ownedId = `${pin.id}-by-rule-owner`;
+        const ownedPath = `/api/logic/definitions/${ownedId}`;
+        const ownedSaved = accepted(
+          await call(ruleOwner, "PUT", ownedPath, {
+            revision: 0,
+            visibility: "shared",
+            workflow_id: null,
+            definition: {
+              ...shipped.definition,
+              id: ownedId,
+              description: `${shipped.definition.description} Written by the rule owner.`,
+            },
+            case_reasons: {},
+          }),
+        );
+        const ownedAt = { revision: ownedSaved.revision, digest: ownedSaved.digest };
+        assert.equal(
+          accepted(await call(ruleOwner, "POST", `${ownedPath}/test`, ownedAt)).passed,
+          true,
+        );
+        const owned = accepted(
+          await call(ruleOwner, "POST", `${ownedPath}/publish`, ownedAt),
+        );
+        const ownedEntry = (rows) =>
+          rows.find((row) => row.logic_id === ownedId && row.version === owned.version);
+        assert.deepEqual(
+          (({ status, is_author }) => [status, is_author])(
+            ownedEntry(accepted(await approvals(ruleOwner))),
+          ),
+          ["unapproved", true],
+        );
+        const ownedOwn = await call(
+          ruleOwner,
+          "POST",
+          `${ownedPath}/versions/${owned.version}/approval`,
+          { digest: owned.digest },
+        );
+        refused(ownedOwn, 403, "permission_denied");
+        await open(owner, workflowHash);
+        const ownedApproval = await openRule(
+          owner,
+          () => press(owner, "Browse rules"),
+          ownedId,
+          owned.version,
+        );
+        await text(ownedApproval, "Waiting for approval").waitFor();
+        await press(ownedApproval, "Approve this version");
+        await press(ownedApproval, "Confirm approval");
+        await ownedApproval.getByText(/^Approved by a second person · /).waitFor();
+        await owner.keyboard.press("Escape");
+        const ownedAfter = ownedEntry(accepted(await approvals(ruleOwner)));
+        assert.deepEqual(
+          [ownedAfter.status, ownedAfter.approved_by, ownedAfter.digest],
+          ["approved", "release-owner", owned.digest],
+        );
         save("rule-approval", {
           rule: pin.id,
           shipped_version: {
@@ -2127,6 +2413,15 @@ export async function rehearse({
           approved_by_a_second_person: {
             approved_by: after.approved_by,
             at: after.approved_at,
+          },
+          rule_owner_version: {
+            rule: ownedId,
+            version: owned.version,
+            digest: owned.digest,
+            written_by: "rule-owner",
+            own_approval: { status: ownedOwn.status, code: ownedOwn.body?.code },
+            approved_by: ownedAfter.approved_by,
+            at: ownedAfter.approved_at,
           },
           same_submission_after_approval: {
             status: then.status,
@@ -2402,10 +2697,6 @@ export async function rehearse({
         .filter({ hasText: sentRun.runId })
         .waitFor();
       await shot(requester, "run-details");
-      if (ruleRole)
-        note(
-          "The step history names the rule's step and not what it recommended, so the recommendation is read from that step's receipt in the inspector under it.",
-        );
       const { run, recommended } = await sameRunPage(
         requester,
         sentRun,
@@ -2422,6 +2713,31 @@ export async function rehearse({
             value,
             `the saved ${name} is the case's`,
           );
+      // Where the type gives an answer key that is independent of its rule, the signed
+      // receipt, the packet the reviewer read and the saved result must each hold it.
+      if (item.outputs) {
+        assert.ok(recommended, "the answer key is for the type's rule");
+        assert.deepEqual(
+          Object.keys(item.outputs).sort(),
+          Object.keys(recommended).sort(),
+          "the answer key covers every output of the rule",
+        );
+        for (const [name, value] of Object.entries(item.outputs)) {
+          assert.ok(
+            sameValue(recommended[name], value),
+            `the receipt's ${name} is the answer key's`,
+          );
+          assert.ok(
+            sameValue(review.packet.fields[name], value),
+            `the packet's ${name} is the answer key's`,
+          );
+          if (kind === "approved")
+            assert.ok(
+              sameValue(run.result.fields[name], value),
+              `the saved ${name} is the answer key's`,
+            );
+        }
+      }
       if (ruleRole) await shot(requester, "run-rule-receipt", false);
       save("run", {
         run_id: run.id,
@@ -2558,10 +2874,11 @@ export async function rehearse({
       const afterSubmit = sentBy("requester-second", fromRequest).map(
         (entry) => `${entry.method} ${entry.path}`,
       );
-      // The lookup is one read of the version list, which carries each version's status.
+      // The active-version lookup is scoped to this workflow, even if it
+      // would be outside the first page of the release list.
       assert.deepEqual(
         afterSubmit,
-        ["GET /api/releases"],
+        [`GET /api/workflows/${workflowId}/current-release`],
         "after Submit the page made the active-version lookup and nothing else",
       );
       assert.equal(await requestStatus(second).count(), 0);
@@ -2591,7 +2908,7 @@ export async function rehearse({
         .first()
         .waitFor();
       assert.equal(await button(article, "Approve packet").isDisabled(), true);
-      assert.equal(await button(article, "Reject packet").isDisabled(), true);
+      assert.equal(await button(article, "Return packet").isDisabled(), true);
       assert.equal(await heading(article, "Approval recorded").count(), 0);
       assert.deepEqual(
         sentBy("reviewer", fromDecision).filter(

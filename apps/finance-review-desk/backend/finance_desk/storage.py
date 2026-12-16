@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
-from eva_workflow_sdk import (
+from workflow_studio_sdk import (
     DecisionRequest,
     EventPage,
     ReleaseContract,

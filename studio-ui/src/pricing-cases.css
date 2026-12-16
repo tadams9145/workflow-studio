@@ -5,14 +5,14 @@
 }
 .pricing-cases h3,
 .pricing-release h3 {
-  font-size: 1rem;
-  font-weight: 600;
+  font-size: var(--type-section-size);
+  font-weight: 500;
 }
 .pricing-notice {
   border: 1px solid var(--warning);
   border-radius: var(--radius-control);
   padding: 0.5rem 0.75rem;
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
 }
 .pricing-confirm {
   display: grid;
@@ -28,11 +28,11 @@
   background: var(--danger-surface);
   border-radius: var(--radius-control);
   padding: 0.5rem 0.75rem;
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
 }
 .pricing-meta {
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: var(--type-body-size);
 }
 .pricing-case-list {
   display: grid;
@@ -49,8 +49,8 @@
   padding: 0.75rem;
 }
 .pricing-case legend {
-  font-weight: 600;
-  font-size: 0.875rem;
+  font-weight: 500;
+  font-size: var(--type-body-size);
   padding: 0 0.25rem;
 }
 .pricing-actions {
@@ -64,7 +64,7 @@
 .pricing-results table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.8125rem;
+  font-size: var(--type-body-size);
 }
 .pricing-results th,
 .pricing-results td {
@@ -98,15 +98,15 @@
   border-radius: var(--radius-panel);
   background: var(--surface);
   padding: 0.75rem;
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
 }
 .pricing-summary h4,
 .pricing-release-evidence h4 {
-  font-weight: 600;
+  font-weight: 500;
 }
 .pricing-summary h5 {
-  font-weight: 600;
-  font-size: 0.8125rem;
+  font-weight: 500;
+  font-size: var(--type-body-size);
 }
 .pricing-summary ul,
 .pricing-release-evidence ul,
@@ -116,15 +116,15 @@
 }
 .pricing-summary summary {
   cursor: pointer;
-  font-weight: 500;
+  font-weight: 400;
 }
 .pricing-blockers {
   color: var(--danger);
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
 }
 .pricing-ready {
   color: var(--success);
-  font-size: 0.875rem;
+  font-size: var(--type-body-size);
 }
 .pricing-governance {
   display: grid;
@@ -133,4 +133,111 @@
 }
 .pricing-governance dt {
   color: var(--muted);
+}
+
+/*
+ * Reflow (WCAG 1.4.10): the release panel, its evidence and the cases' summary fit any width
+ * down to 320 CSS px with nothing hidden. Grid tracks default to their content's minimum
+ * width, so unbroken values (timestamps, digests, IDs) set the page's width; here they may
+ * shrink, and long values wrap anywhere.
+ */
+.pricing-release > *,
+.pricing-release-evidence > *,
+.pricing-summary > *,
+.pricing-cases > * {
+  min-width: 0;
+}
+.pricing-release-evidence,
+.pricing-summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pricing-governance {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+.pricing-governance dd {
+  min-width: 0;
+}
+.pricing-version-choice select {
+  width: 100%;
+  min-width: 0;
+}
+/*
+ * On a narrow screen the case table wraps inside its cells rather than scrolling. Headings break
+ * only where a word may be hyphenated, and they size the columns; a value longer than its
+ * column is hyphenated or, failing that, wrapped.
+ */
+@media (max-width: 40rem) {
+  .pricing-results th,
+  .pricing-results td {
+    padding-inline: 0.1875rem;
+    hyphens: auto;
+  }
+  .pricing-results th {
+    overflow-wrap: normal;
+  }
+  .pricing-results td {
+    overflow-wrap: anywhere;
+  }
+  .pricing-governance {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0 0.75rem;
+  }
+  .pricing-governance dd {
+    margin-bottom: 0.375rem;
+  }
+}
+
+/* What a version changes from the active one. Added and removed lines carry the word
+   and a glyph, so the difference never rests on colour. */
+.version-changes {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--chrome);
+}
+.version-changes h4,
+.version-changes h5,
+.version-changes p {
+  margin: 0;
+}
+.version-changes-headline {
+  font-weight: 500;
+}
+.version-changes-detail {
+  display: grid;
+  gap: 0.75rem;
+  width: 100%;
+}
+.version-changes-detail h5 {
+  font-size: var(--type-body-size);
+  color: var(--muted);
+}
+.version-changes-detail ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.version-changes-detail li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  overflow-wrap: anywhere;
+}
+.version-changes-detail li svg {
+  flex-shrink: 0;
+  align-self: center;
+}
+.version-changes-detail li[data-change="added"] svg,
+.version-changes-detail li[data-change="added"] strong {
+  color: var(--success);
+}
+.version-changes-detail li[data-change="removed"] svg,
+.version-changes-detail li[data-change="removed"] strong {
+  color: var(--danger);
 }

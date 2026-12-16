@@ -2,105 +2,39 @@
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+if __name__ == "__main__" and not __package__:
+    import pack_startup
+else:
+    from scripts import pack_startup
+
+FAULT_LIMIT = pack_startup.FAULT_LIMIT
+PACK_FAULT = pack_startup.PACK_FAULT
+pack_check = pack_startup.pack_check
+reported_fault = pack_startup.reported_fault
+
+
 ROOT = Path(__file__).resolve().parents[1]
-# The exit status of this script's pack check when a shipped type pack is faulty.
-PACK_FAULT = 78
-FAULT_LIMIT = 1000
-
-
-def fault_report(message: str) -> bytes:
-    """The one line the pack check writes to its report file for a faulty pack.
-
-    The message is cut to plain text of a bounded length, so that every fault can be reported.
-    """
-    plain = "".join(mark if mark.isprintable() else "?" for mark in message)
-    if len(plain) > FAULT_LIMIT:
-        plain = plain[: FAULT_LIMIT - 1] + "…"
-    return (json.dumps({"code": "type_pack_invalid", "message": plain}) + "\n").encode()
-
-
-def reported_fault(returncode: int, report: Path) -> str | None:
-    """The fault the pack check reported, or None.
-
-    This is the one thing a child writes that is repeated, and only as the exact line
-    fault_report() writes for it: nothing added, repeated or padded. Whatever a child prints
-    stays withheld.
-    """
-    if returncode != PACK_FAULT:
-        return None
-    try:
-        with report.open("rb") as kept:
-            # Longer than any report, so a larger file is never read whole.
-            written = kept.read(16 * FAULT_LIMIT)
-        document = json.loads(written)
-    except (OSError, ValueError, RecursionError):
-        return None
-    message = document.get("message") if isinstance(document, dict) else None
-    if not isinstance(message, str) or not message:
-        return None
-    return message if written == fault_report(message) else None
-
-
-def pack_check(report: Path) -> int:
-    """Child mode: check the shipped type packs as every start of the Studio does.
-
-    A fault goes to `report`, apart from anything a pack prints, with the status PACK_FAULT.
-    """
-    sys.path.insert(0, str(ROOT))
-    from studio_lab.offline import install_guard
-
-    install_guard()
-    from studio_lab.type_packs import PackFault, validate
-
-    try:
-        validate()
-    except PackFault as fault:
-        report.write_bytes(fault_report(str(fault)))
-        return PACK_FAULT
-    return 0
 
 
 def pack_fault(directory: Path) -> str | None:
-    """Run the pack check before any workspace is prepared; the fault it reports, or None.
-
-    The check is given no store key, so its report cannot repeat one. A check that reports
-    no fault changes nothing: the rehearsal goes on as before.
-    """
-    report = directory / "pack-fault.json"
-    environment = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("EVA_STORE_MAC_KEY")
-    }
-    done = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--pack-check", str(report)],
-        cwd=ROOT,
-        env=environment,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=30,
-    )
-    return reported_fault(done.returncode, report)
+    return pack_startup.check_child(directory, Path(__file__).resolve())
 
 
 def child(action: str, database: Path, stage: str, decision: str) -> dict:
     sys.path.insert(0, str(ROOT))
-    from studio_lab.offline import install_guard
+    from workflow_studio_server.offline import install_guard
 
     attempts = install_guard()
-    from eva_workflow_sdk import Client, DecisionRequest
     from fastapi.testclient import TestClient
-
-    from studio_lab.api import create_app
-    from studio_lab.fixtures import review_template
-    from studio_lab.runtime import Studio
+    from workflow_studio_sdk import Client, DecisionRequest
+    from workflow_studio_server.api import create_app
+    from workflow_studio_server.fixtures import review_template
+    from workflow_studio_server.runtime import Studio
 
     service = Studio(database)
     if stage:
@@ -162,9 +96,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     if "--pack-check" in sys.argv[1:]:
         # The supervisor's own first child; this mode takes its report file and nothing else.
-        if len(sys.argv) != 3 or sys.argv[1] != "--pack-check":
-            parser.error("--pack-check takes its report file and nothing else.")
-        raise SystemExit(pack_check(Path(sys.argv[2])))
+        report = pack_startup.report_path(sys.argv[1:])
+        if report is None:
+            parser.error(
+                "--pack-check takes its report file and nothing else. Give an absolute path."
+            )
+        try:
+            status = pack_check(report)
+        except FileExistsError:
+            parser.error("Choose a report path that does not exist.")
+        raise SystemExit(status)
     parser.add_argument("--child", choices=["prepare", "work", "inspect", "decide"])
     parser.add_argument("--database", type=Path)
     parser.add_argument("--stage", default="")
@@ -199,7 +140,7 @@ def main() -> None:
         return result.returncode, json.loads(result.stdout) if result.stdout else {}
 
     report = {"mode": "synthetic/offline", "cases": []}
-    with TemporaryDirectory(prefix="eva-approval-demo-") as directory:
+    with TemporaryDirectory(prefix="workflow-studio-approval-demo-") as directory:
         fault = pack_fault(Path(directory))
         if fault is not None:
             raise SystemExit(f"type_pack_invalid: {fault}")

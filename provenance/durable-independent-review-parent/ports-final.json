@@ -1,8 +1,0 @@
-{
-  "owned_port": 8794,
-  "closed": true,
-  "command": ".venv/bin/python -m studio_lab.server --port 8794",
-  "working_directory": "/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab",
-  "session": "1946",
-  "preexisting_8787": "left unchanged"
-}

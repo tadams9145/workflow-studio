@@ -58,7 +58,7 @@ def verify(output: Path) -> None:
                 raise
 
     try:
-        with tempfile.TemporaryDirectory(prefix="eva-finance-ui-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="workflow-studio-finance-ui-") as temporary:
             desk = Path(temporary) / "desk"
             shutil.copytree(
                 desk_source,

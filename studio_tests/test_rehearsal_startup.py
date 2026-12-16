@@ -1,7 +1,8 @@
 """The rehearsal starts once the roles it signs in as are offered, however many others there are."""
 
+from workflow_studio_server.demo_identities import PERMISSIONS
+
 from scripts import pricing_demo_rehearsal as rehearsal
-from studio_lab.demo_identities import PERMISSIONS
 
 NEEDED = ("developer", "analyst", "release-owner", "requester", "reviewer")
 

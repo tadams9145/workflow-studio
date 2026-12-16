@@ -24,28 +24,61 @@ const DialogOverlay = React.forwardRef<
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
+/**
+ * The dialog grows from the control that opened it and returns to it on closing: its
+ * transform origin is set, as it first appears, to the centre of whatever held focus then.
+ * The centre is measured from the dialog's middle, which its entrance scale does not move.
+ */
+function growFromOpener(content: HTMLElement) {
+  const opener = document.activeElement;
+  if (
+    !(opener instanceof HTMLElement) ||
+    opener === document.body ||
+    content.contains(opener)
+  )
+    return;
+  const from = opener.getBoundingClientRect();
+  const box = content.getBoundingClientRect();
+  const left = box.left + box.width / 2 - content.offsetWidth / 2;
+  const top = box.top + box.height / 2 - content.offsetHeight / 2;
+  content.style.transformOrigin = `${from.left + from.width / 2 - left}px ${
+    from.top + from.height / 2 - top
+  }px`;
+}
+
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => (
-  <DialogPortal>
-    <DialogOverlay />
-    <DialogPrimitive.Content
-      ref={ref}
-      className={cn(
-        "studio-dialog fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-24px)] w-[calc(100%-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-[var(--radius-panel)] border border-border bg-card p-4 sm:p-6",
-        className,
-      )}
-      {...props}
-    >
-      {children}
-      <DialogPrimitive.Close className="studio-dialog-close absolute right-3 top-3 grid size-8 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
-        <X className="h-4 w-4" />
-        <span className="sr-only">Close</span>
-      </DialogPrimitive.Close>
-    </DialogPrimitive.Content>
-  </DialogPortal>
-));
+>(({ className, children, ...props }, ref) => {
+  // Runs as the content is attached, before Radix moves focus into it.
+  const attach = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node) growFromOpener(node);
+      if (typeof ref === "function") ref(node);
+      else if (ref) ref.current = node;
+    },
+    [ref],
+  );
+  return (
+    <DialogPortal>
+      <DialogOverlay />
+      <DialogPrimitive.Content
+        ref={attach}
+        className={cn(
+          "studio-dialog fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-24px)] w-[calc(100%-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-[var(--radius-panel)] border border-border bg-card p-4 sm:p-6",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+        <DialogPrimitive.Close className="studio-dialog-close absolute right-3 top-3 grid size-8 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
+          <X className="h-4 w-4" />
+          <span className="sr-only">Close</span>
+        </DialogPrimitive.Close>
+      </DialogPrimitive.Content>
+    </DialogPortal>
+  );
+});
 DialogContent.displayName = DialogPrimitive.Content.displayName;
 
 const DialogHeader = ({
@@ -77,7 +110,7 @@ const DialogTitle = React.forwardRef<
   <DialogPrimitive.Title
     ref={ref}
     className={cn(
-      "text-xl font-semibold leading-tight tracking-tight",
+      "font-medium",
       className,
     )}
     {...props}

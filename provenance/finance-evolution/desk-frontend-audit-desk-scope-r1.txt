@@ -1,7 +1,0 @@
-Strict static audit with the Desk frontend added to premium-ui.json's source roots was interrupted after the scanner stalled. It exited 130 before producing findings. The separate successful audit JSON covers the manifest's configured Studio source root.
-
-  File "/tmp/finance-evolution-frontend-audit.py", line 694, in inspect_source
-    all_tags = list(iter_html_tags(text))
-  File "/tmp/finance-evolution-frontend-audit.py", line 331, in iter_html_tags
-    next_comment = searchable.find("//", offset)
-KeyboardInterrupt

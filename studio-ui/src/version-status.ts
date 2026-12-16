@@ -1,10 +1,20 @@
-/** A version's status as the server reports it. */
-export type VersionStatus = "published" | "active" | "quarantined";
+/**
+ * A version's status as the server reports it. Declined and retired are lifecycle states
+ * (lane 9D), worded as the release lifecycle view words them.
+ */
+export type VersionStatus =
+  | "published"
+  | "active"
+  | "quarantined"
+  | "declined"
+  | "retired";
 
 const words: Record<VersionStatus, string> = {
   published: "Submitted, waiting for activation",
   active: "Active",
   quarantined: "Suspended",
+  declined: "Declined",
+  retired: "Retired",
 };
 
 /** What is shown for a status the server reported that this screen does not know. */
@@ -42,6 +52,8 @@ const headingStates = {
   published: "submitted",
   active: "active",
   quarantined: "suspended",
+  declined: "declined",
+  retired: "retired",
 } as const;
 
 /** The builder heading's label and colour state for the open draft and the version shown. */
@@ -59,6 +71,8 @@ export function headingVersion(
     | "submitted"
     | "active"
     | "suspended"
+    | "declined"
+    | "retired"
     | "unavailable";
 } {
   if (dirty) return { label: "Unsaved draft", state: "unsaved" };
@@ -117,6 +131,20 @@ export function releaseStanding(governance: {
       changeLabel: "Activated by",
       change: changed ?? "Not yet",
       note: null,
+    };
+  if (governance.status === "declined")
+    return {
+      status: words.declined,
+      changeLabel: "Declined by",
+      change: changed ?? "Not recorded",
+      note: "This version was declined. It cannot be activated; its editors can change the draft and submit it again.",
+    };
+  if (governance.status === "retired")
+    return {
+      status: words.retired,
+      changeLabel: "Retired by",
+      change: changed ?? "Not recorded",
+      note: "This version was retired. New requests are refused.",
     };
   if (governance.status !== "published")
     return {
@@ -216,13 +244,21 @@ export function activationNote(
   canActivate: boolean,
   subject: string,
   governance: { status: string; authors: readonly string[]; publisher?: string } | null,
+  confirmer?: string | null,
 ): string | null {
   if (governance?.status !== "published") return null;
   if (!canActivate)
     return "Your role cannot activate versions. A release owner activates this version after reading its evidence.";
   if (wroteOrSubmitted(subject, governance))
     return "You wrote or submitted this version, so another person must activate it.";
+  if (confirmedIt(subject, confirmer))
+    return "You confirmed this version's cases and summary, so another person must activate it.";
   return null;
+}
+
+/** True when the person confirmed the cases and summary frozen with the version. */
+export function confirmedIt(subject: string, confirmer?: string | null): boolean {
+  return !!subject && typeof confirmer === "string" && confirmer === subject;
 }
 
 /** The workflow a version list belongs to, and the person it was read for where that matters. */
@@ -246,13 +282,59 @@ export function heldVersions<T>(held: HeldVersions<T>, key: string): T[] {
 }
 
 /**
- * Whether Activate is offered. On a typed version it is not offered to a person who wrote or
- * submitted it. Without a type, what is visible stays offered.
+ * Whether Activate is offered. It is not offered to a person who wrote or submitted the
+ * version, or who confirmed its cases and summary, since the server refuses each of them.
+ * When the person on screen is not known, what is visible stays offered.
  */
 export function activationOffered(
   visible: boolean,
-  typed: { subject: string } | undefined,
+  person: { subject: string } | undefined,
   governance: { authors: readonly string[]; publisher?: string } | null,
+  confirmer?: string | null,
 ): boolean {
-  return visible && !(typed && wroteOrSubmitted(typed.subject, governance));
+  return (
+    visible &&
+    !(
+      person &&
+      (wroteOrSubmitted(person.subject, governance) ||
+        confirmedIt(person.subject, confirmer))
+    )
+  );
+}
+
+/**
+ * The heading's label for a person who is shown no draft, such as a requester: the state of
+ * the version requests go to, never "Draft" (BU-12). The newest active version is named when
+ * there is one; otherwise the newest version and its state. `null` means the list could not
+ * be read.
+ */
+export function versionsHeading(
+  listed: readonly ListedVersion[] | null,
+  workflowId: string,
+): {
+  label: string;
+  state:
+    | "active"
+    | "submitted"
+    | "suspended"
+    | "declined"
+    | "retired"
+    | "unavailable"
+    | "none";
+} {
+  if (listed === null)
+    return { label: "Version status unavailable", state: "unavailable" };
+  const versions = listed
+    .filter((item) => item.workflow_id === workflowId)
+    .sort((a, b) => b.version - a.version);
+  const active = versions.find((item) => item.status === "active");
+  const shown = active ?? versions[0];
+  if (!shown) return { label: "No version yet", state: "none" };
+  const words = versionStatusWords(shown.status);
+  if (!words)
+    return { label: `${unavailable} · v${shown.version}`, state: "unavailable" };
+  return {
+    label: `${words} · v${shown.version}`,
+    state: headingStates[shown.status as VersionStatus],
+  };
 }

@@ -2,7 +2,8 @@
 
 from contextlib import closing
 
-from studio_lab import custom_logic
+from workflow_studio_server import custom_logic
+
 from studio_tests import sample_type
 from studio_tests import test_certified_journey as journey
 from studio_tests import test_pricing_runtime as pricing_runtime

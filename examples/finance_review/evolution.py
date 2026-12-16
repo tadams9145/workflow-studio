@@ -1,6 +1,6 @@
 """Build checked bundles for the versioned, synthetic Finance candidates."""
 
-from eva_workflow_sdk import Operation, Workflow, WorkflowBundle
+from workflow_studio_sdk import Operation, Workflow, WorkflowBundle
 
 from examples.finance_review.catalog import make_bundle as make_baseline_bundle
 

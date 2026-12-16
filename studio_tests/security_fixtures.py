@@ -7,10 +7,9 @@ boundary regressions always use the real unauthenticated TestClient.
 
 from contextlib import contextmanager
 
-from eva_workflow_sdk import Client
 from fastapi.testclient import TestClient
-
-from studio_lab.runtime import Studio
+from workflow_studio_sdk import Client
+from workflow_studio_server.runtime import Studio
 
 
 def enroll_test_principal(transport, subject="author", team="lab"):
@@ -52,7 +51,7 @@ def activate_fixture(target, release):
 def publish_active(target, *args, **kwargs):
     release = target.publish(*args, **kwargs)
     if isinstance(target, Studio):
-        from studio_lab import governance
+        from workflow_studio_server import governance
 
         if governance.state(target, args[0], release["id"])["status"] != "active":
             target.activate(args[0], release["id"], actor="publisher")

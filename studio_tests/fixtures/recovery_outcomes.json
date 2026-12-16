@@ -1,11 +1,14 @@
 [
   {"response": "permission_denied", "status": 403, "code": "permission_denied", "first": "rejected", "recovery": "unknown"},
+  {"response": "content_not_permitted", "status": 403, "code": "content_not_permitted", "first": "unknown", "recovery": "unknown"},
   {"response": "csrf_denied", "status": 403, "code": "csrf_denied", "first": "rejected", "recovery": "unknown"},
   {"response": "session_expired", "status": 401, "code": "session_expired", "first": "rejected", "recovery": "unknown"},
   {"response": "release_inactive", "status": 409, "code": "release_inactive", "first": "rejected", "recovery": "unknown"},
   {"response": "certified_type_unavailable", "status": 404, "code": "certified_type_unavailable", "first": "unknown", "recovery": "unknown"},
   {"response": "invalid_inputs", "status": 422, "code": "invalid_inputs", "first": "rejected", "recovery": "unknown"},
   {"response": "idempotency_conflict", "status": 409, "code": "idempotency_conflict", "first": "rejected", "recovery": "unknown"},
+  {"response": "request_retained", "status": 409, "code": "request_retained", "first": "unknown", "recovery": "unknown"},
+  {"response": "request_integrity", "status": 409, "code": "request_integrity", "first": "unknown", "recovery": "unknown"},
   {"response": "unreadable", "status": 202, "code": "invalid_response", "first": "unknown", "recovery": "unknown"},
   {"response": "server_error", "status": 503, "code": "request_failed", "first": "unknown", "recovery": "unknown"}
 ]

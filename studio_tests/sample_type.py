@@ -7,12 +7,18 @@ certified journey share it, so every part of the product is proved on the same s
 from collections.abc import Mapping
 from typing import Any
 
-from eva_workflow_sdk.certified_types import CertifiedType
-from eva_workflow_sdk.logic_contract import FrozenLogic, definition_digest
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_sdk.logic_contract import FrozenLogic, definition_digest
+from workflow_studio_server.contracts import Operation, Workflow
+from workflow_studio_server.type_packs import (
+    Choice,
+    ExampleCase,
+    FormField,
+    ObservedField,
+    TypePack,
+)
 
 from examples.custom_logic import fixtures as rules
-from studio_lab.contracts import Operation, Workflow
-from studio_lab.type_packs import Choice, ExampleCase, FormField, ObservedField, TypePack
 
 # The type's own model operation and output name. Neither is the pricing review's, so
 # anything that still looks for that operation or that field does not find this draft.
@@ -172,7 +178,7 @@ def offer(monkeypatch: Any) -> None:
 
     Its operations and rule are not installed in any workspace; a test does that itself.
     """
-    from studio_lab import type_packs
+    from workflow_studio_server import type_packs
 
     type_packs.check(PACK)
     found, pinned = type_packs._registry()

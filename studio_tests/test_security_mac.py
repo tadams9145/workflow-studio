@@ -1,15 +1,14 @@
 """ST-13: offline database writer cannot regenerate trusted row authentication."""
 
 import pytest
-
-from studio_lab.contracts import Denied, digest, encoded
-from studio_lab.runtime import Studio
+from workflow_studio_server.contracts import Denied, digest, encoded
+from workflow_studio_server.runtime import Studio
 
 
 @pytest.fixture(autouse=True)
 def test_key(monkeypatch):
-    monkeypatch.setenv("EVA_STORE_MAC_KEY", KEY.hex())
-    monkeypatch.delenv("EVA_STORE_MAC_KEY_FILE", raising=False)
+    monkeypatch.setenv("STUDIO_STORE_MAC_KEY", KEY.hex())
+    monkeypatch.delenv("STUDIO_STORE_MAC_KEY_FILE", raising=False)
 
 
 KEY = b"synthetic-test-only-key-material!" * 2
@@ -63,8 +62,8 @@ def test_st13_key_external_and_rows_bound_to_identity(tmp_path):
 
 
 def test_st13_missing_key_fails_before_database_creation(tmp_path, monkeypatch):
-    monkeypatch.delenv("EVA_STORE_MAC_KEY", raising=False)
-    monkeypatch.delenv("EVA_STORE_MAC_KEY_FILE", raising=False)
+    monkeypatch.delenv("STUDIO_STORE_MAC_KEY", raising=False)
+    monkeypatch.delenv("STUDIO_STORE_MAC_KEY_FILE", raising=False)
     path = tmp_path / "missing.sqlite"
     with pytest.raises(ValueError, match="key"):
         Studio(path)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { findActiveRelease } from "./active-release";
+import { currentRelease } from "./active-release";
+import { readListPage } from "./common/list-paging";
 import {
   afterOwnRead,
   afterStatusRead,
@@ -89,7 +90,9 @@ export function useRequestProgress(
             !statuses.current.answered
           ) {
             const number = ++statusReads.current;
-            const list = await settled(api<unknown>("/review-status"));
+            const list = await settled(
+              readListPage(api, "/review-status").then((page) => page.items),
+            );
             if (!live()) return;
             statuses.current = afterStatusRead(
               statuses.current,
@@ -165,7 +168,7 @@ export function useActiveVersion(
    */
   const lookUpActive = async (chain: SignIn<Read> = bind()) => {
     const number = ++lookups.current;
-    const active = await findActiveRelease(chain.api, workflowId).then(
+    const active = await currentRelease(chain.api, workflowId).then(
       (found) => ({ id: found?.id }),
       () => null,
     );

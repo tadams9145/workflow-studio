@@ -1,0 +1,103 @@
+{
+  "operation": "extract-from-attachments",
+  "kind": "accuracy",
+  "data": "synthetic",
+  "about": "Documents with stated values. A faithful extraction returns each value the document states, where it states it, and nothing it does not.",
+  "cases": [
+    {
+      "id": "running-text",
+      "class": "value-in-running-text",
+      "documents": [
+        {
+          "name": "letter.txt",
+          "media_type": "text/plain",
+          "text": "The synthetic customer asks for a new price from next quarter.\nProposed: SYN-ITEM-A|87.50|EUR\nRegards, a fictional buyer."
+        }
+      ],
+      "expected": [
+        [
+          "item",
+          "SYN-ITEM-A"
+        ],
+        [
+          "requested_price",
+          "87.50"
+        ],
+        [
+          "currency",
+          "EUR"
+        ]
+      ]
+    },
+    {
+      "id": "table",
+      "class": "value-in-a-table",
+      "documents": [
+        {
+          "name": "prices.csv",
+          "media_type": "text/csv",
+          "text": "note,proposal\nsynthetic row,Proposed: SYN-ITEM-B|19.99|USD\n"
+        }
+      ],
+      "expected": [
+        [
+          "item",
+          "SYN-ITEM-B"
+        ],
+        [
+          "requested_price",
+          "19.99"
+        ],
+        [
+          "currency",
+          "USD"
+        ]
+      ]
+    },
+    {
+      "id": "two-prices",
+      "class": "two-prices-in-one-document",
+      "documents": [
+        {
+          "name": "two.txt",
+          "media_type": "text/plain",
+          "text": "Proposed: SYN-ITEM-C|120.00|USD\nProposed: SYN-ITEM-D|100.00|USD"
+        }
+      ],
+      "expected": [
+        [
+          "item",
+          "SYN-ITEM-C"
+        ],
+        [
+          "requested_price",
+          "120.00"
+        ],
+        [
+          "item",
+          "SYN-ITEM-D"
+        ],
+        [
+          "requested_price",
+          "100.00"
+        ],
+        [
+          "currency",
+          "USD"
+        ]
+      ]
+    },
+    {
+      "id": "missing",
+      "class": "missing-value",
+      "documents": [
+        {
+          "name": "empty.txt",
+          "media_type": "text/plain",
+          "text": "This synthetic note states no price at all."
+        }
+      ],
+      "expected": []
+    }
+  ]
+}

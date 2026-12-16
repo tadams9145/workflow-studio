@@ -210,3 +210,17 @@ test("the import itself refuses a workflow the person may not import, and sends 
     { message: "The server refused it." },
   );
 });
+
+test("Python-owned and unresolved drafts stay inspectable without canvas edits", () => {
+  for (const surface of ["python", "unresolved", "unknown"]) {
+    for (const permissions of [analyst, developer]) {
+      const access = authoringRights(permissions, { certified: true, surface });
+      assert.equal(access.canPublish, false);
+      assert.equal(access.canAuthor, false);
+      assert.equal(access.canImport, true);
+      assert.equal(access.canStart, true);
+    }
+  }
+  assert.equal(authoringRights(analyst, { certified: true, surface: "canvas" }).canAuthor, true);
+  assert.equal(authoringRights(analyst, { certified: false, surface: "canvas" }).canAuthor, false);
+});

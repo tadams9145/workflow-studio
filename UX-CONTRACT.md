@@ -2,9 +2,9 @@
 
 ## Redesigned workspace navigation
 
-The precision workspace uses compact workflow actions, a labeled icon rail,
-a collapsible step library and step inspector, and an expandable Test run panel.
-These are presentation controls: collapsing a panel does not publish, submit a run,
+The precision workspace uses compact workflow actions, a labeled sidebar that collapses
+to an icon rail, a collapsible step library and step inspector, and an expandable Test
+run panel. These are presentation controls: collapsing a panel does not publish, submit a run,
 discard inputs or alter server authority. Clicking or adding a step opens its
 configuration. The narrow-screen editor stacks its panels while review and result
 content remains reachable in normal document flow.
@@ -13,6 +13,30 @@ The visual system applies immediate press feedback without submitting on pointer
 down, consistent spatial grouping and local system typography. React Flow owns
 graph manipulation; visual feedback does not delay or lock input. Reduced motion,
 reduced transparency and increased contrast are independent user preferences.
+Reduced motion stills every transition, including a button's give under the pointer;
+under forced colours every focus ring, selection, pressed toggle and the chosen theme
+stays visible in the system's colours.
+The Studio opens in the dark theme. The sidebar's Theme radios offer Dark, Light and
+Match system as one Tab stop moved by arrow keys; a choice other than Dark is kept in
+this browser's storage under `workflow-studio.theme`, and choosing Dark removes it, so
+a browser that never chose keeps nothing.
+The sidebar holds, top to bottom and in Tab order after the skip link, the brand and
+its collapse toggle, New workflow or Browse rules, the workspace views, then the
+environment, the signed-in role, Sign out or Switch fixture identity, and the Theme
+radios. It shows the views only beside a page that has them, and nothing sits above
+the page. Collapsed, it shows icons only, keeps every control's name for assistive
+technology and shows the name beside its icon on hover and keyboard focus. A collapsed
+sidebar is kept in this browser's storage under `workflow-studio.sidebar`, and
+expanding removes it. At 1020px and below it shows collapsed whatever was chosen, and
+at 760px and below it is a strip above the page with its views labeled.
+Run history, Review inbox, Releases, Audit record, Access and API & SDK each open with
+one page header: the page's only h1, which navigation focuses as before, one line saying
+what the page holds, and the page's own action at the row's end. Filters sit on a
+toolbar row below it and Refresh ends that row; Tab order follows reading order. A
+status reads as a dot and its word. The dot is drawn by the stylesheet, so a row's text
+and a status's accessible name are the word alone. Select lists and dialogs open from
+the control that opened them and close back to it, at once under reduced motion; focus
+moves into and out of them as before.
 Solid panel surfaces preserve legibility. No preference changes workflow state,
 permissions, entered text, request keys or the selected published version.
 Workspace navigation returns to the top of the selected view. Opening a run from
@@ -20,6 +44,45 @@ Review inbox focuses the Run history heading after that requested run loads.
 Ordinary refresh and polling do not move focus. Crossing the 480px canvas-width
 threshold fits the graph to the available workspace; ordinary dragging and zooming
 remain under React Flow's control. This reframing does not edit node positions.
+The pricing canvas opens at a readable size. A review too wide to read at 75%
+opens at its first block instead of shrinking, and adding a block does not refit
+the view. A block chosen from the block list, added, or marked by a check is
+brought into view without changing the zoom. Fit workflow to canvas still shows
+the whole review on request. None of this edits node positions. The pricing
+canvas keeps one height, set by the window rather than by its content, so the picture
+takes most of the window: choosing a block lengthens its settings, not the picture.
+Beside the pricing canvas's Build heading, a few words say where the draft stands
+with the server: not checked, accepted, a number of problems, or not checked since
+the last change. They are plain text; the live region below still announces each
+check. Problems the server placed on blocks are also listed once above the canvas,
+each named by its block. Choosing one selects that block and leaves focus on the list.
+Above the pricing canvas, on the row of the workflow title and its version at desktop
+widths and below it when narrower, three steps (Build, Test, Submit) each carry a few words
+repeating what the page already says: whether the draft is saved, how the example
+cases stand, and what Submit still needs. A step whose part of the page is on screen
+is a button that scrolls there and focuses its heading; the others are text. The
+steps report only. They do not gate anything and are not announced. Submit names a
+version only when the server's record of the newest version carries this exact saved
+draft and this confirmation; until that has been read, or when it cannot be, the step
+says so and does not call the draft ready.
+The pricing canvas keeps its 25 most recent edits. Undo and Redo step through them
+one edit at a time, by button or by Control or Command with Z (Shift for redo) or
+with Y, announce the step in the canvas's status region, and leave focus on the
+button used. In a text field those keystrokes belong to the field. A step marks the
+draft unsaved, even when it returns the review to what was saved.
+The builder for every other certified type shows a picture of the draft's blocks
+above its block list. The picture is an illustration of the list and nothing more:
+it reads as one image whose words name every block and where it leads, it points to
+the list, and nothing in it takes focus, the pointer or a tab stop. Blocks are drawn
+where the type places them and cannot be moved. Below 48rem the picture is not shown.
+On the pricing canvas, a selected block with an exit that leads nowhere offers "Add
+the next block" in its settings: choose the exit and the block, and one action places
+the block, connects the exit to it, selects it and moves focus to its settings
+heading. It is one edit, so one Undo takes back both. The server judges the result as
+it judges a block placed and connected by hand. On the canvas, each such exit carries a
+"+" beside its port, named for the block and the exit. It selects the block, chooses
+that exit in "Add the next block" and moves focus to the block to add; it adds nothing
+itself. Read-only pictures carry no "+".
 Dragging selects a step without opening a hidden inspector or changing panel
 geometry. Pointer-rate positions live inside WorkflowCanvas; release commits all
 moved positions as one local edit and one Undo entry. Keyboard movement commits
@@ -34,7 +97,7 @@ displayed rather than offering another decision. Identity changes reset the inbo
 Only a locally acknowledged decision moves focus to its recorded-outcome heading.
 Refresh does not steal keyboard focus. The server remains the permission authority.
 
-Sources: the user's synthetic/offline experiment request; `studio_lab/contracts.py`, `validation.py`, `runtime.py`, and `api.py`. The original EVA reference APIs retain their separate contracts and tests.
+Sources: the user's synthetic/offline experiment request; `packages/workflow-studio-server/src/workflow_studio_server/contracts.py`, `validation.py`, `runtime.py`, and `api.py`.
 
 | Capability | Canonical owner | Source of truth | Allowed variants | Verification |
 |---|---|---|---|---|
@@ -56,7 +119,7 @@ Initial load and API actions show honest pending state; failure leaves entered d
 
 No-results, empty history, API unavailable, invalid graph, successful run, alternate branch and blocked run are deliberate states. Native selects are not used. Node and edge drag is supplemented by add/remove and connection controls. Tab/Arrow/Escape behavior comes from maintained UI primitives. Mobile has a full-width canvas followed by configuration and results; controls remain reachable without horizontal document overflow.
 
-Milestone 1 uses the shared SDK contracts in `packages/eva-workflow-sdk/src/eva_workflow_sdk/`.
+Milestone 1 uses the shared SDK contracts in `packages/workflow-studio-sdk/src/workflow_studio_sdk/`.
 Import is owned by the API & SDK flow using the shared Dialog, Field, Textarea and
 status/error components. Check import previews the exact text on the server; editing
 that text invalidates the preview. Import creates a new draft and never overwrites
@@ -102,8 +165,10 @@ not disguised as durability. DESIGN.md tokens and shared controls remain unchang
 Milestone 2B adds a Review node and workspace-wide Review inbox using shared Button,
 Textarea, Badge, Dialog and Field components. The Review node maps the exact proposal;
 its Approved edge leads to a result with identical bindings. Rejection ends the run.
-The header identifies the review workspace and current synthetic identity, never an
-unrelated selected authoring draft. Approve/reject requires a reason; invalid input
+The page's heading identifies the review workspace and the sidebar the current synthetic
+identity; neither names an unrelated selected authoring draft. The open workflow's version
+and draft actions belong to Builder and API & SDK, on the row that opens each page, not to
+the sidebar. Approve/reject requires a reason; invalid input
 retains text and focuses the field. An immutable packet displays source origins,
 expiry, release/digest and API-readable receipts. Decision acknowledgement and run
 completion are separate states. All JSON scroll regions are keyboard focusable.
@@ -151,7 +216,7 @@ catalog entries, operation names or current workflow selection.
 The workspace router owns hash parsing and browser history. Builder links use
 `#/workflows/WORKFLOW_ID`, Run history uses `#/runs/RUN_ID` with optional
 `?step=NODE_ID`, and Review inbox uses `#/reviews/REVIEW_ID`. Collection views
-remain available from the existing rail. IDs must match the domain format before
+remain available from the sidebar's views. IDs must match the domain format before
 a detail request is made. Saved workflows, runs, receipts and packets use their
 existing read and team authorization; missing and unauthorized records share an
 unavailable state. An executed step's link identifies a recorded node, and a
@@ -194,6 +259,9 @@ query across workspace navigation, and offers immediate clear and retry actions.
 Search uses endpoint methods, paths, summaries, and referenced schema names.
 Endpoint disclosures show request and response declarations, including any
 referenced local definitions. Looking up an endpoint never calls it.
+The standalone reference and the guides wear the Studio's colours and type but do not
+follow the sidebar's Theme choice: they open dark and turn light only when the
+operating system asks for light.
 
 ## Visual input authoring
 
@@ -343,7 +411,7 @@ behavioral review even when the declared fields match.
 
 Reference rows have typed declared fields and a distinct revision. Assistance
 presents CSV, JSON table and spreadsheet formula sources with explicit
-mapping, plus a deterministic offline drafting fixture. Preview page shows
+mapping. AI-assisted rule writing is out of Release 1 (PR-05). Preview page shows
 changed or removed formulas in derived values, ordinary rows, Otherwise and
 final outputs. Authors can test the current draft and proposal with the same
 independent examples. Applying a proposal preserves those expectations and
@@ -351,10 +419,8 @@ returns to Program for editing. Qualification requires a separate save and
 server test. Exported logic bundles import as drafts. Qualify pinned rules
 shows test results and any digest-bound acknowledgements before publication.
 
-The call library selects a verified child release or a local extension. Child
-runs and receipts can be opened from permitted parent evidence, where a child
-may already be waiting for independent review. Use the retained ledger status
-before explicitly continuing a confirmed synthetic write. The run inspector
+A workflow does not embed another workflow and has no extension blocks (BU-06).
+The run inspector
 shows successful and failed logic receipts with pinned evaluator, clause IDs
 and selected row, subject to evidence access.
 

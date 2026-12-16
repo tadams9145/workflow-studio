@@ -37,7 +37,7 @@ def install_typescript_tarball(tarball: Path, directory: Path, version: str) -> 
     try:
         metadata = json.loads(payloads["package.json"])
         valid = (
-            metadata["name"] == "@eva/workflow-client"
+            metadata["name"] == "@workflow-studio/client"
             and metadata["version"] == version
             and not metadata.get("dependencies")
             and not metadata.get("optionalDependencies")
@@ -47,7 +47,7 @@ def install_typescript_tarball(tarball: Path, directory: Path, version: str) -> 
         valid = False
     if not valid:
         raise ValueError("Expected the matching dependency-free local SDK package.")
-    package = directory / "node_modules/@eva/workflow-client"
+    package = directory / "node_modules/@workflow-studio/client"
     package.mkdir(parents=True, exist_ok=False)
     for relative, data in payloads.items():
         target = package / relative

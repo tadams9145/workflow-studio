@@ -15,6 +15,9 @@ const {
 });
 const {
   PRICING_WORKFLOW_ID,
+  addNextBlock,
+  blockFact,
+  openExits,
   connectBlocks,
   disconnectBlocks,
   emptyPricingWorkflow,
@@ -32,7 +35,7 @@ const {
 );
 
 // A compact copy of GET /api/pricing-review/blueprint: same IDs, kinds, ports
-// and binding shapes as studio_lab/pricing_demo.workflow(), fewer fields.
+// and binding shapes as packages/workflow-studio-server/src/workflow_studio_server/pricing_demo.workflow(), fewer fields.
 const field = (name, type = "string", properties = []) => ({
   name,
   type,
@@ -246,6 +249,112 @@ test("placed blocks get the caller's IDs and blueprint settings bound to placed 
   assert.deepEqual(spec.edges, []);
 });
 
+test("a placed block lands where the blueprint draws its role, and never on another block", () => {
+  const drawn = {
+    opa: { x: 60, y: 250 },
+    "opa-in-flight": { x: 350, y: 60 },
+    assess: { x: 640, y: 250 },
+    summary: { x: 925, y: 250 },
+    review: { x: 1210, y: 250 },
+    publish: { x: 1495, y: 250 },
+  };
+  const positioned = {
+    ...blueprint,
+    workflow: {
+      ...blueprint.workflow,
+      nodes: blueprint.workflow.nodes.map((n) => ({
+        ...n,
+        position: drawn[n.id],
+      })),
+    },
+  };
+  const entries = pricingPalette(positioned, catalog);
+  const at = (role) => entries.find((item) => item.role === role);
+  // Added in an order unlike the flow's, each block still takes its drawn place.
+  let spec = emptyPricingWorkflow(positioned);
+  for (const [role, id] of [
+    ["save", "s"],
+    ["condition", "c"],
+    ["review", "r"],
+    ["in_flight", "f"],
+    ["rules", "a"],
+    ["summary", "m"],
+  ])
+    spec = placeBlock(spec, positioned, at(role), id);
+  assert.deepEqual(
+    Object.fromEntries(spec.nodes.map((n) => [n.id, n.position])),
+    {
+      s: drawn.publish,
+      c: drawn.opa,
+      r: drawn.review,
+      f: drawn["opa-in-flight"],
+      a: drawn.assess,
+      m: drawn.summary,
+    },
+  );
+  // A second Review and a registered operation each get a clear place of their own.
+  spec = placeBlock(spec, positioned, at("review"), "r2");
+  spec = placeBlock(
+    spec,
+    positioned,
+    entries.find((item) => !item.role),
+    "mine",
+  );
+  const apart = (a, b) =>
+    Math.abs(a.x - b.x) >= 248 || Math.abs(a.y - b.y) >= 96;
+  for (const a of spec.nodes)
+    for (const b of spec.nodes)
+      if (a.id < b.id)
+        assert.ok(apart(a.position, b.position), `${a.id} overlaps ${b.id}`);
+  for (const { position } of spec.nodes)
+    assert.ok(
+      Number.isInteger(position.x) && Number.isInteger(position.y),
+      "whole numbers",
+    );
+  // A position the caller gives is used as it is.
+  const exact = placeBlock(
+    emptyPricingWorkflow(positioned),
+    positioned,
+    at("rules"),
+    "x",
+    { x: 5, y: 7 },
+  );
+  assert.deepEqual(exact.nodes[0].position, { x: 5, y: 7 });
+});
+
+test("each block states one fact about itself in plain words", () => {
+  const spec = full();
+  const byRole = Object.fromEntries(
+    spec.nodes.map((n) => [nodeRole(n, blueprint), n]),
+  );
+  const fact = (role) => blockFact(byRole[role], role);
+  assert.equal(fact("condition"), "Checks Opa status");
+  assert.equal(fact("in_flight"), "Reads the request");
+  assert.equal(fact("rules"), "Reads the request");
+  assert.equal(fact("summary"), "Reads 2 request fields");
+  assert.equal(fact("review"), "Decision window 60 min");
+  assert.equal(fact("save"), "Saves 2 fields");
+  const shorter = updateBlock(spec, blueprint, "n-review", {
+    expiresMinutes: 30,
+  });
+  assert.equal(
+    blockFact(
+      shorter.nodes.find((n) => n.id === "n-review"),
+      "review",
+    ),
+    "Decision window 30 min",
+  );
+  const mine = placeBlock(
+    emptyPricingWorkflow(blueprint),
+    blueprint,
+    palette.find((item) => !item.role),
+    "mine",
+  ).nodes[0];
+  assert.equal(blockFact(mine, null), "Registered operation");
+  for (const role of Object.keys(byRole))
+    assert.doesNotMatch(fact(role), /\.v1|finance\.acr|block-|[{}]/);
+});
+
 test("blocks placed before their source rebind when the source arrives and after it leaves", () => {
   let spec = place(emptyPricingWorkflow(blueprint), "review", "r1");
   assert.equal(spec.nodes[0].bindings.route.source, "assess");
@@ -367,5 +476,41 @@ test("server issues land on their block; the rest become form feedback", () => {
   assert.deepEqual(
     form.map((i) => i.code),
     ["c", "d"],
+  );
+});
+
+test("a block's open exits are the ways out that lead nowhere yet", () => {
+  let spec = full();
+  const condition = () => spec.nodes.find((n) => n.id === "n-condition");
+  assert.deepEqual(openExits(condition(), spec, blueprint), ["yes", "no"]);
+  spec = connectBlocks(spec, blueprint, "n-condition", "yes", "n-in_flight");
+  assert.deepEqual(openExits(condition(), spec, blueprint), ["no"]);
+  spec = connectBlocks(spec, blueprint, "n-condition", "no", "n-rules");
+  assert.deepEqual(openExits(condition(), spec, blueprint), []);
+  // A saved result ends the review: it has no way out to continue from.
+  const save = spec.nodes.find((n) => n.id === "n-save");
+  assert.deepEqual(openExits(save, spec, blueprint), []);
+});
+
+test("adding the next block places it and connects the chosen exit to it in one change", () => {
+  const start = place(emptyPricingWorkflow(blueprint), "condition", "c1");
+  const next = addNextBlock(start, blueprint, entry("in_flight"), "f1", "c1", "yes");
+  assert.deepEqual(
+    next.nodes.map((n) => n.id),
+    ["c1", "f1"],
+  );
+  assert.deepEqual(next.edges, [{ source: "c1", port: "yes", target: "f1" }]);
+  // It lands where a block added from the palette would.
+  assert.deepEqual(
+    next.nodes[1].position,
+    place(start, "in_flight", "f1").nodes[1].position,
+  );
+  assert.equal(start.nodes.length, 1, "the draft it started from is untouched");
+  // A connection the review will refuse is still made, for the server to refuse.
+  const odd = addNextBlock(start, blueprint, entry("save"), "s1", "c1", "no");
+  assert.deepEqual(odd.edges, [{ source: "c1", port: "no", target: "s1" }]);
+  // An exit the block does not have adds nothing.
+  assert.throws(() =>
+    addNextBlock(start, blueprint, entry("rules"), "r1", "c1", "approved"),
   );
 });

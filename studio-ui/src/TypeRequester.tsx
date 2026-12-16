@@ -1,9 +1,11 @@
+import { hasEditingFocus } from "./common/editing-focus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Choice } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { requesterStatus, sinceOpened } from "./review-status";
 import { useActiveVersion, useRequestProgress } from "./request-progress";
+import { recoverRequest, STOP_WAITING_NOTE, type KnownRun } from "./request-recovery";
 import { cannotOpen } from "./type-refusals";
 import {
   createTypeIntent,
@@ -44,7 +46,7 @@ import {
 import type { TypesApi, WorkflowType } from "./workflow-types";
 
 /** One typed request from the moment Submit is pressed, held until its outcome is shown. */
-export type HeldRequest = HeldAttempt<TypeIntent, Run, RequestFailure, FormValues>;
+export type HeldRequest = HeldAttempt<TypeIntent, KnownRun, RequestFailure, FormValues>;
 
 const statusLabels: Record<Run["status"], string> = {
   queued: "Queued",
@@ -117,7 +119,7 @@ export function TypeRequester({
   // is shown until the first read answers, and again after the form is opened afresh.
   const accepted = attempt?.state === "accepted" ? attempt : undefined;
   const [polled, setPolled] = useState<Run | null>(null);
-  const run: Run | null = accepted
+  const run: KnownRun | null = accepted
     ? polled?.id === accepted.run.id
       ? polled
       : accepted.run
@@ -145,16 +147,10 @@ export function TypeRequester({
       const heading = statusHeading.current;
       return !!heading && !heading.closest('[aria-hidden="true"], [inert]');
     };
-    const typingElsewhere = () => {
-      const active = document.activeElement;
-      return (
-        active instanceof HTMLElement &&
-        (active.isContentEditable || active.matches("input, textarea, select")) &&
-        !statusHeading.current?.closest("section.review-workspace")?.contains(active)
-      );
-    };
     const see = () => {
-      if (shown() && markSeen(slot, id) && !typingElsewhere()) statusHeading.current?.focus();
+      if (shown() && markSeen(slot, id) && !hasEditingFocus()) {
+        statusHeading.current?.focus({ preventScroll: true });
+      }
     };
     const look = () => {
       if (shown()) timer = window.setTimeout(see, 0);
@@ -199,7 +195,7 @@ export function TypeRequester({
       setFailed(attempt.failure);
       setRefusedIntent(attempt.intent);
     } else if (attempt?.state === "ended") {
-      // Nothing was sent; the form is free again, with the values that were asked for.
+      // The form is free again, with the values that were asked for.
       slot.drop();
       setValues(attempt.values);
       setError(attempt.message);
@@ -221,7 +217,7 @@ export function TypeRequester({
       const answer = await submitTypeIntent(sendFor(slot, id, chain.api), request);
       // Only an answer that is a run is an acceptance; anything else may have been recorded,
       // so only the same request, with its key, may be sent again.
-      const run = acceptedRun(answer);
+      const run = acceptedRun(answer, request.releaseId);
       settleAttempt(
         slot,
         id,
@@ -373,7 +369,30 @@ export function TypeRequester({
                 Start a new request
               </Button>
             )}
+            {open?.state === "unknown" && (
+              <>
+                <Button type="button" variant="outline" onClick={() => void recoverRequest(slot, bind().api, false)}>
+                  Check request status
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-describedby={`type-request-stop-${type.definition.id}`}
+                  onClick={() => void recoverRequest(slot, bind().api, true)}
+                >
+                  Stop waiting for this request
+                </Button>
+              </>
+            )}
           </div>
+          {open?.state === "unknown" && (
+            <p
+              id={`type-request-stop-${type.definition.id}`}
+              className="section-description"
+            >
+              {STOP_WAITING_NOTE}
+            </p>
+          )}
         </form>
       )}
       {!canSubmit && (
@@ -390,7 +409,13 @@ export function TypeRequester({
         </p>
       )}
       {busy && (
-        <p role="status">Submitting the request for review…</p>
+        <p role="status">
+          {open?.state === "pending" && open.recovery === "give_up"
+            ? "Closing the request key…"
+            : open?.state === "pending" && open.recovery === "status"
+              ? "Checking request status…"
+              : "Submitting the request for review…"}
+        </p>
       )}
       {error && (
         <p className="review-error" role="alert">

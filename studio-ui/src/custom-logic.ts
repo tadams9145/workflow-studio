@@ -8,11 +8,9 @@ import type {
   LogicDefinition,
   LogicExpression,
   LogicFrozen,
-  FrozenRelease,
-  WorkflowExtension,
   Workflow,
 } from "./types";
-import { checkPayload } from "../../packages/eva-workflow-client/src/schema-wire";
+import { checkPayload } from "../../packages/workflow-studio-client/src/schema-wire";
 import { authoringWire } from "./workflow-authoring";
 
 export type LogicApi = <T>(
@@ -66,8 +64,8 @@ export function emptyLogic(): LogicDefinition {
     id: "",
     label: "",
     description: "",
-    language: "eva.logic/1",
-    evaluator: "eva.eval/1",
+    language: "workflow-studio.logic/1",
+    evaluator: "workflow-studio.eval/1",
     profile: "bounded/1",
     inputs: [],
     output_fields: [],
@@ -275,43 +273,6 @@ export function setLogicPin(
   pruneWorkflowPins(spec);
 }
 
-export function setChildPin(
-  spec: Workflow,
-  nodeId: string,
-  release: FrozenRelease,
-) {
-  const node = spec.nodes.find((item) => item.id === nodeId);
-  if (node?.kind !== "subworkflow") return;
-  node.child = { release_id: release.id, release_digest: release.digest };
-  const names = new Set(
-    release.material.spec.inputs.map((field) => field.name),
-  );
-  node.bindings = Object.fromEntries(
-    Object.entries(node.bindings).filter(([name]) => names.has(name)),
-  );
-  spec.schema_version = 4;
-  spec.child_releases = { ...spec.child_releases, [release.digest]: release };
-  pruneWorkflowPins(spec);
-}
-
-export function setExtensionPin(
-  spec: Workflow,
-  nodeId: string,
-  digest: string,
-  extension: WorkflowExtension,
-) {
-  const node = spec.nodes.find((item) => item.id === nodeId);
-  if (node?.kind !== "extension") return;
-  node.extension = { id: extension.id, version: extension.version, digest };
-  const names = new Set(extension.inputs.map((field) => field.name));
-  node.bindings = Object.fromEntries(
-    Object.entries(node.bindings).filter(([name]) => names.has(name)),
-  );
-  spec.schema_version = 4;
-  spec.extensions = { ...spec.extensions, [digest]: extension };
-  pruneWorkflowPins(spec);
-}
-
 function keepUsed<T>(
   entries: Record<string, T> | undefined,
   digests: (string | undefined)[],
@@ -328,18 +289,6 @@ export function pruneWorkflowPins(spec: Workflow) {
     spec.logic_definitions,
     spec.nodes.map((node) => node.logic?.digest),
   );
-  const children = keepUsed(
-    spec.child_releases,
-    spec.nodes.map((node) => node.child?.release_digest),
-  );
-  const extensions = keepUsed(
-    spec.extensions,
-    spec.nodes.map((node) => node.extension?.digest),
-  );
-  if (Object.keys(children).length) spec.child_releases = children;
-  else delete spec.child_releases;
-  if (Object.keys(extensions).length) spec.extensions = extensions;
-  else delete spec.extensions;
 }
 
 export function sameLogicValue(left: unknown, right: unknown) {

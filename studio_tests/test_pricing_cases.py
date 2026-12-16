@@ -4,13 +4,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from eva_workflow_sdk.contracts import digest
-
-from studio_lab import finance_domain, pricing_demo
-from studio_lab.contracts import Denied, Workflow
-from studio_lab.demo_identities import seed_local_roles
-from studio_lab.pricing_case_runner import Observed, judge, run_cases
-from studio_lab.pricing_cases import (
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_server import finance_domain, pricing_demo
+from workflow_studio_server.contracts import Denied, Workflow
+from workflow_studio_server.demo_identities import seed_local_roles
+from workflow_studio_server.pricing_case_runner import Observed, judge, run_cases
+from workflow_studio_server.pricing_cases import (
     CaseRunRequest,
     ConfirmRequest,
     confirm,
@@ -20,8 +19,8 @@ from studio_lab.pricing_cases import (
     snapshot_release,
     state,
 )
-from studio_lab.pricing_summary import summarize
-from studio_lab.runtime import Studio
+from workflow_studio_server.pricing_summary import summarize
+from workflow_studio_server.runtime import Studio
 
 TEAM = "lab"
 
@@ -143,23 +142,25 @@ def test_isolated_harness_runs_approve_and_return_on_the_original_pricing_review
     assert not failed[0].passed and failed[0].failures and failed[1].passed
 
 
-def test_cases_run_through_the_shared_bundle_rehearsal(monkeypatch: pytest.MonkeyPatch) -> None:
-    from studio_lab import developer
+def test_cases_run_through_the_shared_in_process_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from workflow_studio_server import case_execution
 
     calls = []
-    real = developer.run_bundle_tests
+    real = case_execution.evaluate_case
 
-    def spy(bundle: Any, **options: Any) -> dict[str, Any]:
-        calls.append((bundle, options))
-        return real(bundle, **options)
+    def spy(runtime: Any, bundle: Any, inputs: Any, **options: Any) -> Any:
+        calls.append((runtime, inputs, options))
+        return real(runtime, bundle, inputs, **options)
 
-    monkeypatch.setattr(developer, "run_bundle_tests", spy)
+    monkeypatch.setattr(case_execution, "evaluate_case", spy)
+    cases = _business_cases()
     results = run_cases(
-        finance_domain.business_workflow(), finance_domain.business_operations(), _business_cases()
+        finance_domain.business_workflow(), finance_domain.business_operations(), cases
     )
-    assert len(calls) == 1 and callable(calls[0][1]["review"]) and len(results) == 3
-    assert [t.name for t in calls[0][0].content.tests] == [r.name for r in results]
-    assert {t.status for t in calls[0][0].content.tests} == {"awaiting_review"}
+    assert len(calls) == len(cases) == len(results)
+    assert len({id(runtime) for runtime, _, _ in calls}) == len(cases)
+    assert [options["action"] for _, _, options in calls] == [case.action for case in cases]
+    assert [result.name for result in results] == [case.name for case in cases]
 
 
 def test_isolated_harness_runs_the_demo_workflow_cases() -> None:
@@ -295,7 +296,7 @@ def test_changed_expected_outcome_fails_and_the_server_refuses_submission(studio
     )
 
 
-def test_four_cases_with_three_passing_both_outcomes_can_be_confirmed_and_submitted(
+def test_four_pricing_cases_require_all_pass_before_confirmation_and_submission(
     studio: Studio,
 ) -> None:
     revision = save_demo(studio)
@@ -311,7 +312,36 @@ def test_four_cases_with_three_passing_both_outcomes_can_be_confirmed_and_submit
     )
     assert [r.passed for r in tested.run.results] == [True, True, True, False]
     assert tested.run.results[3].failures  # the failing case stays visible with its reason
-    assert tested.can_confirm and not tested.ready
+    assert not tested.can_confirm and not tested.ready
+    assert "Every example case must pass." in tested.blockers
+    refused(
+        lambda: confirm(
+            studio,
+            TEAM,
+            "analyst",
+            pricing_demo.WORKFLOW_ID,
+            ConfirmRequest(
+                revision=revision,
+                results_digest=tested.run.results_digest,
+                summary_digest=tested.summary.digest,
+            ),
+        ),
+        "pricing_cases_failing",
+    )
+    refused(
+        lambda: require_submission(studio, TEAM, pricing_demo.WORKFLOW_ID, revision),
+        "pricing_cases_required",
+    )
+
+    repaired = extra.model_copy(update={"expected_outcome": "approved"})
+    passing = run_tests(
+        studio,
+        TEAM,
+        "analyst",
+        pricing_demo.WORKFLOW_ID,
+        CaseRunRequest(revision=revision, cases=[approve, ret, opa, repaired]),
+        stub_runner,
+    )
     confirmed = confirm(
         studio,
         TEAM,
@@ -319,8 +349,8 @@ def test_four_cases_with_three_passing_both_outcomes_can_be_confirmed_and_submit
         pricing_demo.WORKFLOW_ID,
         ConfirmRequest(
             revision=revision,
-            results_digest=tested.run.results_digest,
-            summary_digest=tested.summary.digest,
+            results_digest=passing.run.results_digest,
+            summary_digest=passing.summary.digest,
         ),
     )
     assert confirmed.ready and confirmed.blockers == [] and len(confirmed.run.results) == 4
@@ -329,7 +359,7 @@ def test_four_cases_with_three_passing_both_outcomes_can_be_confirmed_and_submit
     with studio.lock, studio.db:
         snapshot_release(studio, TEAM, record, revision)
     evidence = release_evidence(studio, TEAM, "release-owner", record["id"])
-    assert [r.passed for r in evidence.run.results] == [True, True, True, False]
+    assert [r.passed for r in evidence.run.results] == [True, True, True, True]
 
 
 def test_under_minimum_and_non_demo_case_runs_are_refused(studio: Studio) -> None:

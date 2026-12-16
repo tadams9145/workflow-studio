@@ -17,12 +17,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from eva_workflow_sdk.certified_types import CertifiedType
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_server import developer, developer_tools, hosted, server, type_packs
+from workflow_studio_server.packs import pricing as pricing_pack
+from workflow_studio_server.row_auth import disposable_store_key
+from workflow_studio_server.runtime import Studio
 
-from studio_lab import developer, developer_tools, hosted, server, type_packs
-from studio_lab.packs import pricing as pricing_pack
-from studio_lab.row_auth import disposable_store_key
-from studio_lab.runtime import Studio
 from studio_tests import sample_type
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -322,11 +322,11 @@ def test_the_seeding_script_checks_the_packs_first(broken, tmp_path, monkeypatch
     database = tmp_path / "seeded.sqlite"
     monkeypatch.setattr(sys, "argv", ["seed_demo_workspace.py", "--database", str(database)])
     # Without a key the operator would otherwise be told to set one; the pack comes first.
-    monkeypatch.delenv("EVA_STORE_MAC_KEY", raising=False)
+    monkeypatch.delenv("STUDIO_STORE_MAC_KEY", raising=False)
     with pytest.raises(SystemExit) as stopped:
         script.main()
     assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
-    monkeypatch.setenv("EVA_STORE_MAC_KEY", disposable_store_key()().hex())
+    monkeypatch.setenv("STUDIO_STORE_MAC_KEY", disposable_store_key()().hex())
     with pytest.raises(SystemExit) as stopped:
         script.main()
     assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
@@ -350,14 +350,14 @@ def test_the_custom_logic_preview_checks_the_packs_first(broken, tmp_path, monke
 
 
 def test_the_sdk_in_process_studio_does_not_start(broken, monkeypatch):
+    from workflow_studio_server import case_execution
+
     from examples.supplier_approval.build_bundle import make_bundle
-    from studio_lab import runtime
 
     calls: list[str] = []
     monkeypatch.setattr(developer_tools, "Studio", _never("rehearsal Studio", calls))
     monkeypatch.setattr(developer_tools, "run_bundle_tests", _never("run_bundle_tests", calls))
-    monkeypatch.setattr(developer, "TemporaryDirectory", _never("bundle directory", calls))
-    monkeypatch.setattr(runtime, "Studio", _never("bundle Studio", calls))
+    monkeypatch.setattr(case_execution, "CaseRuntime", _never("case runtime", calls))
     bundle = make_bundle()
     with pytest.raises(type_packs.PackFault, match="packs.broken"):
         developer_tools.run_rehearsal(bundle, None)
@@ -370,8 +370,9 @@ def test_the_sdk_in_process_studio_does_not_start(broken, monkeypatch):
 
 
 def test_the_developer_command_reports_the_pack(broken, tmp_path, monkeypatch, capsys):
+    from workflow_studio_server import offline
+
     from examples.supplier_approval.build_bundle import make_bundle
-    from studio_lab import offline
 
     monkeypatch.setattr(offline, "install_guard", lambda: [])
     bundle = tmp_path / "bundle.json"
@@ -387,7 +388,7 @@ def test_the_developer_command_reports_the_pack(broken, tmp_path, monkeypatch, c
 
 
 def test_the_sdk_commands_report_the_pack(broken, tmp_path, monkeypatch, capsys):
-    from eva_workflow_sdk.cli import main
+    from workflow_studio_sdk.cli import main
 
     from examples.supplier_approval.build_bundle import make_bundle
 
@@ -409,10 +410,10 @@ def test_the_sdk_commands_report_the_pack(broken, tmp_path, monkeypatch, capsys)
 
 # Scripts that start a Studio for themselves ---------------------------------------------------
 #
-# Three of them supervise children whose output they withhold. Each runs a pack check of its
+# Two of them supervise children whose output they withhold. Each runs a pack check of its
 # own first, as a child that is given no store key and writes one line to a report file.
 
-SUPERVISORS = ["approval_demo", "recovery_demo", "pilot_acceptance"]
+SUPERVISORS = ["approval_demo", "recovery_demo"]
 DEMOS = SUPERVISORS[:2]
 # What else a command line might hold beside the hidden mode and its report file.
 OTHER_ARGUMENTS = [["--help"], ["-h"], ["--port", "1"], ["--child", "work"], ["--preflight-only"]]
@@ -466,7 +467,7 @@ def _supervisor(name: str) -> Any:
 
 def _in_process(monkeypatch) -> None:
     """Run a script's child mode here: its guard would stay installed for the session."""
-    from studio_lab import offline
+    from workflow_studio_server import offline
 
     monkeypatch.setattr(offline, "install_guard", lambda: [])
     monkeypatch.setattr(sys, "path", list(sys.path))
@@ -525,7 +526,7 @@ def test_the_pack_check_of_sound_packs_writes_and_prints_nothing(
 
 @pytest.mark.parametrize("name", DEMOS)
 def test_a_demo_s_check_is_guarded_before_the_packs_are_loaded(tmp_path, monkeypatch, name):
-    from studio_lab import offline
+    from workflow_studio_server import offline
 
     script = _supervisor(name)
     monkeypatch.setattr(sys, "path", list(sys.path))
@@ -679,20 +680,18 @@ def test_the_check_runs_first_as_a_child_of_its_own_without_the_store_key(
     monkeypatch.setattr(
         script.subprocess, "run", _check_child(script, script.PACK_FAULT, REPORT, ran)
     )
-    monkeypatch.setenv("EVA_STORE_MAC_KEY", "0" * 64)
-    monkeypatch.setenv("EVA_STORE_MAC_KEY_FILE", str(tmp_path / "never-read"))
+    monkeypatch.setenv("STUDIO_STORE_MAC_KEY", "0" * 64)
+    monkeypatch.setenv("STUDIO_STORE_MAC_KEY_FILE", str(tmp_path / "never-read"))
     monkeypatch.setenv("SYNTHETIC_OTHER_SETTING", "kept")
-    # A demo's check runs under the demo's own interpreter, the acceptance's under the project's.
     monkeypatch.setattr(sys, "executable", "/synthetic/python")
     assert script.pack_fault(tmp_path) == MISSING
     [(command, options)] = ran
-    project = [str(ROOT / ".venv/bin/python"), "-B"]
-    interpreter = ["/synthetic/python"] if name in DEMOS else project
+    interpreter = ["/synthetic/python"]
     report = tmp_path / "pack-fault.json"
     assert command == [*interpreter, str(ROOT / f"scripts/{name}.py"), "--pack-check", str(report)]
     assert options["cwd"] == ROOT and 0 < options["timeout"] <= 60
     kept = dict(os.environ)
-    del kept["EVA_STORE_MAC_KEY"], kept["EVA_STORE_MAC_KEY_FILE"]
+    del kept["STUDIO_STORE_MAC_KEY"], kept["STUDIO_STORE_MAC_KEY_FILE"]
     assert options["env"] == kept and kept["SYNTHETIC_OTHER_SETTING"] == "kept"
     # Nothing the check prints is read or kept.
     assert {options[stream] for stream in ("stdin", "stdout", "stderr")} == {subprocess.DEVNULL}
@@ -726,6 +725,9 @@ def test_the_hidden_mode_takes_its_report_file_and_nothing_else(
     assert checked == [report]
     refused = [
         ["--pack-check"],
+        ["--pack-check", "--help"],
+        ["--pack-check", "-h"],
+        ["--pack-check", "relative.json"],
         [str(report), "--pack-check"],
         ["--pack-check", str(report), str(report)],
         *(["--pack-check", str(report), *extra] for extra in OTHER_ARGUMENTS),
@@ -739,7 +741,9 @@ def test_the_hidden_mode_takes_its_report_file_and_nothing_else(
         assert (
             capsys.readouterr()
             .err.splitlines()[-1]
-            .endswith("error: --pack-check takes its report file and nothing else.")
+            .endswith(
+                "error: --pack-check takes its report file and nothing else. Give an absolute path."
+            )
         )
     assert checked == [report]
     _untouched(tmp_path)
@@ -784,68 +788,6 @@ def test_a_demo_goes_on_as_before_when_its_check_reports_no_fault(
     ]
 
 
-def test_acceptance_names_the_pack_and_starts_nothing(monkeypatch, tmp_path):
-    from scripts import pilot_acceptance as acceptance
-
-    calls: list[str] = []
-    asked: list[Path] = []
-
-    def pack_fault(directory: Path) -> str:
-        asked.append(directory)
-        assert directory.is_dir() and directory != tmp_path
-        return MISSING
-
-    monkeypatch.setattr(acceptance, "pack_fault", pack_fault)
-    monkeypatch.setattr(acceptance, "port_closed", _never("port_closed", calls))
-    monkeypatch.setattr(acceptance, "start_server", _never("start_server", calls))
-    monkeypatch.setattr(acceptance.subprocess, "Popen", _never("Popen", calls))
-    report: dict[str, Any] = {"cleanup": "no_process_started"}
-    with pytest.raises(acceptance.AcceptanceFailed) as failed:
-        acceptance.execute(report, tmp_path, 8810, acceptance.CHROME)
-    assert str(failed.value) == f"type_pack_invalid: {MISSING}"
-    assert calls == [] and report["cleanup"] == "no_process_started"
-    # The check's own folder is the acceptance's temporary one, and it is gone again.
-    assert len(asked) == 1 and not asked[0].exists()
-    _untouched(tmp_path)
-
-
-def test_acceptance_ends_with_the_pack_s_message_and_keeps_it_in_its_report(
-    monkeypatch, tmp_path, capsys
-):
-    from scripts import pilot_acceptance as acceptance
-
-    calls: list[str] = []
-    index = str(acceptance.UI / "index.html")
-    monkeypatch.setattr(acceptance, "ROOT", tmp_path)
-    monkeypatch.setattr(acceptance, "preflight", lambda *_: {index: "0" * 64})
-    monkeypatch.setattr(acceptance, "pack_fault", lambda _: MISSING)
-    monkeypatch.setattr(acceptance, "start_server", _never("start_server", calls))
-    monkeypatch.setattr(sys, "argv", ["pilot_acceptance.py"])
-    capsys.readouterr()
-    assert acceptance.main() == 1
-    first, second = capsys.readouterr().out.splitlines()
-    assert first == f"NOT PASSED: type_pack_invalid: {MISSING}"
-    [kept] = (tmp_path / "provenance/automated-acceptance").iterdir()
-    assert second == f"Evidence: {kept / 'report.json'}"
-    report = json.loads((kept / "report.json").read_text(encoding="utf-8"))
-    assert report["failure"] == f"type_pack_invalid: {MISSING}"
-    assert (report["passed"], report["cleanup"]) == (False, "no_process_started")
-    assert calls == [] and [path.name for path in kept.iterdir()] == ["report.json"]
-
-
-def test_acceptance_goes_on_as_before_when_its_check_reports_no_fault(monkeypatch, tmp_path):
-    from scripts import pilot_acceptance as acceptance
-
-    def start(*_: Any) -> Any:
-        raise acceptance.AcceptanceFailed("synthetic_start")
-
-    monkeypatch.setattr(acceptance, "pack_fault", lambda _: None)
-    monkeypatch.setattr(acceptance, "port_closed", lambda _: None)
-    monkeypatch.setattr(acceptance, "start_server", start)
-    with pytest.raises(acceptance.AcceptanceFailed, match="synthetic_start"):
-        acceptance.execute({"cleanup": "no_process_started"}, tmp_path, 8810, acceptance.CHROME)
-
-
 def _rehearsal_arguments(tmp_path: Path) -> list[str]:
     folder = ROOT / ".demo-tmp" / f"never-made-{tmp_path.name}"
     return ["--evidence", str(folder), "--artifacts", str(tmp_path), "--wheelhouse", str(tmp_path)]
@@ -883,3 +825,141 @@ def test_the_breakage_check_names_the_pack_and_runs_nothing(broken, tmp_path, mo
         breakage_check.main()
     assert str(stopped.value.code) == f"type_pack_invalid: {MISSING}"
     assert calls == [] and not Path(arguments[1]).exists()
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_pack_check_never_overwrites_report(tmp_path, monkeypatch, name):
+    _in_process(monkeypatch)
+    script = _supervisor(name)
+
+    def broken():
+        raise type_packs.PackFault(MISSING)
+
+    monkeypatch.setattr(type_packs, "validate", broken)
+    report = tmp_path / "pack-fault.json"
+    report.write_bytes(b"existing report")
+    with pytest.raises(FileExistsError):
+        script.pack_check(report)
+    assert report.read_bytes() == b"existing report"
+
+
+@pytest.mark.parametrize("name", SUPERVISORS)
+def test_pack_check_timeout_does_not_echo_command(tmp_path, monkeypatch, name):
+    script = _supervisor(name)
+
+    def timeout(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(script.subprocess, "run", timeout)
+    assert script.pack_fault(tmp_path) == "The certified type pack check timed out."
+
+
+def test_a_fault_raised_by_pack_code_is_replaced_with_its_module_name(ship):
+    ship({"rogue": type_packs.PackFault("raw message from pack code")})
+    _fault("The module packs.rogue could not be loaded (PackFault).")
+
+
+@pytest.mark.parametrize("name", ["demo_walkthrough", "pricing_demo_rehearsal"])
+def test_the_demo_entry_names_a_faulty_pack_before_evidence_preflight(
+    name, broken, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    script = _script(f"{name}_under_test", ROOT / f"scripts/{name}.py")
+    # The evidence path would fail its own preflight. The faulty pack takes priority.
+    evidence = tmp_path / "never-created"
+    arguments = (
+        ["--database", str(tmp_path / "never-opened.sqlite")]
+        if name == "demo_walkthrough"
+        else ["--artifacts", str(tmp_path), "--wheelhouse", str(tmp_path)]
+    )
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", "--evidence", str(evidence), *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        script.main()
+    assert stopped.value.code == f"type_pack_invalid: {MISSING}"
+    _untouched(tmp_path)
+
+
+def test_the_type_rehearsal_bounds_the_named_fault_on_normal_entry(tmp_path, monkeypatch):
+    from scripts import type_demo_rehearsal as rehearsal
+
+    prefix = "The module packs.synthetic failed."
+    unsafe = prefix + "\n\t" + "x" * 1500
+
+    def fail():
+        raise type_packs.PackFault(unsafe)
+
+    monkeypatch.setattr(type_packs, "validate", fail)
+    monkeypatch.setattr(sys, "argv", ["type_demo_rehearsal.py", *_rehearsal_arguments(tmp_path)])
+    with pytest.raises(SystemExit) as stopped:
+        rehearsal.main()
+
+    message = stopped.value.code.removeprefix("type_pack_invalid: ")
+    assert message == prefix + "??" + "x" * (999 - len(prefix) - 2) + "…"
+
+
+class ReachedRehearsalBoundary(Exception):
+    pass
+
+
+@pytest.mark.parametrize("name", ["demo_walkthrough", "pricing_demo_rehearsal"])
+def test_a_healthy_demo_entry_reaches_the_port_probe_after_checking_packs(
+    name, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    script = _script(f"{name}_under_test", ROOT / f"scripts/{name}.py")
+    monkeypatch.setattr(script, "ROOT", tmp_path)
+    evidence = tmp_path / ".demo-tmp" / "evidence"
+    if name == "demo_walkthrough":
+        database = tmp_path / "seeded.sqlite"
+        database.touch()
+        ui = tmp_path / "studio-ui/dist/index.html"
+        ui.parent.mkdir(parents=True)
+        ui.touch()
+        arguments = ["--database", str(database)]
+    else:
+        arguments = ["--artifacts", str(tmp_path), "--wheelhouse", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", "--evidence", str(evidence), *arguments])
+
+    checked = []
+    validate = type_packs.validate
+
+    def checked_packs():
+        validate()
+        checked.append(True)
+
+    def port_probe():
+        assert checked == [True]
+        raise ReachedRehearsalBoundary()
+
+    monkeypatch.setattr(type_packs, "validate", checked_packs)
+    monkeypatch.setattr(script, "socket", SimpleNamespace(socket=port_probe))
+    with pytest.raises(ReachedRehearsalBoundary):
+        script.main()
+    assert not evidence.exists()
+
+
+def test_a_healthy_type_rehearsal_entry_passes_the_selected_pack_to_the_driver(
+    tmp_path, monkeypatch
+):
+    from scripts import type_demo_rehearsal as rehearsal
+
+    arguments = _rehearsal_arguments(tmp_path)
+    evidence = Path(arguments[1])
+    ui = ROOT / "studio-ui/dist/index.html"
+    is_file = Path.is_file
+
+    def driver(pack, port, evidence_path, artifacts, wheelhouse):
+        assert pack.descriptor.id == "supplier-onboarding"
+        assert (port, evidence_path, artifacts, wheelhouse) == (8809, evidence, tmp_path, tmp_path)
+        raise ReachedRehearsalBoundary()
+
+    monkeypatch.setattr(Path, "is_file", lambda path: path == ui or is_file(path))
+    monkeypatch.setattr(rehearsal, "run_once", driver)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["type_demo_rehearsal.py", "--type", "supplier-onboarding", "--port", "8809", *arguments],
+    )
+    with pytest.raises(ReachedRehearsalBoundary):
+        rehearsal.main()
+    assert not evidence.exists()

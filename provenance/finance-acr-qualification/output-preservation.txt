@@ -1,3 +1,0 @@
-Existing output refused (exit 2); baseline evidence unchanged.
-usage: verify_finance_frontend.py [-h] --output OUTPUT
-verify_finance_frontend.py: error: Choose a new output directory; previous evidence is preserved.

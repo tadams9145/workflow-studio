@@ -1,1 +1,0 @@
-Python and TypeScript canonical JSON match for 52,663 numeric values and Unicode keys and strings.

@@ -1,1 +1,0 @@
-Foreground helper checks passed for readiness, SIGINT, SIGTERM and partial startup.

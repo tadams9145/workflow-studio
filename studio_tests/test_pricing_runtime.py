@@ -4,22 +4,35 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest, FinanceClient, StudioRequestError
-from eva_workflow_sdk.bundles import Scenario, WorkflowBundle
-from eva_workflow_sdk.contracts import Workflow, digest, encoded
-from eva_workflow_sdk.models import Evidence
-from eva_workflow_sdk.validation import approved_result
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest, FinanceClient, StudioRequestError
+from workflow_studio_sdk.bundles import Scenario, WorkflowBundle
+from workflow_studio_sdk.contracts import Workflow, digest, encoded
+from workflow_studio_sdk.models import Evidence
+from workflow_studio_sdk.validation import approved_result
+from workflow_studio_server import (
+    developer,
+    finance,
+    finance_domain,
+    fixtures,
+    pricing_demo,
+    reviews,
+)
+from workflow_studio_server.api import create_app
+from workflow_studio_server.contracts import Denied
+from workflow_studio_server.demo_identities import PERMISSIONS, seed_local_roles
+from workflow_studio_server.finance_models import CaseUpdate, RequestIntent
+from workflow_studio_server.model_adapter import (
+    AdapterSettingError,
+    NoModelAdapter,
+    Reply,
+    ScriptedAdapter,
+    from_setting,
+)
+from workflow_studio_server.row_auth import disposable_store_key
+from workflow_studio_server.runtime import Studio
 
 from examples.finance_review import business
-from studio_lab import developer, finance, finance_domain, fixtures, pricing_demo, reviews
-from studio_lab.api import create_app
-from studio_lab.contracts import Denied
-from studio_lab.demo_identities import PERMISSIONS, seed_local_roles
-from studio_lab.finance_models import CaseUpdate, RequestIntent
-from studio_lab.model_adapter import AzureAdapter, Reply, ScriptedAdapter, from_setting
-from studio_lab.row_auth import disposable_store_key
-from studio_lab.runtime import Studio
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.security_fixtures import publish_active
 
@@ -188,7 +201,7 @@ def test_returned_request_saves_nothing_and_keeps_the_reason(tmp_path):
         (Fixed("candidate", None, "demo-model-a"), "refused", "demo-model-a"),
         (Fixed("refused", {"summary": "Kept although refused."}, "demo-model-a"), "refused", None),
         (Broken(), "unavailable", None),
-        (AzureAdapter(), "unavailable", None),
+        (NoModelAdapter(), "unavailable", "none"),
     ],
 )
 def test_no_usable_draft_still_reaches_review_and_records_why(tmp_path, adapter, status, model):
@@ -259,7 +272,10 @@ def test_the_adapter_setting_names_the_model_without_changing_the_workflow(tmp_p
     assert scripted["result"] == other["result"]
     assert isinstance(from_setting(None), ScriptedAdapter)
     assert isinstance(from_setting("scripted"), ScriptedAdapter)
-    assert isinstance(from_setting("azure"), AzureAdapter)
+    assert isinstance(from_setting("none"), NoModelAdapter)
+    # The stub for a model hosted in the subscription is gone and its value is refused (AR-08).
+    with pytest.raises(AdapterSettingError, match="reserved"):
+        from_setting("azure")
     with pytest.raises(ValueError):
         from_setting("workflow-chosen-model")
 

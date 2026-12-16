@@ -1,0 +1,387 @@
+"""Disposable application store with atomic intent claims and effect deduplication."""
+
+import hashlib
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from workflow_studio_sdk import StudioRequestError
+from workflow_studio_sdk.contracts import comparison_key
+from workflow import manifest
+
+_SCHEMA = Path(__file__).with_name("store.sql")
+
+
+def encode(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def matches(stored: str, value: object) -> bool:
+    # Compare JSON values across runtimes, retaining the exact bytes for integrity checks.
+    return comparison_key(json.loads(stored)) == comparison_key(value)
+
+
+def fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def binding_conflict(key: str) -> StudioRequestError:
+    return StudioRequestError(
+        "The recorded request conflicts with its acknowledgement or saved history.",
+        code="request_binding_conflict",
+        outcome="unknown",
+        request_key=key,
+    )
+
+
+class Store:
+    def __init__(self, path: Path, *, environment: str = "", caller: str = "fixture") -> None:
+        self.environment = environment.rstrip("/").lower()
+        self.caller = caller
+        self.db = sqlite3.connect(path, timeout=5, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute("PRAGMA synchronous = FULL")
+        self.db.executescript(_SCHEMA.read_text(encoding="utf-8"))
+
+    def close(self) -> None:
+        self.db.close()
+
+    @contextmanager
+    def transaction(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def request_key(self, event: str) -> str:
+        """Application IDs are stable across restarts and token rotation."""
+        legacy = "request-" + fingerprint(event)
+        if self.db.execute("SELECT 1 FROM intents WHERE request_key = ?", (legacy,)).fetchone():
+            self.read(legacy)  # Never retarget a retained key.
+            return legacy
+        identity = [
+            self.environment,
+            self.caller,
+            manifest["workflow_id"],
+            manifest["release_id"],
+            manifest["release_digest"],
+            event,
+        ]
+        return "request-" + fingerprint(
+            json.dumps(identity, ensure_ascii=False, separators=(",", ":"))
+        )
+
+    def read(self, key: str) -> sqlite3.Row | None:
+        row = self.db.execute("SELECT * FROM intents WHERE request_key = ?", (key,)).fetchone()
+        if row is not None and (row["release_id"], row["release_digest"]) != (
+            manifest["release_id"],
+            manifest["release_digest"],
+        ):
+            raise ValueError("This intent belongs to another release.")
+        context = self.db.execute(
+            "SELECT * FROM intent_context WHERE request_key = ?", (key,)
+        ).fetchone()
+        if context is not None and (
+            context["environment"] != self.environment
+            or context["caller"] != self.caller
+            or context["workflow_id"] != manifest["workflow_id"]
+            or context["input_digest"] != fingerprint(row["inputs"])
+        ):
+            raise ValueError("The caller, environment or inputs differ from the saved intent.")
+        return row
+
+    def claim(
+        self, key: str, inputs: dict[str, Any], event: str | None = None
+    ) -> tuple[sqlite3.Row, bool]:
+        serialized = encode(inputs)
+        with self.transaction():
+            cursor = self.db.execute(
+                "INSERT INTO intents (request_key, release_id, release_digest, inputs) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(request_key) DO NOTHING",
+                (key, manifest["release_id"], manifest["release_digest"], serialized),
+            )
+            row = self.read(key)
+            if row is None or not matches(row["inputs"], inputs):
+                raise ValueError("The request key already belongs to different inputs.")
+            if self.environment:
+                self.db.execute(
+                    "INSERT INTO intent_context VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(request_key) DO NOTHING",
+                    (
+                        key,
+                        self.environment,
+                        self.caller,
+                        manifest["workflow_id"],
+                        event or key,
+                        fingerprint(row["inputs"]),
+                    ),
+                )
+                if (
+                    event is not None
+                    and self.db.execute(
+                        "SELECT upstream_event FROM intent_context WHERE request_key = ?", (key,)
+                    ).fetchone()[0]
+                    != event
+                ):
+                    raise ValueError("The request key already belongs to another event.")
+            return row, cursor.rowcount == 1
+
+    def abandoned(self, key: str) -> bool:
+        return (
+            self.db.execute("SELECT 1 FROM abandoned_keys WHERE request_key = ?", (key,)).fetchone()
+            is not None
+        )
+
+    def abandon(self, key: str) -> None:
+        with self.transaction():
+            if self.read(key)["run_id"] is not None or self.reference(key) is not None:
+                raise ValueError("An accepted request cannot be abandoned.")
+            self.db.execute("INSERT INTO abandoned_keys VALUES (?) ON CONFLICT DO NOTHING", (key,))
+
+    def reference(self, key: str) -> str | None:
+        row = self.db.execute(
+            "SELECT reference FROM admission_refs WHERE request_key = ?", (key,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def mark_unsent(self, key: str) -> None:
+        self.db.execute(
+            "INSERT INTO pricing_dispatch VALUES (?, 'not_sent', NULL) ON CONFLICT DO NOTHING",
+            (key,),
+        )
+
+    def take_unsent(self, key: str) -> bool:
+        # Only one repeat submit can spend this proof of a local, pre-send failure.
+        return (
+            self.db.execute(
+                "DELETE FROM pricing_dispatch WHERE request_key = ? AND state = 'not_sent'", (key,)
+            ).rowcount
+            == 1
+        )
+
+    def verified_reference(self, key: str) -> str | None:
+        verified = self.db.execute(
+            "SELECT reference FROM pricing_dispatch WHERE request_key = ? AND state = 'verified'",
+            (key,),
+        ).fetchone()
+        if verified is None:
+            return None
+        if self.reference(key) != verified[0]:
+            raise ValueError("The saved reference differs from its verified binding.")
+        return verified[0]
+
+    def admit(self, key: str, status: dict[str, Any]) -> None:
+        """Commit the verified reference, run and any terminal evidence together."""
+        with self.transaction():
+            intent = self.read(key)
+            reference = status["reference"]
+            previous = self.verified_reference(key)
+            if self.abandoned(key) or previous not in (None, reference):
+                raise ValueError("Admission disagrees with the saved reference.")
+            # A legacy acknowledgement can be repaired until it is bound to a run.
+            linked = (
+                intent["run_id"] is not None
+                or self.db.execute(
+                    "SELECT 1 FROM admission_runs WHERE request_key = ?", (key,)
+                ).fetchone()
+                is not None
+            )
+            if linked and (
+                status["state"] != "admitted" or self.reference(key) not in (None, reference)
+            ):
+                raise ValueError("The saved run is no longer associated with this request.")
+            if previous is None:
+                self.db.execute(
+                    "INSERT INTO admission_refs VALUES (?, ?) ON CONFLICT(request_key) "
+                    "DO UPDATE SET reference = excluded.reference",
+                    (key, reference),
+                )
+                self.db.execute(
+                    "INSERT INTO pricing_dispatch VALUES (?, 'verified', ?) ON CONFLICT(request_key) "
+                    "DO UPDATE SET state = 'verified', reference = excluded.reference",
+                    (key, reference),
+                )
+            if status["state"] != "admitted":
+                return
+            run_id = status["run_id"]
+            owner = self.db.execute(
+                "SELECT request_key FROM intents WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if owner is None:
+                self.accept(key, run_id)
+            elif not matches(self.read(owner[0])["inputs"], json.loads(intent["inputs"])):
+                raise ValueError("The admitted run belongs to another request.")
+            self.db.execute(
+                "INSERT INTO admission_runs VALUES (?, ?) ON CONFLICT(request_key) DO NOTHING",
+                (key, run_id),
+            )
+            if (
+                intent["run_id"] not in (None, run_id)
+                or self.db.execute(
+                    "SELECT run_id FROM admission_runs WHERE request_key = ?", (key,)
+                ).fetchone()[0]
+                != run_id
+            ):
+                raise ValueError("Admission disagrees with the saved run.")
+
+            # A fresh process has a fresh SDK handle. Preserve terminal evidence across
+            # restarts and across different keys admitted to the same business run.
+            state = status["run_status"]
+            if state == "retained":
+                return
+            terminal = (
+                encode([state, status.get("packet_digest")])
+                if state in ("approved", "returned", "closed", "expired")
+                else None
+            )
+            self.db.execute(
+                "INSERT INTO admission_evidence VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET "
+                "resubmission = coalesce(resubmission, excluded.resubmission), "
+                "terminal = coalesce(terminal, excluded.terminal)",
+                (run_id, status.get("resubmission"), terminal),
+            )
+            previous = self.db.execute(
+                "SELECT resubmission, terminal FROM admission_evidence WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if tuple(previous) != (status.get("resubmission"), terminal):
+                raise ValueError("Pricing resubmission or terminal evidence changed.")
+
+    def accept(self, key: str, run_id: str) -> None:
+        cursor = self.db.execute(
+            "UPDATE intents SET run_id = ? WHERE request_key = ? AND (run_id IS NULL OR run_id = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM abandoned_keys WHERE request_key = ?)",
+            (run_id, key, run_id, key),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Admission disagrees with the saved intent.")
+
+    def confirmed_run(self, key: str) -> str | None:
+        row = self.db.execute(
+            "SELECT run_id FROM confirmed_runs WHERE request_key = ?", (key,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def confirm_run(self, intent: sqlite3.Row, run_id: str) -> None:
+        """Repair an unused legacy acknowledgement and lock in the verified key together."""
+        key = intent["request_key"]
+        with self.transaction():
+            current = self.read(key)
+            if current is None or current["inputs"] != intent["inputs"] or self.abandoned(key):
+                raise binding_conflict(key)
+            prior = current["run_id"]
+            confirmed = self.confirmed_run(key)
+            if confirmed is not None:
+                if prior != run_id or confirmed != run_id:
+                    raise binding_conflict(key)
+                return
+            if prior != run_id:
+                if (
+                    prior != intent["run_id"]
+                    or self.db.execute(
+                        "SELECT 1 FROM intents WHERE run_id = ? "
+                        "UNION ALL SELECT 1 FROM effects WHERE run_id = ? "
+                        "UNION ALL SELECT 1 FROM event_checkpoints WHERE run_id = ? "
+                        "UNION ALL SELECT 1 FROM event_effects WHERE run_id = ? LIMIT 1",
+                        (run_id, prior, prior, prior),
+                    ).fetchone()
+                ):
+                    raise binding_conflict(key)
+                self.db.execute(
+                    "UPDATE intents SET run_id = ? WHERE request_key = ?", (run_id, key)
+                )
+            self.db.execute("INSERT INTO confirmed_runs VALUES (?, ?)", (key, run_id))
+
+    def record_effect(self, run_id: str, fields: object) -> bool:
+        # One application consumer per database. A pre-upgrade effect already counts.
+        serialized = encode(fields)
+        with self.transaction():
+            inserted = self.db.execute(
+                "INSERT INTO effects (run_id, fields) VALUES (?, ?) ON CONFLICT(run_id) DO NOTHING",
+                (run_id, serialized),
+            )
+            saved = self.db.execute(
+                "SELECT fields FROM effects WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+            if not matches(saved, fields):
+                raise ValueError("A previously consumed run has different fields.")
+            self.db.execute(
+                "INSERT INTO consumed VALUES (?, ?) ON CONFLICT DO NOTHING", (self.caller, run_id)
+            )
+            return inserted.rowcount == 1
+
+    def checkpoint(self, consumer: str, run_id: str) -> tuple[str | None, int | None]:
+        row = self.db.execute(
+            "SELECT cursor, sequence FROM event_checkpoints WHERE consumer = ? AND run_id = ?",
+            (consumer, run_id),
+        ).fetchone()
+        return (row["cursor"], row["sequence"]) if row is not None else (None, None)
+
+    def record_event_page(
+        self,
+        consumer: str,
+        run_id: str,
+        previous: tuple[str | None, int | None],
+        events: list[tuple[str, int, str, str]],
+        next_cursor: str,
+    ) -> int | None:
+        """Commit the event effects and cursor together; None signals a concurrent update."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if self.checkpoint(consumer, run_id) != previous:
+                self.db.execute("ROLLBACK")
+                return None
+            count = 0
+            cursor, sequence = previous
+            last_in_page = None
+            for event_id, event_sequence, event_type, status in events:
+                if last_in_page is not None and event_sequence != last_in_page + 1:
+                    raise ValueError("The event page is not contiguous.")
+                last_in_page = event_sequence
+                prior = self.db.execute(
+                    "SELECT sequence, event_type, status FROM event_effects "
+                    "WHERE consumer = ? AND run_id = ? AND event_id = ?",
+                    (consumer, run_id, event_id),
+                ).fetchone()
+                if prior is not None:
+                    if tuple(prior) != (event_sequence, event_type, status):
+                        raise ValueError("The event ID disagrees with the saved event.")
+                else:
+                    if sequence is not None and event_sequence <= sequence:
+                        raise ValueError("A stale event disagrees with the saved sequence.")
+                    self.db.execute(
+                        "INSERT INTO event_effects VALUES (?, ?, ?, ?, ?, ?)",
+                        (consumer, run_id, event_id, event_sequence, event_type, status),
+                    )
+                    count += 1
+                if sequence is None or event_sequence > sequence:
+                    if sequence is not None and event_sequence != sequence + 1:
+                        raise ValueError("The event stream has a gap.")
+                    sequence = event_sequence
+            if cursor is None or sequence != previous[1]:
+                self.db.execute(
+                    "INSERT INTO event_checkpoints (consumer, run_id, cursor, sequence) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT (consumer, run_id) DO UPDATE SET "
+                    "cursor = excluded.cursor, sequence = excluded.sequence",
+                    (consumer, run_id, next_cursor, sequence),
+                )
+            self.db.execute("COMMIT")
+            return count
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def reconcile_events(
+        self, consumer: str, run_id: str, previous: tuple[str | None, int | None], status: str
+    ) -> bool:
+        updated = self.db.execute(
+            "UPDATE event_checkpoints SET cursor = NULL, sequence = NULL, reconciled_status = ? "
+            "WHERE consumer = ? AND run_id = ? AND cursor = ? AND sequence IS ?",
+            (status, consumer, run_id, *previous),
+        )
+        return updated.rowcount == 1

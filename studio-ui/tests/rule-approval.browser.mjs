@@ -9,7 +9,7 @@ const definition = {
   id,
   label,
   description: "Routes synthetic tickets.",
-  evaluator: "eva.eval/1",
+  evaluator: "workflow-studio.eval/1",
   inputs: [],
   output_fields: [],
   cases: [],

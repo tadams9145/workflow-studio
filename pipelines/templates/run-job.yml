@@ -1,0 +1,46 @@
+# Start one of the two jobs and wait for it (07-INFRASTRUCTURE.md sections 5, 6 and 10; AR-26,
+# AR-28). Written on paper: it has not run. The pipeline's identity may start a job that runs
+# as its own identity and read whether it succeeded, and nothing else about it (07 section 7,
+# "Jobs"). If it cannot, the fallback is to run the migration as a start-up step of a dedicated
+# one-off revision, which is lane 7B2's to design.
+parameters:
+  - name: connection
+    type: string
+  - name: jobName
+    type: string
+  - name: displayName
+    type: string
+  - name: timeoutSeconds
+    type: number
+    default: 900
+
+steps:
+  - task: AzureCLI@2
+    displayName: ${{ parameters.displayName }}
+    inputs:
+      azureSubscription: ${{ parameters.connection }}
+      scriptType: bash
+      scriptLocation: inline
+      inlineScript: |
+        set -euo pipefail
+        job="${{ parameters.jobName }}"
+        execution="$(az containerapp job start --name "$job" --resource-group "$(RESOURCE_GROUP)" --query name --output tsv)"
+        deadline=$((SECONDS + ${{ parameters.timeoutSeconds }}))
+        while true; do
+          status="$(az containerapp job execution show --name "$job" --resource-group "$(RESOURCE_GROUP)" --job-execution-name "$execution" --query properties.status --output tsv)"
+          case "$status" in
+            Succeeded)
+              echo "The job succeeded"
+              exit 0
+              ;;
+            Failed | Stopped | Degraded)
+              echo "Stop: the job ended as $status"
+              exit 1
+              ;;
+          esac
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "Stop: the job did not finish within its timeout"
+            exit 1
+          fi
+          sleep 15
+        done

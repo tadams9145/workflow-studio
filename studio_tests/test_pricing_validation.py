@@ -4,12 +4,17 @@ import random
 from typing import Any
 
 import pytest
-from eva_workflow_sdk.contracts import Workflow, digest
-from eva_workflow_sdk.validation import validate as sdk_validate
-
-from studio_lab import finance, finance_domain, fixtures, pricing_demo, pricing_validation
-from studio_lab.contracts import Denied, Operation
-from studio_lab.validation import validate
+from workflow_studio_sdk.contracts import Workflow, digest
+from workflow_studio_sdk.validation import validate as sdk_validate
+from workflow_studio_server import (
+    finance,
+    finance_domain,
+    fixtures,
+    pricing_demo,
+    pricing_validation,
+)
+from workflow_studio_server.contracts import Denied, Operation
+from workflow_studio_server.validation import validate
 
 CATALOG = {op.id: op for op in pricing_demo.operations()}
 
@@ -314,8 +319,9 @@ def _extra_block(kind: str) -> dict[str, Any]:
     return data
 
 
-@pytest.mark.parametrize("kind", ["logic", "subworkflow", "extension"])
-def test_custom_logic_subworkflows_and_extensions_are_refused_for_this_type_only(kind):
+# The subworkflow and extension blocks went with lane 7A (BU-06).
+@pytest.mark.parametrize("kind", ["logic"])
+def test_custom_logic_is_refused_for_this_type_only(kind):
     data = _extra_block(kind)
     spec = Workflow.model_construct(
         **{

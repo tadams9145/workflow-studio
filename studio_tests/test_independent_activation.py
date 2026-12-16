@@ -3,10 +3,10 @@
 from typing import Any
 
 import pytest
+from workflow_studio_server.contracts import Denied
+from workflow_studio_server.runtime import Studio
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab.contracts import Denied
-from studio_lab.runtime import Studio
 from studio_tests import sample_type
 from studio_tests.test_certified_journey import TEAM, Lab, _refused
 from studio_tests.test_certified_journey import lab as lab
@@ -199,9 +199,10 @@ def test_an_uncertified_version_bars_its_editor_and_submitter_and_no_one_else(tm
 
 
 def test_the_pricing_confirmer_is_barred_by_the_pricing_evidence(tmp_path):
-    from studio_lab import pricing_demo
-    from studio_lab.demo_identities import seed_demo
-    from studio_lab.row_auth import disposable_store_key
+    from workflow_studio_server import pricing_demo
+    from workflow_studio_server.demo_identities import seed_demo
+    from workflow_studio_server.row_auth import disposable_store_key
+
     from studio_tests.pricing_fixtures import qualify_pricing_draft
 
     studio = Studio(tmp_path / "pricing.sqlite", key_provider=disposable_store_key())
@@ -227,7 +228,7 @@ def test_the_pricing_confirmer_is_barred_by_the_pricing_evidence(tmp_path):
 
 
 def test_a_governance_record_without_its_publisher_is_refused_not_guessed(tmp_path):
-    from studio_lab import finance
+    from workflow_studio_server import finance
 
     studio = Studio(tmp_path / "legacy-record.sqlite")
     try:
@@ -256,8 +257,9 @@ def test_a_governance_record_without_its_publisher_is_refused_not_guessed(tmp_pa
 
 
 def _pricing_release(path: Any, key: Any) -> str:
-    from studio_lab import pricing_demo
-    from studio_lab.demo_identities import seed_demo
+    from workflow_studio_server import pricing_demo
+    from workflow_studio_server.demo_identities import seed_demo
+
     from studio_tests.pricing_fixtures import qualify_pricing_draft
 
     studio = Studio(path, key_provider=key)
@@ -285,7 +287,7 @@ def _refused_to(studio: Studio, actor: str, release_id: str) -> None:
 
 
 def test_the_frozen_confirmer_is_barred_in_a_rehearsal_workspace_too(tmp_path):
-    from studio_lab.row_auth import disposable_store_key
+    from workflow_studio_server.row_auth import disposable_store_key
 
     path, key = tmp_path / "flagged.sqlite", disposable_store_key()
     release_id = _pricing_release(path, key)
@@ -349,7 +351,7 @@ def _refusal(studio: Studio, actor: str, release_id: str) -> tuple[str, int, str
 
 
 def _damaged_pricing(tmp_path: Any, damage: Any, flagged: bool) -> tuple[Studio, str]:
-    from studio_lab.row_auth import disposable_store_key
+    from workflow_studio_server.row_auth import disposable_store_key
 
     path, key = tmp_path / "damaged.sqlite", disposable_store_key()
     release_id = _pricing_release(path, key)

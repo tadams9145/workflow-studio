@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def verify(project: Path, legacy_project: Path) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="eva-finance-evolution-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-finance-evolution-") as scratch:
         directory = Path(scratch).resolve()
         environment = {
             "PATH": os.environ["PATH"],

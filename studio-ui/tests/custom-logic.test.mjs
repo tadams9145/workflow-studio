@@ -22,8 +22,8 @@ const {
       export * from "./src/custom-logic";
       export * from "./src/integration-project";
       export * from "./src/frozen-logic-comparison";
-      export { canonicalJson, sha256 } from "../packages/eva-workflow-client/src/canonical";
-      export { validateLogicDefinition } from "../packages/eva-workflow-client/src/logic-contract";
+      export { canonicalJson, sha256 } from "../packages/workflow-studio-client/src/canonical";
+      export { validateLogicDefinition } from "../packages/workflow-studio-client/src/logic-contract";
       const noop = () => {};
       export function editors() {
         const definition = supportLogic();

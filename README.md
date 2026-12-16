@@ -1,38 +1,32 @@
-# Finance AI demo: code and handoff
+# Workflow Studio
 
-3 December 2026
+Build a review workflow, rehearse it on synthetic cases and submit it for independent activation. Reviewers decide from a versioned evidence packet. Applications can retrieve the approved result by request key.
 
-This repository holds everything needed to build the demo: the code, the product requirements, and the brief for the implementation session. It has one branch, `main`.
+## Start on the VM
 
-| Where | What it is |
-|---|---|
-| `PRD.md` | The product requirements: what the product is, who uses it, what it must do in the demo and after, and what it must never do |
-| `handoff/` | The brief for the implementation session: how the demo is built. Six files. **The session starts with `handoff/START-HERE.md`** |
-| `reference/` | Two background documents and a copy of the workstation rules |
-| everything else | The code. `START_STUDIO.md` says how the Studio is started |
+Use Linux x86-64 or WSL2 in its Linux filesystem. Obtain the private repository URL and expected commit from the handoff owner. Use your approved Git client and package sources. Keep tenant configuration outside this checkout.
 
-## The state of the code
+```bash
+git clone --single-branch --no-tags --depth 1 --branch integration/azure-vm "$REPO_URL" studio
+cd studio
+git rev-parse HEAD
+git status --short
+```
 
-- `main` is the starting commit `7cf631a` plus seven security commits, already applied, plus one commit that adds these documents.
-- The starting commit is the last one with a recorded clean test run (1,249 passed, on macOS). After the security commits some tests are expected to fail; fixing that is the session's first task.
-- The seven commits each had one conflict, in a log file the starting commit does not have. It was resolved the same way each time, by leaving that file out.
+Compare the printed commit to the supplied value and require a clean tree. Stop on any mismatch. For an existing clone start in the repository root. Use CPython 3.12.13, uv 0.11.16 and Node.js 24 with npm. Use a native Chromium browser for the keyboard check.
 
-## Before starting the session
+```bash
+uv sync --locked --all-packages --extra postgres --group dev
+(cd studio-ui && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
+STUDIO_STORE_MAC_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')" \
+  .venv/bin/python scripts/build_api_docs.py --output studio-ui/dist/api-docs
+.venv/bin/python scripts/build_guides.py --output studio-ui/dist/guides
+```
 
-1. On the machine that will do the work, install Python 3.12, uv, Node 22 or later, git, and a browser the interface checks can drive. The first package install needs network access.
-2. Put `reference/AGENTS.md` in place as `~/.codex/AGENTS.md` if the same working rules should apply there.
-3. Open the session at the root of this repository and tell it to read `handoff/START-HERE.md`.
+Run the [local checks](docs/TESTING.md) first. Then use the [demo script](docs/DEMO.md) to launch a disposable local Studio. No cloud account is needed for either step. A restricted VM needs an approved package mirror or a separately supplied offline kit. The kit launcher requires its own bundle and cannot bootstrap a Git clone.
 
-## What is not here, on purpose
+## Azure development
 
-- The other branches and the full history of the original repository.
-- The earlier plans. They describe a different build and would mislead.
-- Any credential or `.env` file.
+Read the [architecture](docs/ARCHITECTURE.md), [Azure setup sequence](docs/AZURE-SETUP.md), [configuration](docs/CONFIGURATION.md) and [access requirements](docs/SECURITY.md). Return the local results and missing platform decisions before making changes in a tenant. This branch carries no deployment authorization.
 
-## Status
-
-- The brief and the requirements were each reviewed by independent readers and corrected. A final reader then read both together and found fifteen corrections, which were applied on 3 December 2026. They have not been re-read since, and the move to one branch came after that.
-- The tests have not been run since the security commits were applied, so the brief's list of what breaks afterwards comes from reading the code.
-- The owner confirmed the two changes to protected code on 3 December 2026.
-- The two background documents in `reference/` are unedited copies and mention files that are not included. The brief says to build nothing from them.
-- Deployment needs inputs the brief lists and does not have: the sandbox subscription and resource group, a sign-in registration, and the tools to build a container.
+The [analyst and SDK guides](docs/guides/README.md) ship with Studio. The [type kit](docs/type-kit/README.md) explains how to add a workflow type. See [third-party notices](THIRD_PARTY.md) for licensing.

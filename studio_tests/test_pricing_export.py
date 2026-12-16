@@ -11,14 +11,14 @@ from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 import pytest
-from eva_workflow_sdk import Client, DecisionRequest
-from eva_workflow_sdk.integration import generate_integration_project
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest
+from workflow_studio_sdk.integration import generate_integration_project
+from workflow_studio_server import demo_identities, finance, pricing_demo
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
 from scripts.pricing_export_check import external_hosts, extract_archive, write_project
-from studio_lab import demo_identities, finance, pricing_demo
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.security_fixtures import enroll_test_principal
 
@@ -31,6 +31,7 @@ BASE_FILES = {
     "release-contract.json",
     "consumer-lock.json",
     "example-input.json",
+    "example-result.json",
     "worker.py",
     "store.py",
     "events.py",
@@ -137,11 +138,68 @@ def test_pricing_export_adds_only_a_fresh_request_command(exported):
     assert set(files) == BASE_FILES | {"pricing_request.py"}
     assert "_REQUIRES_REVIEW = True" in files["worker.py"]
     assert "pricing_request.py" in files["README.md"]
+    assert "python pricing_request.py --origin" in files["BACKEND.md"]
+    assert "submit --key quote-001 --input example-input.json" not in files["BACKEND.md"]
     assert external_hosts(files) == set()
     assert not any(code in text for code in (DEVELOPER, REVIEWER) for text in files.values())
     suite = unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module("test_worker"))
-    assert suite.countTestCases() == 2
+    assert suite.countTestCases() == 3
     assert unittest.TextTestRunner(stream=io.StringIO()).run(suite).wasSuccessful()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("summary", [False, True])
+def test_dossier_workers_need_a_fresh_registered_source_but_types_remain_portable(
+    pinned, summary, tmp_path
+):
+    from workflow_studio_sdk import (
+        ReleaseContract,
+        WorkflowBundle,
+        capabilities,
+        generate_client,
+        generate_types,
+    )
+    from workflow_studio_sdk.contracts import ReleaseMaterial, ReleaseRecord, digest
+    from workflow_studio_sdk.integration import write_integration_project
+    from workflow_studio_server import type_packs
+
+    spec = pricing_demo.workflow(include_summary=summary)
+    kind = type_packs.get("pricing-review", 1).descriptor if pinned else None
+    if kind:
+        spec.certified_type = kind.pin()
+    operations = pricing_demo.operations(include_summary=summary)
+    material = ReleaseMaterial(
+        spec=spec, operations={op.id: op for op in operations}, team="lab", certified_type=kind
+    )
+    contract = ReleaseContract(
+        schema_version=1,
+        release=ReleaseRecord(
+            id="rel_" + "a" * 24,
+            workflow_id=spec.id,
+            version=8,
+            digest=digest(material),
+            material=material,
+            created_at="2026-12-01T00:00:00Z",
+        ),
+    )
+    original = contract.dumps()
+    bundle = WorkflowBundle.build(spec, operations, certified_type=kind)
+    assert set(spec.example_input) == {"generation", "dossier"}
+    for language in ("python", "typescript"):
+        assert "WorkflowInput" in generate_types(bundle, language)
+        assert "WorkflowInput" in generate_client(contract, language)
+    assert "pricing_request.py" in generate_integration_project(contract, "python")
+    for language, application in (("python", True), ("typescript", False), ("typescript", True)):
+        with pytest.raises(ValueError, match="pricing v2 or v3"):
+            generate_integration_project(contract, language, application=application)
+        destination = tmp_path / "unsupported"
+        with pytest.raises(ValueError, match="pricing v2 or v3"):
+            write_integration_project(contract, language, destination, application=application)
+        assert not destination.exists()
+    for protocol in (capabilities.for_release(contract), capabilities.for_bundle(bundle.content)):
+        assert protocol.caller_targets == ("python-local",)
+        assert protocol.admission_mode == "generic" and protocol.export_blocker is None
+    assert ReleaseContract.load(original).dumps() == original == contract.dumps()
 
 
 def test_exported_worker_submits_fresh_request_and_consumes_the_approval_once(exported):
@@ -222,12 +280,12 @@ def test_interrupted_request_is_re_registered_and_replayed_without_a_duplicate(e
 def test_other_exports_keep_their_files(exported):
     from importlib.resources import files as resources
 
-    from eva_workflow_sdk import WorkflowBundle
-    from eva_workflow_sdk.contracts import digest
-    from eva_workflow_sdk.release_contract import ReleaseContract
+    from workflow_studio_sdk import WorkflowBundle
+    from workflow_studio_sdk.contracts import digest
+    from workflow_studio_sdk.release_contract import ReleaseContract
 
     bundle = WorkflowBundle.load(
-        resources("eva_workflow_sdk")
+        resources("workflow_studio_sdk")
         .joinpath("templates", "human-review", "workflow.bundle.json")
         .read_bytes()
     ).content
@@ -251,12 +309,18 @@ def test_other_exports_keep_their_files(exported):
     )
     other = generate_integration_project(contract, "python")
     assert set(other) == BASE_FILES
-    common = resources("eva_workflow_sdk").joinpath("templates", "integration", "common")
-    assert other["README.md"] == common.joinpath("README.md").read_text(encoding="utf-8")
+    common = resources("workflow_studio_sdk").joinpath("templates", "integration", "common")
+    assert other["README.md"] == "".join(
+        common.joinpath(name).read_text(encoding="utf-8") for name in ("README.md", "RESULTS.md")
+    )
     pricing = exported["files"]
     assert pricing["README.md"].startswith(other["README.md"])
     assert all(pricing[name] == other[name] for name in ("store.py", "events.py", "store.sql"))
-    assert "pricing_request" not in "".join(generate_integration_project(contract, "typescript"))
+    for language in ("python", "typescript"):
+        for application in (False, True):
+            project = generate_integration_project(contract, language, application=application)
+            assert "pricing_request.py" not in project
+            assert project["release-contract.json"] == contract.dumps()
 
 
 @pytest.mark.parametrize(

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 
-from eva_workflow_sdk import ReleaseContract, generate_client
+from workflow_studio_sdk import ReleaseContract, generate_client
 
 HOST = "127.0.0.1"
 FIXTURE_LINE = re.compile(
@@ -164,7 +164,7 @@ def preflight(
         raise LaunchError("--acknowledge-behavior-change requires --adopt-release.")
 
     finance_app = import_module("finance_desk.app")
-    studio = import_module("studio_lab.server")
+    studio = import_module("workflow_studio_server.server")
     if studio.__file__ is None:
         raise LaunchError("Install the packaged Studio runtime using bootstrap.py.")
 
@@ -218,7 +218,7 @@ def preflight(
                 "--port",
                 str(studio_port),
             ),
-            f"EVA Studio: {studio_origin} · synthetic data only · Ctrl-C to stop",
+            f"Workflow Studio: {studio_origin} · synthetic data only · Ctrl-C to stop",
         ),
         Server(
             "Finance Desk",

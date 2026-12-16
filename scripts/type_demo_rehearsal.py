@@ -1,4 +1,4 @@
-"""Rehearse the governed journey of one certified type against one foreground Studio.
+"""Rehearse the governed journey of certified types against local, foreground Studios.
 
 Usage: python scripts/type_demo_rehearsal.py --evidence .demo-tmp/<new directory> \
     --artifacts <output of scripts/build_sdk.py> --wheelhouse <folder of local wheels> \
@@ -29,7 +29,8 @@ Supported shape. The type must fit all of this, or the rehearsal refuses to star
      of its rule that the type ships.
 A type with no rule block or no AI draft block still fits. The steps that need one are then
 reported as not applicable and are never counted as passed.
-The rehearsal has been run for one type only, the default.
+Repeat --type to exercise multiple types sequentially on the same port. Each type starts
+with a clean Studio and writes its own subdirectory under the requested evidence directory.
 """
 
 import argparse
@@ -63,7 +64,7 @@ SCRATCH = ROOT / ".demo-tmp"
 DEFAULT_TYPE = "supplier-onboarding"
 SUPPORTED_SHAPE = (__doc__ or "").split("\n\n")[-1]
 # The roles the screens sign in as. The start-up helper waits for exactly these.
-ROLES = ("developer", "analyst", "release-owner", "requester", "reviewer")
+ROLES = ("developer", "analyst", "release-owner", "requester", "reviewer", "rule-owner")
 # The roles the exported worker's part signs in as. A part is sent no other role's code.
 WORKER_ROLES = ("developer", "reviewer")
 # The moments at which each chosen example case's request is built, to sample whether it
@@ -152,7 +153,15 @@ _OFFLINE = {
     "NO_PROXY": "127.0.0.1",
 }
 
-from pricing_demo_rehearsal import FixtureStartup, run_command  # noqa: E402
+from pricing_demo_rehearsal import FixtureStartup as _FixtureStartup  # noqa: E402
+from pricing_demo_rehearsal import run_command  # noqa: E402
+
+
+class FixtureStartup(_FixtureStartup):
+    """Waits for the access code of every role this rehearsal signs in as, the rule owner too."""
+
+    def __init__(self) -> None:
+        super().__init__(ROLES)
 
 
 class RehearsalError(Exception):
@@ -185,7 +194,7 @@ def examples(pack: Any) -> dict[str, Any] | None:
     Each keeps form values and changes at least one form field from the form's default, so
     that a form which sent only its defaults would not send what the example asks for.
     """
-    from studio_lab import type_packs
+    from workflow_studio_server import type_packs
 
     defaults = {item.name: item.default for item in pack.form}
 
@@ -221,10 +230,9 @@ def derived_ids(type_id: str) -> dict[str, str]:
 
 def shape_problems(pack: Any, starters: Any) -> list[str]:
     """Why this type cannot be rehearsed, one line for each part of the shape it does not fit."""
-    from eva_workflow_sdk.contracts import Name
     from pydantic import TypeAdapter, ValidationError
-
-    from studio_lab import type_packs
+    from workflow_studio_sdk.contracts import Name
+    from workflow_studio_server import type_packs
 
     kind = pack.descriptor
     problems = []
@@ -319,19 +327,25 @@ def applicable(pack: Any) -> dict[str, bool]:
 
 def plan(pack: Any) -> dict[str, Any]:
     """What the browser part needs to know beyond what the Studio tells it."""
-    from studio_lab import type_packs
+    from workflow_studio_server import type_packs
 
     used = examples(pack)
     assert used is not None
     observed = {item.name: item.path[0] for item in pack.observed}
 
     def request(case: Any) -> dict[str, Any]:
-        return {
+        inputs = type_packs.build(pack, case, MOMENTS[0])
+        item = {
             "name": case.name,
             "form": type_packs.form_values(pack, case.form),
-            "inputs": type_packs.build(pack, case, MOMENTS[0]),
+            "inputs": inputs,
             "expected": {observed[name]: value for name, value in case.expected.items()},
         }
+        if pack.expected_outputs is not None:
+            # The type's own answer key, which does not run its rule: the browser part holds
+            # the receipt, the packet and the saved result to it.
+            item["outputs"] = pack.expected_outputs(inputs)
+        return item
 
     return {
         "type": pack.descriptor.id,
@@ -351,11 +365,14 @@ def plan(pack: Any) -> dict[str, Any]:
 
 def fitting_pack(type_id: str) -> Any:
     """The pack of a type the rehearsal can run for. Raises RehearsalError for any other."""
-    from eva_workflow_sdk import starter
+    from workflow_studio_sdk import starter
+    from workflow_studio_server import type_packs
 
-    from studio_lab import type_packs
-
-    offered = {pack.descriptor.id: pack for pack in type_packs.packs()}
+    # A type is named by ID, which picks its default version (version 1 of the pricing review).
+    offered = {
+        type_id: type_packs.get(type_id)
+        for type_id in {pack.descriptor.id for pack in type_packs.packs()}
+    }
     if type_id not in offered:
         raise RehearsalError(
             f"This Studio offers no such type. Choose one of: {', '.join(sorted(offered))}."
@@ -779,7 +796,7 @@ def owned(
 
 def child_secrets() -> list[str]:
     """Values that must never reach a kept file, beyond the access codes."""
-    return [value for value in (os.environ.get("EVA_STORE_MAC_KEY"),) if value]
+    return [value for value in (os.environ.get("STUDIO_STORE_MAC_KEY"),) if value]
 
 
 def scrubbed(text: str, secrets: list[str]) -> str:
@@ -849,10 +866,10 @@ def holding_a_secret(folders: list[Path], secrets: list[str]) -> list[str]:
 def starter_commands(type_id: str) -> list[str]:
     """What a developer types to scaffold, check and run a type's starter."""
     return [
-        f"eva-workflow init {type_id} --template {type_id}",
+        f"workflow-studio init {type_id} --template {type_id}",
         f"cd {type_id}",
-        "eva-workflow validate workflow.bundle.json",
-        "eva-workflow test",
+        "workflow-studio validate workflow.bundle.json",
+        "workflow-studio test",
     ]
 
 
@@ -938,16 +955,15 @@ def run_starter(
     type_id: str, artifacts: Path, wheelhouse: Path, report_path: Path, work: Path
 ) -> None:
     """Scaffold the type's starter in a clean folder from local wheels only, and run it."""
-    from eva_workflow_sdk import WorkflowBundle
-
-    from studio_lab import type_packs
+    from workflow_studio_sdk import WorkflowBundle
+    from workflow_studio_server import type_packs
 
     built = [
         _single(artifacts, f"{package}-*-py3-none-any.whl")
-        for package in ("eva_workflow_sdk", "eva_workflow_dev")
+        for package in ("workflow_studio_sdk", "workflow_studio_server")
     ]
     commands = starter_commands(type_id)
-    page = ROOT / f"docs/quickstart-{type_id}.md"
+    page = ROOT / f"docs/reference/quickstart-{type_id}.md"
     problems = []
     if page.is_file():
         problems += [
@@ -961,7 +977,7 @@ def run_starter(
     for wheel in [*_wheels(wheelhouse), *built]:
         shutil.copyfile(wheel, vendor / wheel.name)
     environment = _environment(workspace)
-    tool = workspace / ".venv/bin/eva-workflow"
+    tool = workspace / ".venv/bin/workflow-studio"
 
     def run(arguments: list[str], cwd: Path) -> str:
         done = subprocess.run(
@@ -1074,12 +1090,12 @@ def run_worker(
     work: Path,
 ) -> None:
     """Install the downloaded project in a clean folder and let it receive one approved result."""
-    from eva_workflow_sdk import Client, DecisionRequest
     from pricing_export_check import external_hosts, extract_archive
+    from workflow_studio_sdk import Client, DecisionRequest
 
     if not _LOOPBACK.fullmatch(origin):
         raise SystemExit("Use an explicit http://127.0.0.1:PORT origin.")
-    sdk = _single(artifacts, "eva_workflow_sdk-*-py3-none-any.whl")
+    sdk = _single(artifacts, "workflow_studio_sdk-*-py3-none-any.whl")
     dependencies = _wheels(wheelhouse)
     try:
         codes = json.loads(sys.stdin.readline(4097))
@@ -1294,7 +1310,7 @@ def run_once(
     `evidence` must not exist yet. `screens` and `starter` are for a caller that wraps the
     rehearsal; the rehearsal's own command line sets neither.
     """
-    from studio_lab.server import run_server
+    from workflow_studio_server.server import run_server
 
     type_id = pack.descriptor.id
     with socket.socket() as probe:
@@ -1386,24 +1402,27 @@ def run_once(
     return Run(outcome.steps, [*verdict(outcome, evidence, applies), *unclean], unclean)
 
 
-def checked_arguments(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Any:
-    """Refuse what cannot be run before anything is started, and return the type's pack."""
-    import studio_lab
+def checked_arguments(args: argparse.Namespace, parser: argparse.ArgumentParser) -> list[Any]:
+    """Validate every selected type before starting any Studio."""
+    import workflow_studio_server
 
-    if ROOT not in Path(studio_lab.__file__).resolve().parents:
+    if ROOT not in Path(workflow_studio_server.__file__).resolve().parents:
         raise SystemExit(
-            "studio_lab was imported from another checkout. Set PYTHONPATH to this checkout's "
-            "packages/eva-workflow-sdk/src, packages/eva-workflow-dev/src and root."
+            "workflow_studio_server was imported from another checkout. Set PYTHONPATH to this checkout's "
+            "packages/workflow-studio-sdk/src, packages/workflow-studio-server/src and root."
         )
-    from studio_lab import type_packs
+    from workflow_studio_server import type_packs
 
     try:
         # Before the type is looked up: a faulty pack stops every start, whichever was asked for.
         type_packs.validate()
     except type_packs.PackFault as fault:
-        raise SystemExit(f"type_pack_invalid: {fault}") from None
+        raise SystemExit(f"type_pack_invalid: {type_packs.format_pack_fault(fault)}") from None
+    selected = args.type or [DEFAULT_TYPE]
+    if len(set(selected)) != len(selected):
+        parser.error("Choose each type only once.")
     try:
-        pack = fitting_pack(args.type)
+        packs = [fitting_pack(type_id) for type_id in selected]
     except RehearsalError as error:
         parser.error(str(error))
     if args.evidence is None or args.artifacts is None or args.wheelhouse is None:
@@ -1413,17 +1432,31 @@ def checked_arguments(args: argparse.Namespace, parser: argparse.ArgumentParser)
         parser.error(problem)
     if not (ROOT / "studio-ui/dist/index.html").is_file():
         parser.error("Build the screens first: (cd studio-ui && npm run build).")
-    return pack
+    return packs
 
 
 def rehearse(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    pack = checked_arguments(args, parser)
+    packs = checked_arguments(args, parser)
     evidence: Path = args.evidence.resolve()
-    run = run_once(pack, args.port, evidence, args.artifacts.resolve(), args.wheelhouse.resolve())
-    print("\n".join(step_lines(run.steps)))
-    if run.problems:
-        raise SystemExit(", ".join(run.problems))
-    print(closing_line(run.steps, args.type, args.port, evidence))
+    multiple = len(packs) > 1
+    if multiple:
+        evidence.mkdir(parents=True, exist_ok=False)
+    problems = []
+    for pack in packs:
+        type_id = pack.descriptor.id
+        folder = evidence / type_id if multiple else evidence
+        if multiple:
+            print(f"Rehearsing {type_id}", flush=True)
+        run = run_once(pack, args.port, folder, args.artifacts.resolve(), args.wheelhouse.resolve())
+        print("\n".join(step_lines(run.steps)))
+        if run.problems:
+            problems.append(f"{type_id}: {', '.join(run.problems)}")
+        else:
+            print(closing_line(run.steps, type_id, args.port, folder))
+        if run.unclean:
+            break
+    if problems:
+        raise SystemExit("\n".join(problems))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1432,7 +1465,9 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=SUPPORTED_SHAPE,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--type", default=DEFAULT_TYPE, help="ID of the certified type to rehearse")
+    parser.add_argument(
+        "--type", action="append", help=f"Certified type ID, repeatable (default: {DEFAULT_TYPE})"
+    )
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--evidence", type=Path, help="A new directory under .demo-tmp")
     parser.add_argument("--artifacts", type=Path, help="Output of scripts/build_sdk.py")
@@ -1451,8 +1486,14 @@ def main() -> None:
     if args.part and args.work is None:
         parser.error("The parts are run by the rehearsal itself.")
     if args.part == "starter":
+        if not args.type or len(args.type) != 1:
+            parser.error("The starter part needs exactly one type.")
         run_starter(
-            args.type, args.artifacts.resolve(), args.wheelhouse.resolve(), args.report, args.work
+            args.type[0],
+            args.artifacts.resolve(),
+            args.wheelhouse.resolve(),
+            args.report,
+            args.work,
         )
     elif args.part == "worker":
         run_worker(

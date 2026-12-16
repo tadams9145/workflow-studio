@@ -1,0 +1,187 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from workflow_studio_sdk import StudioRequestError, StudioWaitTimeout
+from store import Store
+from worker import _REQUIRES_REVIEW, execute
+from workflow import bind, manifest, release_contract_json
+
+_RUN = "run_" + "a" * 24
+_KEY = "example-001"
+_INPUTS = json.loads(Path(__file__).with_name("example-input.json").read_text(encoding="utf-8"))
+_RESULTS = json.loads(Path(__file__).with_name("example-result.json").read_text(encoding="utf-8"))
+_RELEASE = json.loads(release_contract_json)["release"]
+_NODES = _RELEASE["material"]["spec"]["nodes"]
+
+
+class WorkflowFixture:
+    def __init__(self):
+        self.submissions = []
+        self.lose_ack = True
+        self.recorded = False
+        self.state = "awaiting_review"
+        self.approved = False
+
+    def validate_inputs(self, inputs):
+        return inputs
+
+    def submit(self, inputs, *, request_key, recovery=False):
+        self.submissions.append((request_key, inputs))
+        if self.lose_ack:
+            raise StudioRequestError("Fixture lost response.", outcome="unknown")
+        self.recorded = True
+        return SimpleNamespace(id=_RUN)
+
+    def get_request_status(self, key):
+        assert key == _KEY
+        if self.recorded:
+            return SimpleNamespace(state="accepted", run_id=_RUN)
+        return SimpleNamespace(state="unrecorded")
+
+    def reopen(self, run_id):
+        assert run_id == _RUN
+        return self
+
+    def inspect(self):
+        return SimpleNamespace(id=_RUN, inputs=_INPUTS, approval=None)
+
+    def observe(self, *, timeout):
+        if self.state == "waiting":
+            raise StudioWaitTimeout(_RUN)
+        return SimpleNamespace(
+            state=self.state,
+            approved=self.approved,
+            run=self.inspect(),
+            fields=next(iter(_RESULTS.values())) if self.state == "completed" else None,
+        )
+
+
+class WorkerTests(unittest.TestCase):
+    def test_pinned_result_fields(self):
+        # Simulate the application-facing response. The real binding checks
+        # the publish receipt, fields and approval without contacting Studio.
+        publish = {node["id"] for node in _NODES if node["kind"] == "publish"}
+        self.assertEqual(set(_RESULTS), publish)
+        review = next((node["id"] for node in _NODES if node["kind"] == "review"), None)
+        for node, fields in _RESULTS.items():
+            with self.subTest(publish=node):
+                result = SimpleNamespace(
+                    fields=fields,
+                    origins={key: "synthetic_source" for key in fields},
+                    receipt_id="published",
+                    review="approved" if review else "pending",
+                )
+                run = SimpleNamespace(
+                    id=_RUN,
+                    release_id=manifest["release_id"],
+                    release_digest=manifest["release_digest"],
+                    version=manifest["release_version"],
+                    workflow_name=_RELEASE["material"]["spec"]["name"],
+                    inputs=_INPUTS,
+                    status="completed",
+                    approval=SimpleNamespace(status="approved") if review else None,
+                    receipts={node: "published"},
+                    steps=[SimpleNamespace(node_id=node, status="completed", receipt_id="published")],
+                    result=result,
+                )
+                if review:
+                    run.receipts[review] = "reviewed"
+                client = SimpleNamespace(
+                    uses_application_identity=True, get_run=lambda _, run=run: run
+                )
+                handle = bind(client).reopen(_RUN)
+                self.assertEqual(handle.inspect().result.fields, fields)
+                result.fields = {**fields, "_undeclared": True}
+                with self.assertRaisesRegex(StudioRequestError, "run fields"):
+                    handle.inspect()
+
+    def test_restart_and_replay(self):
+        workflow = WorkflowFixture()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "worker.sqlite"
+            store = Store(path)
+            try:
+                self.assertEqual(
+                    execute(workflow, store, "submit", _KEY, _INPUTS)["state"], "unknown"
+                )
+                row = store.read(_KEY)
+                self.assertEqual(row["release_id"], manifest["release_id"])
+                self.assertEqual(row["release_digest"], manifest["release_digest"])
+                self.assertEqual(json.loads(row["inputs"]), _INPUTS)
+                self.assertIsNone(row["run_id"])
+            finally:
+                store.close()
+
+            store = Store(path)
+            try:
+                self.assertEqual(execute(workflow, store, "inspect", _KEY)["state"], "unknown")
+                self.assertEqual(
+                    execute(workflow, store, "submit", _KEY, _INPUTS)["state"], "unknown"
+                )
+                self.assertEqual(len(workflow.submissions), 1)
+                with self.assertRaises(ValueError):
+                    execute(workflow, store, "submit", _KEY, {**_INPUTS, "different": True})
+
+                workflow.lose_ack = False
+                self.assertEqual(
+                    execute(workflow, store, "replay", _KEY)["state"], "awaiting_review"
+                )
+                self.assertEqual(workflow.submissions, [(_KEY, _INPUTS), (_KEY, _INPUTS)])
+                self.assertEqual(store.read(_KEY)["run_id"], _RUN)
+
+                for status in ("waiting", "rejected", "blocked"):
+                    workflow.state = status
+                    self.assertEqual(execute(workflow, store, "consume", _KEY)["state"], status)
+
+                workflow.state = "completed"
+                self.assertFalse(execute(workflow, store, "inspect", _KEY)["effect_recorded"])
+                if _REQUIRES_REVIEW:
+                    self.assertFalse(execute(workflow, store, "consume", _KEY)["effect_recorded"])
+                workflow.approved = True
+                self.assertTrue(execute(workflow, store, "consume", _KEY)["effect_recorded"])
+                self.assertFalse(execute(workflow, store, "consume", _KEY)["effect_recorded"])
+                self.assertEqual(execute(workflow, store, "replay", _KEY)["run_id"], _RUN)
+                self.assertEqual(len(workflow.submissions), 2)
+                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM effects").fetchone()[0], 1)
+            finally:
+                store.close()
+
+    def test_event_page_commit_is_atomic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "worker.sqlite")
+            try:
+                store.claim(_KEY, _INPUTS)
+                store.accept(_KEY, _RUN)
+                original = store.checkpoint("audit", _RUN)
+                first = ("event1", 1, "submitted", "queued")
+                second = ("event2", 2, "worker_started", "running")
+                skipped = ("event4", 4, "completed", "completed")
+                self.assertEqual(
+                    store.record_event_page("audit", _RUN, original, [first], "cursor1"), 1
+                )
+                checkpoint = store.checkpoint("audit", _RUN)
+                with self.assertRaises(ValueError):
+                    store.record_event_page("audit", _RUN, checkpoint, [second, skipped], "cursor4")
+                self.assertEqual(store.checkpoint("audit", _RUN), checkpoint)
+                self.assertEqual(
+                    store.db.execute("SELECT COUNT(*) FROM event_effects").fetchone()[0], 1
+                )
+                self.assertIsNone(
+                    store.record_event_page("audit", _RUN, original, [first], "cursor1")
+                )
+                self.assertTrue(store.reconcile_events("audit", _RUN, checkpoint, "running"))
+                self.assertEqual(
+                    store.record_event_page("audit", _RUN, original, [first, second], "cursor2"), 1
+                )
+                self.assertEqual(
+                    store.db.execute("SELECT COUNT(*) FROM event_effects").fetchone()[0], 2
+                )
+            finally:
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

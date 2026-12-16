@@ -7,7 +7,8 @@ from dataclasses import asdict
 from threading import Event
 
 import pytest
-from eva_workflow_sdk import (
+from fastapi.testclient import TestClient
+from workflow_studio_sdk import (
     AsyncClient,
     Client,
     EventPage,
@@ -20,11 +21,10 @@ from eva_workflow_sdk import (
     generate_client,
     simulate_event_delivery,
 )
-from eva_workflow_sdk.doctor import live_readiness
-from fastapi.testclient import TestClient
+from workflow_studio_sdk.doctor import live_readiness
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 RUN = "run_" + "a" * 24
@@ -176,7 +176,7 @@ def test_transport_accepts_only_the_exact_event_query(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr("eva_workflow_sdk.transports._LoopbackConnection", HTTP)
+    monkeypatch.setattr("workflow_studio_sdk.transports._LoopbackConnection", HTTP)
     with LoopbackTransport("http://127.0.0.1:8765") as transport:
         for method, path in [
             ("GET", f"{PATH}?limit=0"),
@@ -228,7 +228,7 @@ def test_bound_events_pin_release_even_when_page_is_empty(tmp_path, monkeypatch)
 
 
 def test_cursor_expiry_requires_explicit_snapshot_and_recovery(tmp_path, monkeypatch):
-    monkeypatch.setattr("studio_lab.run_events.MAX_RETAINED_EVENTS", 1)
+    monkeypatch.setattr("workflow_studio_server.run_events.MAX_RETAINED_EVENTS", 1)
     studio = Studio(tmp_path / "expiring-events.sqlite")
     try:
         with TestClient(create_app(studio)) as transport:
@@ -356,10 +356,14 @@ def test_opentelemetry_adapter_uses_caller_tracer_and_preserves_original_error()
     with pytest.raises(StudioRequestError) as error:
         client.get_run_events(RUN, cursor=CURSOR)
     assert error.value.code == "cursor_expired"
-    assert spans[0]["name"] == "eva.get_run_events"
+    assert spans[0]["name"] == "workflow_studio.get_run_events"
     assert spans[0]["start_time"] <= spans[0]["end_time"]
-    assert set(spans[0]["attributes"]) == {"eva.status", "eva.duration_ms", "eva.run_id"}
-    assert spans[0]["attributes"]["eva.status"] == "error"
+    assert set(spans[0]["attributes"]) == {
+        "workflow_studio.status",
+        "workflow_studio.duration_ms",
+        "workflow_studio.run_id",
+    }
+    assert spans[0]["attributes"]["workflow_studio.status"] == "error"
     assert "private" not in json.dumps(spans)
 
 
@@ -392,7 +396,7 @@ def test_opentelemetry_adapter_filters_direct_calls():
             step_id="Private step",
         )
     )
-    assert attrs == [{"eva.status": "ok", "eva.duration_ms": 1}]
+    assert attrs == [{"workflow_studio.status": "ok", "workflow_studio.duration_ms": 1}]
 
 
 def test_doctor_rejects_same_version_runtime_without_event_v1(monkeypatch):
@@ -416,7 +420,7 @@ def test_doctor_rejects_same_version_runtime_without_event_v1(monkeypatch):
         )
     )
     monkeypatch.setattr(
-        "eva_workflow_sdk.doctor.LoopbackTransport", lambda *_args, **_kwargs: transport
+        "workflow_studio_sdk.doctor.LoopbackTransport", lambda *_args, **_kwargs: transport
     )
     result = live_readiness(
         "http://127.0.0.1:8765",

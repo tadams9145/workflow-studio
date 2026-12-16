@@ -1,0 +1,6 @@
+{
+  "format": "studio.base-image-pins/1",
+  "comment": "The only base images an offline production build may use, by digest. Public image references, not environment values. The build script reads them from here and never from its caller, so a pin cannot be passed in. A change is a commit to this file, reviewed, with the tests that read it. The values are those that lane 7H verified the offline build with, and the same two digests as scripts/gate_toolchain.Dockerfile.",
+  "pythonBase": "python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2",
+  "uvBase": "ghcr.io/astral-sh/uv:0.11.16@sha256:440fd6477af86a2f1b38080c539f1672cd22acb1b1a47e321dba5158ab08864d"
+}

@@ -28,11 +28,41 @@
   gap: 0.5rem;
 }
 .type-block h4 {
-  font-size: 0.9375rem;
-  font-weight: 600;
+  font-size: var(--type-body-size);
+  font-weight: 500;
 }
 .type-problems {
   color: var(--danger);
+}
+.type-block-connections {
+  display: grid;
+  gap: 0.375rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+  min-width: 0;
+}
+.type-block-connections h5 {
+  font-size: var(--type-body-size);
+  font-weight: 500;
+}
+.type-block-connection-list {
+  display: grid;
+  gap: 0.375rem;
+  list-style: none;
+  padding: 0;
+}
+.type-block-connection-list li,
+.type-block-connect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.type-block-connect select {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 12rem;
 }
 .type-request-value {
   overflow-x: auto;
@@ -41,7 +71,7 @@
   background: var(--chrome);
   padding: 0.5rem;
   font-family: var(--font-mono, monospace);
-  font-size: 0.75rem;
+  font-size: var(--type-meta-size);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -51,5 +81,30 @@
   gap: 0.25rem 0.75rem;
 }
 .type-saved-result dt {
-  font-weight: 600;
+  font-weight: 500;
+}
+
+/* The read-only picture of a typed draft. It illustrates the block list beneath it. */
+.type-picture {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+  margin: 0;
+}
+.type-picture-flow {
+  height: 15rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+}
+.type-picture figcaption {
+  color: var(--muted);
+  font-size: var(--type-body-size);
+}
+/* Too narrow to read: the list carries everything the picture shows. */
+@media (max-width: 48rem) {
+  .type-picture {
+    display: none;
+  }
 }

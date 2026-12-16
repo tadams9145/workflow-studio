@@ -59,8 +59,8 @@ def audit(event: str, arguments: tuple[Any, ...]) -> None:
 
 sys.addaudithook(audit)
 import httpx  # noqa: E402 - install the offline boundary before transport imports
-from eva_workflow_sdk import Client, DecisionRequest, StudioRequestError  # noqa: E402
-from eva_workflow_sdk.client import Transport  # noqa: E402
+from workflow_studio_sdk import Client, DecisionRequest, StudioRequestError  # noqa: E402
+from workflow_studio_sdk.client import Transport  # noqa: E402
 
 
 def fixture_code(role: str) -> str:

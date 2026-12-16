@@ -1,0 +1,240 @@
+# One environment's deployment (07-INFRASTRUCTURE.md section 10, 05-PLAN.md lane 8B). Written on
+# paper: it has not run, and it needs the customer's Azure DevOps project, agent pool and
+# service connections, none of which exist yet.
+#
+# Development: no approval; it follows every build on main (PC-16). Test and production: the
+# job names an Azure DevOps environment whose approval check holds a named approver, so who
+# approved and when is in the pipeline's record. The pipeline never acts as a person in test or
+# production. Rolling back is deploying the previous digests (`useImagesFromBuild`).
+#
+# Order, which a test holds: refuse a tag; copy by digest with the signatures (test and
+# production); verify each signature; preview and guard; deploy the jobs; on the very first run
+# only, `rotate-key` makes the key ring, so no person ever sees a key; `migrate` runs; deploy
+# the services (`broker` before `studio`); the smoke check. In development, and only where it
+# has rehearsal applications, check both previously completed rehearsals (ID-16).
+parameters:
+  - name: stageName
+    type: string
+  - name: dependsOn
+    type: string
+  - name: agentPool
+    type: string
+  - name: connection
+    type: string
+  - name: variableGroup
+    type: string
+  - name: environmentName
+    type: string
+  - name: environmentKey
+    type: string
+  - name: copyFromDevelopment
+    type: boolean
+  - name: developmentSyntheticPricing
+    type: boolean
+    default: false
+  - name: rehearsalConnection
+    type: string
+    default: ''
+  - name: runRehearsals
+    type: boolean
+    default: false
+  - name: createKeyRing
+    type: boolean
+    default: false
+  - name: useImagesFromBuild
+    type: string
+    default: ''
+  # The platform this environment runs. A binding made for another platform is refused, a
+  # roll-back's included. Nothing here builds for it.
+  - name: targetPlatform
+    type: string
+
+stages:
+  - stage: ${{ parameters.stageName }}
+    displayName: Deploy to ${{ parameters.environmentKey }}
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: and(succeeded(), or(eq(variables['Build.SourceBranch'], 'refs/heads/main'), startsWith(variables['Build.SourceBranch'], 'refs/tags/v')))
+    variables:
+      - group: ${{ parameters.variableGroup }}
+      - name: eligibleFile
+        value: $(Agent.TempDirectory)/eligible-images.json
+      - ${{ if ne(parameters.useImagesFromBuild, '') }}:
+          - name: imagesFile
+            value: $(Pipeline.Workspace)/rollback/images.json
+          - name: commitFile
+            value: $(Pipeline.Workspace)/rollback/commit.txt
+          - name: bindingsFile
+            value: $(Pipeline.Workspace)/rollback/bindings.json
+      - ${{ else }}:
+          - name: imagesFile
+            value: $(Pipeline.Workspace)/release/images.json
+          - name: commitFile
+            value: $(Pipeline.Workspace)/release/commit.txt
+          - name: bindingsFile
+            value: $(Pipeline.Workspace)/release/bindings.json
+    jobs:
+      - deployment: Deploy
+        displayName: Deploy ${{ parameters.environmentKey }}
+        timeoutInMinutes: 120
+        environment: ${{ parameters.environmentName }}
+        pool:
+          name: ${{ parameters.agentPool }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  clean: true
+                  fetchDepth: 0
+                - ${{ if ne(parameters.useImagesFromBuild, '') }}:
+                    - task: DownloadPipelineArtifact@2
+                      displayName: Take the images of an earlier build (a roll-back)
+                      inputs:
+                        buildType: specific
+                        project: $(System.TeamProjectId)
+                        pipeline: $(System.DefinitionId)
+                        buildVersionToDownload: specific
+                        buildId: ${{ parameters.useImagesFromBuild }}
+                        artifactName: release
+                        targetPath: $(Pipeline.Workspace)/rollback
+
+                # The release's record is one artifact for every environment, and may hold the mock
+                # source, which is for development and test only. What this environment copies,
+                # verifies and deploys is read from here and nowhere else: the record whole in
+                # development and test, and without the mock in production, where it is OMITTED and
+                # never reaches a registry copy, a signature check or a template. A malformed record
+                # stops here, in every environment.
+                - bash: >-
+                    python3 pipelines/scripts/pipeline_support.py eligible-images
+                    --images "$(imagesFile)" --environment ${{ parameters.environmentKey }}
+                    --out "$(eligibleFile)"
+                  displayName: Take the images this environment may deploy, which leave the mock source out of production
+
+                - bash: python3 pipelines/scripts/pipeline_support.py check-images --images "$(eligibleFile)" --environment ${{ parameters.environmentKey }}
+                  displayName: Refuse any image that is not named by digest
+
+                # An image and its infrastructure are one candidate. The templates carry the
+                # probe paths and settings that the image of the same commit answers to: an
+                # older image under a newer template would be reported ready when it is not,
+                # and a roll-back is exactly that. So deploy/platform is taken from the commit
+                # the images were built from, in a release (the commit of this run) and in a
+                # roll-back (the earlier build's). Only the infrastructure files are taken.
+                - bash: |
+                    set -euo pipefail
+                    python3 pipelines/scripts/pipeline_support.py check-commit --file "$(commitFile)"
+                    git checkout "$(cat "$(commitFile)")" -- deploy/platform
+                  displayName: Take the infrastructure files from the commit the images were built from
+
+                # The digests to be deployed are the ones whose local images were qualified as
+                # the production target in the stage that built them, for this commit. Nothing is
+                # built or qualified again here, in any environment: the image is promoted by the
+                # digest that was signed, and this checks that the record of its qualification
+                # still agrees with it, in a roll-back as in a release.
+                - bash: >-
+                    python3 pipelines/scripts/pipeline_support.py check-bindings
+                    --bindings "$(bindingsFile)" --images "$(eligibleFile)" --commit-file "$(commitFile)"
+                    --platform ${{ parameters.targetPlatform }} --environment ${{ parameters.environmentKey }}
+                  displayName: Refuse digests that are not the qualified images, each of its own target
+
+                # Studio and the broker are one image started with another command (06-SPECS.md
+                # section 4.3): built, qualified, signed, copied and verified once, as `studio`.
+                # Only the templates are told the broker's name for it. The mock source is a
+                # different image, never deployed to production, and this refuses it there.
+                - bash: >-
+                    python3 pipelines/scripts/pipeline_support.py expand-images
+                    --images "$(eligibleFile)" --environment ${{ parameters.environmentKey }}
+                    --out "$(Agent.TempDirectory)/deploy-images.json"
+                  displayName: Give the broker the studio digest, for the templates only
+
+                - ${{ if eq(parameters.copyFromDevelopment, true) }}:
+                    - task: AzureCLI@2
+                      displayName: Copy the images and their signatures, by digest, from development's registry
+                      inputs:
+                        azureSubscription: ${{ parameters.connection }}
+                        scriptType: bash
+                        scriptLocation: inline
+                        inlineScript: |
+                          set -euo pipefail
+                          az acr login --name "$(DEVELOPMENT_REGISTRY_NAME)" > /dev/null
+                          az acr login --name "$(REGISTRY_NAME)" > /dev/null
+                          python3 -c 'import json, sys; [print(v) for v in json.load(open(sys.argv[1])).values()]' "$(eligibleFile)" |
+                          while read -r ref; do
+                            cosign copy "$(DEVELOPMENT_REGISTRY_LOGIN_SERVER)/$ref" "$(REGISTRY_LOGIN_SERVER)/${ref%@*}:release-$(Build.BuildId)"
+                          done
+
+                - template: verify-images.yml
+                  parameters:
+                    connection: ${{ parameters.connection }}
+                    imagesFile: $(eligibleFile)
+
+                - template: arm-deploy.yml
+                  parameters:
+                    connection: ${{ parameters.connection }}
+                    section: applications
+                    developmentSyntheticPricing: ${{ parameters.developmentSyntheticPricing }}
+                    environmentKey: ${{ parameters.environmentKey }}
+                    mode: preview
+                    phase: all
+                    identifiers: $(IDENTIFIERS_APPLICATIONS_JSON)
+                    imagesFile: $(Agent.TempDirectory)/deploy-images.json
+
+                - template: arm-deploy.yml
+                  parameters:
+                    connection: ${{ parameters.connection }}
+                    section: applications
+                    developmentSyntheticPricing: ${{ parameters.developmentSyntheticPricing }}
+                    environmentKey: ${{ parameters.environmentKey }}
+                    mode: deploy
+                    phase: jobs
+                    identifiers: $(IDENTIFIERS_APPLICATIONS_JSON)
+                    imagesFile: $(Agent.TempDirectory)/deploy-images.json
+
+                - ${{ if eq(parameters.createKeyRing, true) }}:
+                    - template: run-job.yml
+                      parameters:
+                        connection: ${{ parameters.connection }}
+                        jobName: $(ROTATE_KEY_JOB_NAME)
+                        displayName: First run only, rotate-key makes the key ring
+
+                - template: run-job.yml
+                  parameters:
+                    connection: ${{ parameters.connection }}
+                    jobName: $(MIGRATE_JOB_NAME)
+                    displayName: Start migrate and wait, so the schema is current before the new revision starts
+
+                - template: arm-deploy.yml
+                  parameters:
+                    connection: ${{ parameters.connection }}
+                    section: applications
+                    developmentSyntheticPricing: ${{ parameters.developmentSyntheticPricing }}
+                    environmentKey: ${{ parameters.environmentKey }}
+                    mode: deploy
+                    phase: services
+                    identifiers: $(IDENTIFIERS_APPLICATIONS_JSON)
+                    imagesFile: $(Agent.TempDirectory)/deploy-images.json
+
+                - task: AzureCLI@2
+                  displayName: Smoke check through the front door, as the pipeline's own identity
+                  inputs:
+                    azureSubscription: ${{ parameters.connection }}
+                    scriptType: bash
+                    scriptLocation: inline
+                    inlineScript: |
+                      set -euo pipefail
+                      python3 pipelines/scripts/pipeline_support.py smoke --base-url "$(SMOKE_BASE_URL)" --audience "$(SMOKE_AUDIENCE)"
+
+                # ID-16. Check previously completed synthetic decisions. No decision writes.
+                - ${{ if and(eq(parameters.runRehearsals, true), eq(parameters.environmentKey, 'development')) }}:
+                    - task: AzureCLI@2
+                      displayName: Verify pricing and invoice decision evidence in development
+                      env:
+                        REHEARSAL_EXPECTATIONS: $(REHEARSAL_EXPECTATIONS_JSON)
+                        REHEARSAL_URL: $(SMOKE_BASE_URL)
+                        REHEARSAL_AUDIENCE: $(SMOKE_AUDIENCE)
+                      inputs:
+                        azureSubscription: ${{ parameters.rehearsalConnection }}
+                        scriptType: bash
+                        scriptLocation: inline
+                        inlineScript: |
+                          set -euo pipefail
+                          python3 pipelines/scripts/rehearsal_readback.py --environment development

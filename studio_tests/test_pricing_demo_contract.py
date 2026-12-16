@@ -1,10 +1,9 @@
 """Shared pricing-review examples must round-trip through the existing SDK contracts."""
 
-from eva_workflow_sdk import WorkflowBundle
-from eva_workflow_sdk.validation import validate
-
-from studio_lab import finance_domain, pricing_demo
-from studio_lab.model_adapter import Reply, ScriptedAdapter
+from workflow_studio_sdk import WorkflowBundle
+from workflow_studio_sdk.validation import validate
+from workflow_studio_server import finance_domain, pricing_demo
+from workflow_studio_server.model_adapter import Reply, ScriptedAdapter
 
 
 def test_pricing_blueprint_and_adapter_share_the_pinned_operation():
@@ -53,10 +52,10 @@ def test_three_synthetic_cases_exercise_the_cited_sources_and_fresh_input():
 
 def test_pricing_blueprint_and_new_request_share_the_studio_identity_boundary(tmp_path):
     from fastapi.testclient import TestClient
+    from workflow_studio_server.api import create_app
+    from workflow_studio_server.demo_identities import seed_local_roles
+    from workflow_studio_server.runtime import Studio
 
-    from studio_lab.api import create_app
-    from studio_lab.demo_identities import seed_local_roles
-    from studio_lab.runtime import Studio
     from studio_tests.security_fixtures import enroll_test_principal
 
     studio = Studio(tmp_path / "blueprint.sqlite")

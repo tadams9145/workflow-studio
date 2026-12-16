@@ -7,19 +7,20 @@ import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
 import httpx
-from eva_workflow_sdk import Client, DecisionRequest, Workflow, WorkflowBundle
-from eva_workflow_sdk.contracts import digest
-from eva_workflow_sdk.integration import generate_integration_project, write_integration_project
-from eva_workflow_sdk.release_contract import ReleaseContract
+from workflow_studio_sdk import Client, DecisionRequest, Workflow, WorkflowBundle
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_sdk.integration import generate_integration_project, write_integration_project
+from workflow_studio_sdk.release_contract import ReleaseContract
 
 PY_LOST_ACK = """
 import json, os, sys
 from pathlib import Path
-from eva_workflow_sdk import Client, LoopbackTransport
+from workflow_studio_sdk import Client, LoopbackTransport
 from store import Store
 from worker import execute
 from workflow import bind
@@ -37,7 +38,7 @@ with LoopbackTransport(origin) as transport:
             return response
     with Client(Wrapped()) as client:
         client.sign_in_fixture(sys.stdin.readline().strip())
-        store = Store(Path('worker.sqlite'))
+        store = Store(Path('worker.sqlite'), environment=origin)
         try:
             inputs = json.loads(Path('example-input.json').read_text())
             print(json.dumps(execute(bind(client), store, 'submit', key, inputs)))
@@ -48,7 +49,7 @@ with LoopbackTransport(origin) as transport:
 TS_LOST_ACK = """
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Client, createLoopbackTransport } from '@eva/workflow-client';
+import { Client, createLoopbackTransport } from '@workflow-studio/client';
 import { Store } from './store.mjs';
 import { execute } from './worker.mjs';
 import { bind } from './workflow.ts';
@@ -64,7 +65,7 @@ const client = new Client(async (path, options) => {
   }
   return response;
 });
-const store = new Store('worker.sqlite');
+const store = new Store('worker.sqlite', {environment: origin});
 try {
   await client.connect();
   await client.signInFixture(readFileSync(0, 'utf8').trim());
@@ -79,7 +80,7 @@ try {
 
 PY_TRACE = """
 import sys
-from eva_workflow_sdk import Client
+from workflow_studio_sdk import Client
 from workflow import bind
 
 with Client.loopback(sys.argv[1]) as client:
@@ -92,7 +93,7 @@ with Client.loopback(sys.argv[1]) as client:
 TS_TRACE = """
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Client, createLoopbackTransport } from '@eva/workflow-client';
+import { Client, createLoopbackTransport } from '@workflow-studio/client';
 import { bind } from './workflow.ts';
 
 const [origin, runId] = process.argv.slice(1);
@@ -113,7 +114,7 @@ PY_BRIDGE = """
 import json, sys
 from io import StringIO
 from dataclasses import asdict
-from eva_workflow_sdk import Client
+from workflow_studio_sdk import Client
 from worker import main
 from workflow import bind
 
@@ -162,7 +163,7 @@ except Exception:
 TS_BRIDGE = """
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
-import { Client } from '@eva/workflow-client';
+import { Client } from '@workflow-studio/client';
 import { main } from './worker.mjs';
 import { bind } from './workflow.ts';
 
@@ -456,12 +457,12 @@ def check_expired_events(worker, database, key, run_id, report):
 
 
 def check_language(
-    language, workspace, origin, author, reviewer, codes, package, tsc, app=None, service=None
+    language, workspace, origin, requester, reviewer, codes, package, tsc, app=None, service=None
 ):
     project = workspace.parent / language
     python = language == "python"
     executable = [sys.executable, "worker.py"] if python else ["node", "worker.mjs"]
-    before = {run["id"] for run in author.history()}
+    before = {run["id"] for run in requester.history()}
     database = project / "worker.sqlite"
 
     def child(arguments, *, code=None, expected=0, label):
@@ -487,7 +488,7 @@ def check_language(
                 service,
                 project,
                 python,
-                codes["author"],
+                codes["requester"],
                 action,
                 key,
                 input_path or "",
@@ -497,7 +498,7 @@ def check_language(
             executable
             + ["--origin", origin, "--database", str(database), action, "--key", key]
             + (["--input", input_path] if input_path else []),
-            code=codes["author"],
+            code=codes["requester"],
             expected=expected,
             label=action,
         )
@@ -525,7 +526,7 @@ def check_language(
     if python:
         child([sys.executable, "-m", "unittest", "test_worker"], label="generated tests")
     else:
-        target = project / "node_modules/@eva/workflow-client"
+        target = project / "node_modules/@workflow-studio/client"
         target.parent.mkdir(parents=True)
         shutil.copytree(package, target)
         child(["node", "--test", "worker.test.mjs"], label="generated tests")
@@ -552,17 +553,17 @@ def check_language(
     assert paused["state"] == "awaiting_review" and paused["approved"] is False
     assert worker("consume", key)["effect_recorded"] is False
     assert worker("submit", key, example) == paused
-    assert len({run["id"] for run in author.history()} - before) == 1
+    assert len({run["id"] for run in requester.history()} - before) == 1
     event_report = None
     if app is None:
         decide(paused, "approve")
         completed = worker("inspect", key)
     else:
-        event_worker = partial(run_bridge, app, service, project, python, codes["author"])
+        event_worker = partial(run_bridge, app, service, project, python, codes["requester"])
         event_report = check_event_reads(event_worker, database, key, paused["run_id"])
         from unittest.mock import patch
 
-        with patch("studio_lab.run_events.MAX_RETAINED_EVENTS", 2):
+        with patch("workflow_studio_server.run_events.MAX_RETAINED_EVENTS", 2):
             decide(paused, "approve")
             completed = worker("inspect", key)
         check_expired_events(event_worker, database, key, paused["run_id"], event_report)
@@ -578,9 +579,11 @@ def check_language(
         else ["node", "--input-type=module", "-e", TS_TRACE]
     )
     if app is not None:
-        run_bridge(app, service, project, python, codes["author"], "trace", completed["run_id"])
+        run_bridge(app, service, project, python, codes["requester"], "trace", completed["run_id"])
     else:
-        child(trace + [origin, completed["run_id"]], code=codes["author"], label="read-only trace")
+        child(
+            trace + [origin, completed["run_id"]], code=codes["requester"], label="read-only trace"
+        )
 
     stale = "stale-input.json"
     (project / stale).write_text(json.dumps({"request_id": "REQ-STALE"}), encoding="utf-8")
@@ -602,7 +605,7 @@ def check_language(
     )
     for mode, expected in (("lost", 0), ("crash", 73)):
         recovery_key = f"{language}-{mode}"
-        history = {run["id"] for run in author.history()}
+        history = {run["id"] for run in requester.history()}
         unknown = {"state": "unknown", "request_key": recovery_key}
         if app is not None:
             result = run_bridge(
@@ -610,7 +613,7 @@ def check_language(
                 service,
                 project,
                 python,
-                codes["author"],
+                codes["requester"],
                 "submit",
                 recovery_key,
                 example,
@@ -620,7 +623,7 @@ def check_language(
         else:
             output = child(
                 lost_ack + [origin, recovery_key, mode],
-                code=codes["author"],
+                code=codes["requester"],
                 expected=expected,
                 label=mode,
             )
@@ -629,11 +632,11 @@ def check_language(
             assert result == unknown
         assert worker("inspect", recovery_key) == unknown
         assert worker("submit", recovery_key, example) == unknown
-        (admitted,) = {run["id"] for run in author.history()} - history
-        recovered = worker("replay", recovery_key)
+        (admitted,) = {run["id"] for run in requester.history()} - history
+        recovered = worker("recover", recovery_key)
         assert recovered["state"] == "awaiting_review" and recovered["run_id"] == admitted
         assert worker("replay", recovery_key) == recovered
-        assert {run["id"] for run in author.history()} - history == {admitted}
+        assert {run["id"] for run in requester.history()} - history == {admitted}
 
     expanded = []
     if app is not None:
@@ -644,7 +647,7 @@ def check_language(
                 service,
                 project,
                 python,
-                codes["author"],
+                codes["requester"],
                 "submit",
                 f"{language}-{case}",
                 example,
@@ -654,14 +657,14 @@ def check_language(
 
         for case in ("malformed_ack", "pre_dispatch_timeout", "post_dispatch_timeout"):
             fault_key = f"{language}-{case}"
-            history = {run["id"] for run in author.history()}
+            history = {run["id"] for run in requester.history()}
             unknown = {"state": "unknown", "request_key": fault_key}
             telemetry = []
             assert submit_fault(case, telemetry=telemetry) == unknown
             assert telemetry == ["submit_run"]
             assert worker("inspect", fault_key) == unknown
             assert worker("submit", fault_key, example) == unknown
-            admitted = {run["id"] for run in author.history()} - history
+            admitted = {run["id"] for run in requester.history()} - history
             assert len(admitted) == (0 if case == "pre_dispatch_timeout" else 1)
             with sqlite3.connect(database) as store:
                 saved = store.execute(
@@ -671,7 +674,7 @@ def check_language(
             assert json.loads(saved[0]) == json.loads((project / example).read_text())
             recovered = worker("replay", fault_key)
             assert recovered["state"] == "awaiting_review"
-            assert {run["id"] for run in author.history()} - history == {recovered["run_id"]}
+            assert {run["id"] for run in requester.history()} - history == {recovered["run_id"]}
             assert not admitted or admitted == {recovered["run_id"]}
             assert worker("consume", fault_key)["effect_recorded"] is False
             expanded.append(case)
@@ -684,7 +687,7 @@ def check_language(
             service.clock = lambda: review.packet.expires_at
             expired = worker("consume", expiry_key)
             assert expired["state"] == "blocked" and expired["effect_recorded"] is False
-            assert author.get_run(expired["run_id"]).reason.code == "review_expired"
+            assert requester.get_run(expired["run_id"]).reason.code == "review_expired"
             assert reviewer.get_review(pending["review_id"]).status == "expired"
         finally:
             service.clock = clock
@@ -694,7 +697,7 @@ def check_language(
         try:
             blocked = submit_fault("unavailable_operation")
             assert blocked["state"] == "blocked" and blocked["review_id"] is None
-            assert author.get_run(blocked["run_id"]).reason.code == "release_unavailable"
+            assert requester.get_run(blocked["run_id"]).reason.code == "release_unavailable"
             assert (
                 worker("consume", f"{language}-unavailable_operation")["effect_recorded"] is False
             )
@@ -705,7 +708,7 @@ def check_language(
     with sqlite3.connect(database) as store:
         intents = store.execute("SELECT COUNT(run_id) FROM intents").fetchone()[0]
         effects = store.execute("SELECT run_id, fields FROM effects").fetchall()
-    assert intents == len({run["id"] for run in author.history()} - before) == 5 + len(expanded)
+    assert intents == len({run["id"] for run in requester.history()} - before) == 5 + len(expanded)
     assert effects == [
         (completed["run_id"], '{"recommendation":"Send the synthetic quote for review."}')
     ]
@@ -765,7 +768,7 @@ def release_variants(baseline):
 
 def check_release_ci(project, language, variants):
     if language == "python":
-        cli = str(Path(sys.executable).with_name("eva-workflow"))
+        cli = str(Path(sys.executable).with_name("workflow-studio"))
         prefix = [cli, "compare-releases", "release-contract.json"]
         suffix = ["--lock", "consumer-lock.json"]
     else:
@@ -812,11 +815,17 @@ def check_release_ci(project, language, variants):
     return results
 
 
-def check_branch_projects(workspace, package, codes, author, app, service):
+def active_contract(author, owner, workflow_id, revision):
+    release = author.publish(workflow_id, revision)
+    active = owner.activate(release["id"])
+    assert active["status"] == "active" and active["release_digest"] == release["digest"]
+    return author.get_release_contract(release["id"])
+
+
+def check_branch_projects(workspace, package, codes, author, owner, app, service):
     draft = next(item for item in author.workflows() if item["spec"]["id"] == "service-brief")
     draft = author.save({**draft["spec"], "schema_version": 2}, draft["revision"])
-    release_id = author.publish("service-brief", draft["revision"])["id"]
-    contract = author.get_release_contract(release_id)
+    contract = active_contract(author, owner, "service-brief", draft["revision"])
     variants = release_variants(contract)
     reports = {}
 
@@ -825,11 +834,11 @@ def check_branch_projects(workspace, package, codes, author, app, service):
         write_integration_project(contract, language, project)
         python = language == "python"
         if not python:
-            target = project / "node_modules/@eva/workflow-client"
+            target = project / "node_modules/@workflow-studio/client"
             target.parent.mkdir(parents=True)
             shutil.copytree(package, target)
 
-        worker = partial(run_bridge, app, service, project, python, codes["author"])
+        worker = partial(run_bridge, app, service, project, python, codes["requester"])
 
         for case_id, output in (("CASE-1042", "summary"), ("CASE-1043", "case")):
             key = f"{language}-{case_id}"
@@ -854,9 +863,8 @@ def check_branch_projects(workspace, package, codes, author, app, service):
 
 
 def check_review_suite(starter):
-    from eva_workflow_sdk.testkit import ReviewSuite
-
-    from studio_lab.developer_tools import run_rehearsal
+    from workflow_studio_sdk.testkit import ReviewSuite
+    from workflow_studio_server.developer_tools import run_rehearsal
 
     admission_faults = {"malformed_ack", "pre_dispatch_timeout", "post_dispatch_timeout"}
     blocked = {"expired_review", "unavailable_operation"}
@@ -894,26 +902,34 @@ def exercise(
     tsc,
     version,
     codes,
-    transport,
-    reviewer_transport,
+    transport_factory,
     app=None,
     service=None,
 ):
     starter = WorkflowBundle.load((workspace / "workflow.bundle.json").read_bytes())
     workflow_id = starter.content.workflow.id
-    with Client(transport) as author, Client(reviewer_transport) as reviewer:
-        author.sign_in_fixture(codes["author"])
-        reviewer.sign_in_fixture(codes["reviewer"])
+    with ExitStack() as stack:
+
+        def signed_in(role):
+            transport = stack.enter_context(transport_factory())
+            client = stack.enter_context(Client(transport))
+            client.sign_in_fixture(codes[role], expected_subject=role)
+            return client
+
+        author = signed_in("developer")
+        owner = signed_in("release-owner")
+        requester = signed_in("requester")
+        reviewer = signed_in("reviewer")
         if app is not None:
             author.import_bundle(starter)
         draft = next(item for item in author.workflows() if item["spec"]["id"] == workflow_id)
         for operation in starter.content.operations:
-            author.approve(operation.id)
-        release_id = author.publish(workflow_id, draft["revision"])["id"]
-        contract = author.get_release_contract(release_id)
+            owner.approve(operation.id)
+        contract = active_contract(author, owner, workflow_id, draft["revision"])
+        release_id = contract.release.id
 
         def download(language):
-            response = transport.get(
+            response = author.transport.get(
                 f"/api/releases/{release_id}/integration",
                 params={"language": language},
                 headers={"x-studio-csrf": author.csrf},
@@ -941,7 +957,7 @@ def exercise(
                 language,
                 workspace,
                 origin,
-                author,
+                requester,
                 reviewer,
                 codes,
                 Path(package),
@@ -952,7 +968,7 @@ def exercise(
         report = {"immutable_exports": True, "projects": reports}
         if app is not None:
             report["branch_projects"] = check_branch_projects(
-                workspace, Path(package), codes, author, app, service
+                workspace, Path(package), codes, author, owner, app, service
             )
             report["review_suite"] = check_review_suite(starter)
         print(json.dumps(report))
@@ -966,32 +982,39 @@ def main() -> None:
         from secrets import token_urlsafe
 
         from fastapi.testclient import TestClient
+        from workflow_studio_server.api import create_app
+        from workflow_studio_server.demo_identities import seed_local_roles
+        from workflow_studio_server.row_auth import disposable_store_key
+        from workflow_studio_server.runtime import Studio
 
-        from studio_lab.api import create_app
-        from studio_lab.runtime import Studio
-
-        codes = {subject: token_urlsafe(24) for subject in ("author", "reviewer")}
-        service = Studio(workspace / "studio.sqlite")
+        codes = {
+            subject: token_urlsafe(24)
+            for subject in ("developer", "release-owner", "requester", "reviewer")
+        }
+        service = Studio(workspace / "studio.sqlite", key_provider=disposable_store_key())
         try:
+            seed_local_roles(service, "lab")
             app = create_app(
                 service, fixture_access={code: ("lab", subject) for subject, code in codes.items()}
             )
-            with TestClient(app) as author, TestClient(app) as reviewer:
-                exercise(
-                    origin, workspace, package, tsc, version, codes, author, reviewer, app, service
-                )
+            exercise(
+                origin,
+                workspace,
+                package,
+                tsc,
+                version,
+                codes,
+                partial(TestClient, app),
+                app,
+                service,
+            )
         finally:
             service.close()
     else:
-        with (
-            httpx.Client(
-                base_url=origin, trust_env=False, follow_redirects=False, timeout=5
-            ) as author,
-            httpx.Client(
-                base_url=origin, trust_env=False, follow_redirects=False, timeout=5
-            ) as reviewer,
-        ):
-            exercise(origin, workspace, package, tsc, version, codes, author, reviewer)
+        transport = partial(
+            httpx.Client, base_url=origin, trust_env=False, follow_redirects=False, timeout=5
+        )
+        exercise(origin, workspace, package, tsc, version, codes, transport)
 
 
 if __name__ == "__main__":

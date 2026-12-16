@@ -1,7 +1,0 @@
-{
-  "release": "rel_7b078922253c4743b913a7f3",
-  "urgent_run": "run_aeb812c6eced4e539d3ba65f",
-  "stale_run": "run_823dafe1f22f4fd2bb865a77",
-  "before_restart": "queued",
-  "timeout_preserved_run_id": true
-}

@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,7 @@ from sdk05_package_check import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.10.0"
+VERSION = "1.0.0"
 
 
 def checked_artifacts(directory):
@@ -32,9 +31,9 @@ def checked_artifacts(directory):
         )
     }
     files = [
-        directory / f"eva_workflow_sdk-{VERSION}-py3-none-any.whl",
-        directory / f"eva_workflow_dev-{VERSION}-py3-none-any.whl",
-        directory / f"eva-workflow-client-{VERSION}.tgz",
+        directory / f"workflow_studio_sdk-{VERSION}-py3-none-any.whl",
+        directory / f"workflow_studio_server-{VERSION}-py3-none-any.whl",
+        directory / f"workflow-studio-client-{VERSION}.tgz",
     ]
     verified = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
     assert all(checksums.get(name) == digest for name, digest in verified.items())
@@ -72,7 +71,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--dependencies", action="store_true", help="Exercise P2 and P5 as well.")
     parser.add_argument(
         "--retain-projects", type=Path, help="New output directory for exact projects and ZIPs."
     )
@@ -83,7 +81,7 @@ def main():
     if not 1024 <= args.port <= 65535:
         parser.error("Supply a free loopback port in the permitted range.")
     core, dev, client, hashes = checked_artifacts(args.artifacts.resolve())
-    with tempfile.TemporaryDirectory(prefix="eva-custom-logic-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-custom-logic-") as temporary:
         directory = Path(temporary).resolve()
         environment = {
             "PATH": os.environ["PATH"],
@@ -127,7 +125,7 @@ def main():
             dependencies = copy_dependencies(
                 venv,
                 requirements,
-                {"eva-workflow-sdk": VERSION, "eva-workflow-dev": VERSION},
+                {"workflow-studio-sdk": VERSION, "workflow-studio-server": VERSION},
             )
             run(
                 f"Verify packaged {flavor} import",
@@ -135,33 +133,27 @@ def main():
                     str(python),
                     "-I",
                     "-c",
-                    "from pathlib import Path; import sys, eva_workflow_sdk as sdk; "
+                    "from pathlib import Path; import sys, workflow_studio_sdk as sdk; "
                     "assert Path(sdk.__file__).is_relative_to(Path(sys.prefix)); "
                     "assert sdk.__version__ == " + repr(VERSION),
                 ],
             )
 
         install_client(client, directory, VERSION)
-        for script in ("journey.py", "fixtures.py", "dependencies.py"):
+        for script in ("journey.py", "fixtures.py"):
             shutil.copyfile(ROOT / "examples/custom_logic" / script, directory / script)
-        cli = directory / "runtime/bin/eva-workflow"
+        cli = directory / "runtime/bin/workflow-studio"
         workspace = directory / "studio"
         run(
             "Scaffold packaged Studio",
             [str(cli), "init", str(workspace), "--template", "human-review"],
         )
-        if args.dependencies:
-            cli = directory / "fault-studio"
-            source = (ROOT / "examples/custom_logic/fault_server.py").read_text()
-            cli.write_text(f"#!{directory / 'runtime/bin/python'}\n" + source)
-            cli.chmod(0o700)
         print(
-            f"Owned loopback: {cli} dev --port {args.port} --database studio.sqlite "
-            f"(working directory {workspace})",
+            f"Owned loopback: {cli} dev --port {args.port} (working directory {workspace})",
             file=sys.stderr,
             flush=True,
         )
-        with studio(cli, args.port, workspace, environment) as (origin, codes):
+        with studio(cli, args.port, workspace, environment, version=VERSION) as (origin, codes):
             process = subprocess.run(
                 [
                     str(directory / "consumer/bin/python"),
@@ -172,7 +164,6 @@ def main():
                     str(directory),
                     str(ROOT / "studio-ui/node_modules/.bin/tsc"),
                     VERSION,
-                    *(["--dependencies"] if args.dependencies else []),
                 ],
                 cwd=directory,
                 env=environment,
@@ -219,18 +210,6 @@ def main():
                     for name in archive.namelist()
                 } == record["project_sha256"]
             record["workbench_source_sha256"] = snippets[project]
-        if args.dependencies:
-            database = workspace / "studio.sqlite"
-            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as store:
-                keys = {
-                    key
-                    for (key,) in store.execute(
-                        "SELECT id FROM documents WHERE kind = 'synthetic_ledger'"
-                    )
-                }
-                assert keys == {
-                    item["original_intent"] for item in report.values() if "original_intent" in item
-                }
         if retain is not None:
             retain_projects(directory, retain, report, hashes)
         print(

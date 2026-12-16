@@ -7,17 +7,17 @@ from importlib.resources import files
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import certified_types as types
-from eva_workflow_sdk import validation as sdk_validation
-from eva_workflow_sdk.certified_types import CertifiedType
+from workflow_studio_sdk import certified_types as types
+from workflow_studio_sdk import validation as sdk_validation
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_server import pricing_demo, type_packs
+from workflow_studio_server.packs import pricing as pricing_pack
 
 from scripts import build_certified_types
-from studio_lab import pricing_demo, type_packs
-from studio_lab.packs import pricing as pricing_pack
 from studio_tests import sample_type
 from studio_tests import test_certified_types as type_tests
 
-SHIPPED = files("eva_workflow_sdk").joinpath("certified_types.json")
+SHIPPED = files("workflow_studio_sdk").joinpath("certified_types.json")
 
 
 def _reserving():
@@ -41,10 +41,12 @@ def test_the_shipped_definitions_are_exactly_the_ones_the_studio_offers():
 def test_the_definitions_are_read_from_package_data_with_no_studio_at_all(monkeypatch):
     types._shipped.cache_clear()
     with monkeypatch.context() as without_studio:
-        for name in [name for name in sys.modules if name.split(".")[0] == "studio_lab"]:
+        for name in [
+            name for name in sys.modules if name.split(".")[0] == "workflow_studio_server"
+        ]:
             without_studio.setitem(sys.modules, name, None)
         with pytest.raises(ImportError):
-            __import__("studio_lab")
+            __import__("workflow_studio_server")
         shipped = types.builtin()
         governing = types.applicable(pricing_demo.workflow(), shipped)
     assert governing is not None and governing.workflow_id == pricing_demo.WORKFLOW_ID

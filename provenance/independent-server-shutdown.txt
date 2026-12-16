@@ -1,3 +1,0 @@
-Review port 8788 closed.
-COMMAND     PID          USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
-python3.1 25080 tyler.a.adams    4u  IPv4 0x369d389d9b0be928      0t0  TCP 127.0.0.1:8787 (LISTEN)

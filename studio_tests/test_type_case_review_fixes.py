@@ -1,6 +1,7 @@
 """Regressions at the certified-case and typed-request boundaries."""
 
-from studio_lab import pricing_demo
+from workflow_studio_server import pricing_demo
+
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.test_certified_journey import TEAM, _refused
 from studio_tests.test_certified_journey import lab as lab
@@ -85,7 +86,8 @@ def test_every_case_must_set_every_observed_expectation(lab):
 
 
 def test_a_draft_can_rehearse_an_approved_rule_version_the_pack_does_not_ship(lab):
-    from studio_lab import custom_logic
+    from workflow_studio_server import custom_logic
+
     from studio_tests import sample_type
     from studio_tests.test_certified_journey import _publish_rule_two
     from studio_tests.test_type_cases_api import CASES, WORKFLOW, confirm, panel
@@ -139,7 +141,7 @@ def test_legacy_pricing_openapi_component_names(lab):
         assert content["schema"]["$ref"] == f"#/components/schemas/{model}"
     components = schema["components"]["schemas"]
     # Finance already had a different CaseRun, so this name was qualified in the legacy API.
-    pricing_run = "studio_lab__pricing_cases__CaseRun"
+    pricing_run = "workflow_studio_server__pricing_cases__CaseRun"
     assert components["ReleaseEvidence"]["properties"]["run"]["$ref"] == (
         f"#/components/schemas/{pricing_run}"
     )
@@ -183,7 +185,8 @@ def test_request_to_a_withdrawn_type_uses_the_engine_refusal(lab, monkeypatch):
 def test_hidden_case_draft_never_discloses_its_revision(lab, monkeypatch):
     from dataclasses import replace
 
-    from studio_lab.contracts import Denied
+    from workflow_studio_server.contracts import Denied
+
     from studio_tests import sample_type
     from studio_tests.certified_support import offer
     from studio_tests.test_type_cases_api import CASES, create, panel
@@ -213,7 +216,8 @@ def test_hidden_case_draft_never_discloses_its_revision(lab, monkeypatch):
 def test_ticket_read_grant_controls_all_review_reads_and_preserves_pricing(lab, monkeypatch):
     from dataclasses import replace
 
-    from studio_lab.contracts import Denied
+    from workflow_studio_server.contracts import Denied
+
     from studio_tests import sample_type
     from studio_tests.certified_support import offer
     from studio_tests.test_type_cases_api import release
@@ -267,7 +271,8 @@ def test_ticket_read_grant_controls_all_review_reads_and_preserves_pricing(lab, 
 
 
 def test_evidence_remains_readable_when_its_certified_type_is_withdrawn(lab, monkeypatch):
-    from studio_lab import type_packs
+    from workflow_studio_server import type_packs
+
     from studio_tests.test_type_cases_api import release
 
     ticket = release(lab)["id"]
@@ -286,7 +291,8 @@ def test_evidence_remains_readable_when_its_certified_type_is_withdrawn(lab, mon
 def test_type_submit_grant_is_checked_before_any_request_write(lab, monkeypatch):
     from dataclasses import replace
 
-    from studio_lab.contracts import Denied
+    from workflow_studio_server.contracts import Denied
+
     from studio_tests import sample_type
     from studio_tests.certified_support import offer
     from studio_tests.test_type_cases_api import release
@@ -351,7 +357,8 @@ def test_request_replay_precheck_rejects_a_key_used_for_different_raw_inputs(lab
 def test_type_creation_requires_the_pack_author_grant(lab, monkeypatch):
     from dataclasses import replace
 
-    from studio_lab.contracts import Denied
+    from workflow_studio_server.contracts import Denied
+
     from studio_tests import sample_type
     from studio_tests.certified_support import offer
     from studio_tests.test_type_cases_api import TYPE_PATH, WORKFLOW
@@ -372,7 +379,8 @@ def test_type_creation_requires_the_pack_author_grant(lab, monkeypatch):
 def test_type_detail_requires_the_pack_read_grant(lab, monkeypatch):
     from dataclasses import replace
 
-    from studio_lab.contracts import Denied
+    from workflow_studio_server.contracts import Denied
+
     from studio_tests import sample_type
     from studio_tests.certified_support import offer
     from studio_tests.test_type_cases_api import TYPE_PATH
@@ -389,8 +397,9 @@ def test_type_detail_requires_the_pack_read_grant(lab, monkeypatch):
 
 
 def test_validate_passes_offered_types_and_workspace_approved_rules(lab, monkeypatch):
-    from studio_lab import api
-    from studio_lab.fixtures import template
+    from workflow_studio_server import api
+    from workflow_studio_server.fixtures import template
+
     from studio_tests import sample_type
 
     arguments = {}
@@ -409,7 +418,8 @@ def test_validate_passes_offered_types_and_workspace_approved_rules(lab, monkeyp
 
 
 def test_case_routes_require_access_to_the_workflows_rule(lab):
-    from studio_lab import custom_logic
+    from workflow_studio_server import custom_logic
+
     from studio_tests import sample_type
     from studio_tests.test_type_cases_api import CASES, create, panel
 
@@ -437,7 +447,8 @@ def test_case_routes_require_access_to_the_workflows_rule(lab):
 def test_rehearsal_discards_results_if_draft_material_changes_under_the_same_revision(
     lab, monkeypatch
 ):
-    from studio_lab import type_cases
+    from workflow_studio_server import type_cases
+
     from studio_tests.test_type_cases_api import CASES, WORKFLOW, create, panel
 
     create(lab)
@@ -499,7 +510,7 @@ def test_uncertified_release_has_no_request_form(lab):
 
 
 def test_reserved_pricing_workflow_can_be_created_from_its_type_template(lab):
-    from studio_lab import type_packs
+    from workflow_studio_server import type_packs
 
     workflow_id = pricing_demo.WORKFLOW_ID
     body = {"id": workflow_id, "name": "Pricing review", "optional": []}

@@ -5,12 +5,12 @@ from copy import deepcopy
 import pytest
 from fastapi.testclient import TestClient
 from test_custom_logic_runtime import checked, identity, publish_rule, save_rule
+from workflow_studio_server import finance_domain
+from workflow_studio_server.api import create_app
+from workflow_studio_server.logic_engine import evaluate_definition
+from workflow_studio_server.runtime import Studio
 
 from examples.custom_logic.acr_rule import AMOUNTS, line_inputs, rule_definition
-from studio_lab import finance_domain
-from studio_lab.api import create_app
-from studio_lab.logic_engine import evaluate_definition
-from studio_lab.runtime import Studio
 
 
 def dossier_with(status, amounts):

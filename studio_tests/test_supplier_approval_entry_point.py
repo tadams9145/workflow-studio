@@ -5,14 +5,14 @@ import inspect
 from contextlib import ExitStack
 
 import pytest
-from eva_workflow_sdk import Client, StudioRequestError
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, StudioRequestError
+from workflow_studio_server import demo_identities
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
 from examples.supplier_approval import consumer
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import demo_identities
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 
 
 def test_supplier_entry_point_runs_with_demo_identities(tmp_path, forbid_network):

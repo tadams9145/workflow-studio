@@ -6,7 +6,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from eva_workflow_sdk import (
+from workflow_studio_sdk import (
     Client,
     Operation,
     ReleaseContract,

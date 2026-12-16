@@ -5,21 +5,21 @@ import json
 from copy import deepcopy
 
 import pytest
-from eva_workflow_sdk import (
+from fastapi.testclient import TestClient
+from workflow_studio_sdk import (
     ReleaseContract,
     __version__,
     check_consumer_lock,
     compare_releases,
     load_consumer_lock,
 )
-from eva_workflow_sdk.cli import main
-from eva_workflow_sdk.contracts import Binding, FieldSpec, Node, ValueSchema, Workflow, digest
-from eva_workflow_sdk.doctor import live_readiness
-from fastapi.testclient import TestClient
+from workflow_studio_sdk.cli import main
+from workflow_studio_sdk.contracts import Binding, FieldSpec, Node, ValueSchema, Workflow, digest
+from workflow_studio_sdk.doctor import live_readiness
+from workflow_studio_server.api import create_app
+from workflow_studio_server.fixtures import template
+from workflow_studio_server.runtime import Studio
 
-from studio_lab.api import create_app
-from studio_lab.fixtures import template
-from studio_lab.runtime import Studio
 from studio_tests.security_fixtures import publish_active
 
 REVIEWER = "synthetic-reviewer-access-code"
@@ -181,7 +181,7 @@ def test_lock_is_closed_exact_and_never_rewritten(tmp_path, capsys):
 
 
 def test_doctor_offline_never_opens_transport_and_live_is_explicit(monkeypatch, capsys):
-    from eva_workflow_sdk import cli
+    from workflow_studio_sdk import cli
 
     def unexpected(**_kwargs):
         pytest.fail("Offline doctor attempted a live check.")
@@ -195,7 +195,7 @@ def test_doctor_offline_never_opens_transport_and_live_is_explicit(monkeypatch, 
 
 
 def test_doctor_live_uses_session_reads_and_exact_digest(tmp_path, monkeypatch, capsys):
-    from eva_workflow_sdk import doctor
+    from workflow_studio_sdk import doctor
 
     studio = Studio(tmp_path / "test.sqlite")
     try:

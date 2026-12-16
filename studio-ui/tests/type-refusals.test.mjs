@@ -11,7 +11,7 @@ const {
     contents: `
       export * from "./src/type-refusals.ts";
       export { requestFailure } from "./src/type-request.ts";
-      export { responseError } from "../packages/eva-workflow-client/src/errors.ts";
+      export { responseError } from "../packages/workflow-studio-client/src/errors.ts";
     `,
     resolveDir: root,
     loader: "ts",

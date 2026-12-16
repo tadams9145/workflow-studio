@@ -1,13 +1,13 @@
 # Offline ACR business rehearsal
 
 This packaged Finance Desk 0.3.1 uses the separate immutable workflow
-`finance-acr-business-v1` and SDK/runtime 0.9.0. It includes generated Python and
+`finance-acr-business-v1` and SDK/runtime 1.0.0. It includes generated Python and
 TypeScript clients, installed offline dependencies, compiled UI, a fresh closed
-Studio seed, and SHA-256 manifests. Python 3.12 on the recorded macOS arm64 platform
+Studio seed, and SHA-256 manifests. Python 3.12 on the platform in `project-manifest.json`
 is required. No repository imports or registry downloads are required to run it.
 
 All policy, division, identity and routing values are fictional DEMO configuration.
-They are not approved Ecolab Finance rules. Springboard and SAP are disconnected.
+They are not approved Finance rules. Springboard and SAP are disconnected.
 Draft write-back remains unresolved and disabled; final SAP posting remains
 Springboard-owned. DSR is a separate future workflow.
 
@@ -15,6 +15,8 @@ Springboard-owned. DSR is a separate future workflow.
 
 Copy this complete project directory to your chosen location. Inspect port ownership
 with `lsof -nP -iTCP -sTCP:LISTEN`. From the project directory:
+
+The signed seed includes its audit journal. The launcher must use the same external store key provider as the build. Configure it through your approved local environment before starting Studio. Never bundle the key or copy a database without its matching journal.
 
 ```sh
 python3.12 bootstrap.py --environment .venv --workspace workspace

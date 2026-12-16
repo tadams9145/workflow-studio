@@ -6,8 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 INTERNAL = {
-    "eva-workflow-sdk": "packages/eva-workflow-sdk",
-    "eva-workflow-dev": "packages/eva-workflow-dev",
+    "workflow-studio-sdk": "packages/workflow-studio-sdk",
+    "workflow-studio-server": "packages/workflow-studio-server",
     "eva-finance-desk": "apps/finance-review-desk/backend",
 }
 
@@ -28,10 +28,10 @@ def check(root: Path = ROOT) -> None:
         require(
             (root / relative).resolve().is_relative_to(root.resolve()), "Source escapes checkout"
         )
-    sdk = tomllib.loads((root / INTERNAL["eva-workflow-sdk"] / "pyproject.toml").read_text())
+    sdk = tomllib.loads((root / INTERNAL["workflow-studio-sdk"] / "pyproject.toml").read_text())
     finance = tomllib.loads((root / INTERNAL["eva-finance-desk"] / "pyproject.toml").read_text())
     require(
-        f"eva-workflow-sdk=={sdk['project']['version']}" in finance["project"]["dependencies"],
+        f"workflow-studio-sdk=={sdk['project']['version']}" in finance["project"]["dependencies"],
         "Finance SDK pin does not match the local SDK",
     )
     lock = tomllib.loads((root / "uv.lock").read_text())
@@ -41,10 +41,10 @@ def check(root: Path = ROOT) -> None:
             locked.get(name, {}).get("source") == {"editable": relative},
             f"{name}: lock is missing a local editable source",
         )
-    template = root / "packages/eva-workflow-sdk/src/eva_workflow_sdk/templates/integration"
+    template = root / "packages/workflow-studio-sdk/src/workflow_studio_sdk/templates/integration"
     npm = json.loads((template / "typescript/package.json").read_text())
     require(
-        npm["dependencies"]["@eva/workflow-client"].startswith("file:"),
+        npm["dependencies"]["@workflow-studio/client"].startswith("file:"),
         "TypeScript consumer can resolve internal package from a registry",
     )
     requirements = (template / "python/requirements.txt").read_text().splitlines()

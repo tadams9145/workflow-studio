@@ -14,9 +14,54 @@
   justify-content: space-between;
   gap: 12px;
 }
+.pricing-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 4px;
+}
 .pricing-toolbar h2 {
-  margin: 0 0 4px;
-  font-size: 18px;
+  margin: 0;
+  font-size: var(--type-section-size);
+}
+/* The problems the last check placed on blocks, each one a way to its block. */
+.pricing-problems {
+  display: grid;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--chrome);
+}
+.pricing-problems p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--type-body-size);
+  font-weight: 500;
+}
+.pricing-problems p svg {
+  flex-shrink: 0;
+  color: var(--danger);
+}
+.pricing-problems ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pricing-problems button {
+  height: auto;
+  min-height: 2rem;
+  max-width: 100%;
+  justify-content: flex-start;
+  padding-block: 4px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .pricing-actions {
   display: flex;
@@ -50,6 +95,10 @@
     );
   gap: 12px;
 }
+.pricing-layout--list {
+  min-height: 0;
+  grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
+}
 .pricing-palette,
 .pricing-inspector {
   display: flex;
@@ -61,7 +110,7 @@
 .pricing-palette h3,
 .pricing-inspector h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--type-body-size);
 }
 .pricing-palette ul,
 .pricing-block-list,
@@ -82,10 +131,22 @@
 .pricing-palette p {
   margin: 4px 0 0;
 }
+/* The canvas keeps one height, set by the window: choosing a block lengthens its settings,
+   not the picture. Above it are only the Builder's own rows; the sidebar is beside it. */
 .pricing-flow {
-  min-height: 520px;
+  align-self: start;
+  height: clamp(26rem, calc(100svh - 12rem), 60rem);
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
+  background: var(--canvas);
+}
+/* The block in use is a selection, drawn like every other selected row. */
+.pricing-block-list button[aria-pressed="true"] {
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--selected-border);
+  color: var(--selected-ink);
+  font-weight: 500;
 }
 .pricing-empty {
   position: absolute;
@@ -100,13 +161,6 @@
 }
 .pricing-block {
   max-width: 260px;
-}
-.pricing-block-issues {
-  margin: 6px 0 0;
-  padding-left: 16px;
-  color: var(--danger);
-  font-size: 12px;
-  overflow-wrap: anywhere;
 }
 .pricing-settings {
   display: flex;
@@ -126,17 +180,11 @@
 }
 .pricing-fieldset legend {
   padding: 0 4px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--type-body-size);
+  font-weight: 500;
 }
 .pricing-select {
   width: 100%;
-  min-height: 36px;
-  border: 1px solid var(--input-border);
-  border-radius: var(--radius-control);
-  background: var(--surface);
-  color: var(--foreground);
-  padding: 0 8px;
 }
 .pricing-connections li {
   display: flex;
@@ -149,6 +197,6 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .pricing-flow {
-    min-height: 420px;
+    height: 26rem;
   }
 }

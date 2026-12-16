@@ -4,12 +4,11 @@ import json
 from copy import deepcopy
 
 import pytest
-from eva_workflow_sdk.contracts import Workflow, digest
 from fastapi.testclient import TestClient
-
-from studio_lab import logic_engine
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
+from workflow_studio_sdk.contracts import Workflow, digest
+from workflow_studio_server import logic_engine
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
 
 class Interrupted(BaseException):
@@ -42,8 +41,8 @@ def support(target=60):
         "id": "support-target",
         "label": "Support target",
         "description": "Fictional first-response policy.",
-        "language": "eva.logic/1",
-        "evaluator": "eva.eval/1",
+        "language": "workflow-studio.logic/1",
+        "evaluator": "workflow-studio.eval/1",
         "profile": "bounded/1",
         "inputs": [{"name": "backlog", "type": "integer"}],
         "output_fields": [{"name": "deadline", "type": "integer"}],
@@ -195,7 +194,7 @@ def save_workflow(client, workflow, revision=0):
 def publish_workflow(client, name, revision=1):
     response = client.post(f"/api/workflows/{name}/publish", json={"revision": revision})
     if response.status_code == 200:
-        from eva_workflow_sdk import Client
+        from workflow_studio_sdk import Client
 
         from studio_tests.security_fixtures import activate_fixture
 
@@ -286,9 +285,18 @@ def test_private_review_shared_v1_adoption_then_only_intake_v2(studio):
 
         run = submit(author, release, {"backlog": 19}, "private-support-unseen")
         assert studio.work_next()
-        paused = read(observer, run)
+        # Request content goes to a reviewer and the submitter, never a read-only observer
+        # (ID-14). The observer still opens the run without its content.
+        withheld = observer.get(f"/api/runs/{run['id']}")
+        assert (withheld.status_code, withheld.json()["code"]) == (403, "content_not_permitted")
+        assert checked(observer.get(f"/api/runs/{run['id']}/outline"))["status"] == (
+            "awaiting_review"
+        )
+        paused = read(reviewer, run)
         assert paused["status"] == "awaiting_review"
-        assert evidence(observer, paused)["logic"]["explanation"]["selected_row"] == "expedite"
+        receipt = f"/api/runs/{run['id']}/evidence/{paused['receipts']['calculate']}"
+        assert observer.get(receipt).json()["code"] == "content_not_permitted"
+        assert evidence(reviewer, paused)["logic"]["explanation"]["selected_row"] == "expedite"
         approval = paused["approval"]
         review_url = f"/api/reviews/{approval['review_id']}/decisions"
         decision = {
@@ -300,7 +308,8 @@ def test_private_review_shared_v1_adoption_then_only_intake_v2(studio):
         assert author.post(review_url, json=decision).status_code == 403
         checked(reviewer.post(review_url, json=decision))
         assert studio.work_next()
-        completed = read(observer, run)
+        assert observer.get(f"/api/runs/{run['id']}").status_code == 403
+        completed = read(author, run)
         assert completed["result"]["fields"] == {"deadline": 60}
         assert completed["result"]["review"] == "approved"
 
@@ -351,9 +360,11 @@ def test_private_review_shared_v1_adoption_then_only_intake_v2(studio):
         redirect = submit(author, reassignment, {"backlog": 12}, "support-v1-unseen")
         assert studio.work_next()
         assert studio.work_next()
-        assert evidence(observer, read(observer, intake))["payload"] == {"deadline": 45}
-        assert read(observer, redirect)["result"]["fields"] == {"deadline": 60}
-        assert read(observer, run)["result"] == completed["result"]
+        assert evidence(author, read(author, intake))["payload"] == {"deadline": 45}
+        assert read(author, redirect)["result"]["fields"] == {"deadline": 60}
+        assert read(reviewer, run)["result"] == completed["result"]
+        for other in (intake, redirect, run):
+            assert observer.get(f"/api/runs/{other['id']}").status_code == 403
 
         identity(app, observer, "observer", "other")
         assert checked(observer.get(path + "/versions")) == []
@@ -533,7 +544,7 @@ def test_retired_evaluator_blocks_new_execution_but_preserves_review(studio, mon
         assert studio.work_next()
         paused = read(author, run)
         receipt = evidence(author, paused)
-        monkeypatch.setattr(logic_engine, "EVALUATOR", "eva.eval/2")
+        monkeypatch.setattr(logic_engine, "EVALUATOR", "workflow-studio.eval/2")
         assert evidence(author, paused) == receipt
         approval = paused["approval"]
         decision = {
@@ -552,309 +563,6 @@ def test_retired_evaluator_blocks_new_execution_but_preserves_review(studio, mon
             evidence(author, read(author, uncomputed))["logic"]["error"]["code"]
             == "unsupported_evaluator"
         )
-
-
-def create_parent(child, workflow_id="parent"):
-    return {
-        "id": workflow_id,
-        "name": "Parent workflow",
-        "schema_version": 4,
-        "inputs": [{"name": "backlog", "type": "integer"}],
-        "example_input": {"backlog": 11},
-        "nodes": [
-            {
-                "id": "call",
-                "kind": "subworkflow",
-                "label": "Call support",
-                "child": {"release_id": child["id"], "release_digest": child["digest"]},
-                "bindings": {"backlog": {"source": "input", "field": "backlog"}},
-            },
-            {
-                "id": "output",
-                "kind": "publish",
-                "label": "Save final",
-                "bindings": {"deadline": {"source": "call", "field": "deadline"}},
-            },
-        ],
-        "edges": [{"source": "call", "target": "output"}],
-        "logic_definitions": {},
-        "child_releases": {child["digest"]: child},
-    }
-
-
-@pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_child_run_has_independent_review_and_survives_parent_restart(tmp_path, decision):
-    path = tmp_path / "children.sqlite"
-    service = Studio(path)
-    app = create_app(service)
-    with TestClient(app) as client:
-        identity(app, client)
-        saved = checked(save_rule(client, support(), workflow=None))
-        frozen = checked(publish_rule(client, saved))
-        checked(save_workflow(client, create_workflow(frozen, review=True)))
-        child = checked(publish_workflow(client, "intake"))
-        checked(save_workflow(client, create_parent(child)))
-        parent = checked(publish_workflow(client, "parent"))
-        parent_run = submit(client, parent, {"backlog": 11}, "parent-with-child")
-        assert service.work_next()
-        pointer_path = f"/api/runs/{parent_run['id']}/children"
-        pointers = checked(client.get(pointer_path))
-        assert len(pointers) == 1
-        pointer = pointers[0]
-        assert pointer["status"] == "queued"
-        assert pointer["run_id"] != parent_run["id"]
-        assert pointer["release_digest"] == child["digest"]
-    service.close()
-
-    service = Studio(path)
-    try:
-        app = create_app(service)
-        with TestClient(app) as client, TestClient(app) as reviewer:
-            identity(app, client)
-            identity(app, reviewer, "reviewer")
-            assert service.work_next()
-            waiting = checked(client.get(pointer_path))[0]
-            assert waiting["run_id"] == pointer["run_id"]
-            assert waiting["status"] == "awaiting_review"
-            assert read(client, parent_run)["status"] == "recovering"
-            assert service.work_next() is False
-            child_run = read(reviewer, {"id": pointer["run_id"]})
-            approval = child_run["approval"]
-            checked(
-                reviewer.post(
-                    f"/api/reviews/{approval['review_id']}/decisions",
-                    json={
-                        "decision": decision,
-                        "packet_digest": approval["packet_digest"],
-                        "reason": "Checked the child's independent proposal.",
-                        "idempotency_key": "child-review",
-                    },
-                )
-            )
-            assert service.work_next()
-            assert service.work_next()
-            completed = read(client, parent_run)
-            if decision == "approve":
-                assert completed["result"]["fields"] == {"deadline": 60}
-                receipt_id = completed["receipts"]["call"]
-                receipt = checked(client.get(f"/api/runs/{parent_run['id']}/evidence/{receipt_id}"))
-                assert receipt["child"]["run_id"] == pointer["run_id"]
-                assert receipt["child"]["release_digest"] == child["digest"]
-            else:
-                assert completed["result"] is None
-                assert completed["reason"]["code"] == "child_rejected"
-            assert (
-                submit(client, parent, {"backlog": 11}, "parent-with-child")["id"]
-                == parent_run["id"]
-            )
-            assert len(checked(client.get(pointer_path))) == 1
-    finally:
-        service.close()
-
-
-def create_extension_workflow(extension):
-    pin = {"id": extension["id"], "version": extension["version"], "digest": digest(extension)}
-    mapping = {
-        item["name"]: {"source": "input", "field": item["name"]} for item in extension["inputs"]
-    }
-    return {
-        "id": "extension-flow",
-        "name": "Local extension workflow",
-        "schema_version": 4,
-        "inputs": extension["inputs"],
-        "example_input": {
-            item["name"]: 2 if item.get("type") == "integer" else "synthetic"
-            for item in extension["inputs"]
-        },
-        "nodes": [
-            {
-                "id": "call",
-                "kind": "extension",
-                "label": "Run local extension",
-                "extension": pin,
-                "bindings": mapping,
-            },
-            {
-                "id": "output",
-                "kind": "publish",
-                "label": "Save outcome",
-                "bindings": {
-                    item["name"]: {"source": "call", "field": item["name"]}
-                    for item in extension["outputs"]
-                },
-            },
-        ],
-        "edges": [{"source": "call", "target": "output"}],
-        "logic_definitions": {},
-        "extensions": {pin["digest"]: extension},
-    }
-
-
-@pytest.mark.parametrize("stage, recorded", [("before_dispatch", False), ("after_dispatch", True)])
-def test_synthetic_write_reconciles_original_intent_without_replaying(
-    tmp_path, monkeypatch, stage, recorded
-):
-    from studio_lab import logic_extensions
-
-    path = tmp_path / "effect.sqlite"
-    service = Studio(path)
-    with TestClient(create_app(service)) as client:
-        identity(client.app, client)
-        declaration = next(
-            x for x in logic_extensions.catalog() if x["kind"] == "synthetic_service"
-        )
-        checked(save_workflow(client, create_extension_workflow(declaration)))
-        release = checked(publish_workflow(client, "extension-flow"))
-        run = submit(client, release, {"value": "SYNTHETIC-ORDER"}, "ledger-original-key")
-
-    def boundary(point, _run, node=""):
-        if point == stage and node == "call":
-            raise Interrupted()
-
-    service._boundary = boundary
-    with pytest.raises(Interrupted):
-        service.work_next()
-    service.close()
-
-    service = Studio(path)
-    try:
-        original_intent = service.get("run", run["id"], "lab")["_service_intents"]["call"]["key"]
-        assert len(service.items("synthetic_ledger", "lab")) == int(recorded)
-        assert service.work_next() is False
-        monkeypatch.setattr(
-            logic_extensions,
-            "dispatch_synthetic",
-            lambda *_: pytest.fail("Reconciliation must not dispatch."),
-        )
-        with TestClient(create_app(service)) as client:
-            identity(client.app, client, "observer")
-            route = f"/api/logic/runs/{run['id']}/reconcile"
-            assert client.get(route, params={"node_id": "call"}).status_code == 403
-            identity(client.app, client)
-            blocked = read(client, run)
-            assert blocked["status"] == "blocked" and blocked["reason"]["code"] == "outcome_unknown"
-            before = service.db.total_changes
-            inspected = checked(client.get(route, params={"node_id": "call"}))
-            assert inspected["intent_key"] == original_intent
-            assert inspected["status"] == ("confirmed" if recorded else "unconfirmed")
-            assert service.db.total_changes == before
-            assert checked(client.post(route, json={"node_id": "call"})) == inspected
-            assert checked(client.post(route, json={"node_id": "call"})) == inspected
-            if recorded:
-                assert service.work_next()
-                finished = read(client, run)
-                assert finished["status"] == "completed"
-                receipt = checked(
-                    client.get(f"/api/runs/{run['id']}/evidence/{finished['receipts']['call']}")
-                )
-                assert receipt["extension"]["reconciled"] is True
-                assert receipt["extension"]["intent_key"] == original_intent
-                assert (
-                    finished["result"]["fields"]
-                    == service.items("synthetic_ledger", "lab")[0]["result"]
-                )
-            else:
-                assert service.work_next() is False
-                assert read(client, run)["status"] == "blocked"
-            assert (
-                submit(client, release, {"value": "SYNTHETIC-ORDER"}, "ledger-original-key")["id"]
-                == run["id"]
-            )
-            assert len(service.items("synthetic_ledger", "lab")) == int(recorded)
-    finally:
-        service.close()
-
-
-def test_bounded_wasm_checkpoint_is_pure_and_history_never_calls_helper(tmp_path, monkeypatch):
-    from studio_lab import logic_extensions
-
-    path = tmp_path / "wasm.sqlite"
-    service = Studio(path)
-    with TestClient(create_app(service)) as client:
-        identity(client.app, client)
-        declaration = next(x for x in logic_extensions.catalog() if x["kind"] == "wasm_i32")
-        workflow = create_extension_workflow(declaration)
-        checked(save_workflow(client, workflow))
-        release = checked(publish_workflow(client, "extension-flow"))
-        run = submit(client, release, workflow["example_input"], "bounded-arithmetic")
-    output_name = declaration["outputs"][0]["name"]
-    calls = []
-
-    def execute(extension, values):
-        calls.append((digest(extension), digest(values)))
-        return {output_name: sum(values.values())}
-
-    monkeypatch.setattr(logic_extensions, "execute_pure", execute)
-
-    def boundary(point, _run, node=""):
-        if point == "after_dispatch" and node == "call":
-            raise Interrupted()
-
-    service._boundary = boundary
-    with pytest.raises(Interrupted):
-        service.work_next()
-    assert service.get("run", run["id"], "lab")["_execution"]["phase"] == "evaluating"
-    service.close()
-    service = Studio(path)
-    try:
-        assert service.work_next()
-        assert len(calls) == 2 and calls[0] == calls[1]
-        monkeypatch.setattr(
-            logic_extensions,
-            "execute_pure",
-            lambda *_: pytest.fail("Historical extension evidence is read-only."),
-        )
-        result = service.view("lab", run["id"])
-        assert result["result"]["fields"] == {output_name: 4}
-        receipt = service.receipt("lab", run["id"], result["receipts"]["call"])
-        assert receipt["extension"]["kind"] == "wasm_i32"
-        assert "intent_key" not in receipt["extension"]
-    finally:
-        service.close()
-
-
-def test_child_admission_lost_ack_reuses_durable_child_identity(tmp_path):
-    path = tmp_path / "lost-child.sqlite"
-    service = Studio(path)
-    with TestClient(create_app(service)) as client:
-        identity(client.app, client)
-        saved = checked(save_rule(client, support(), workflow=None))
-        frozen = checked(publish_rule(client, saved))
-        checked(save_workflow(client, create_workflow(frozen)))
-        child = checked(publish_workflow(client, "intake"))
-        checked(save_workflow(client, create_parent(child)))
-        parent = checked(publish_workflow(client, "parent"))
-        run = submit(client, parent, {"backlog": 11}, "parent-lost-child-ack")
-
-    def boundary(stage, _run, _node=""):
-        if stage == "child_admitted":
-            raise Interrupted()
-
-    service._boundary = boundary
-    with pytest.raises(Interrupted):
-        service.work_next()
-    original_child = next(
-        existing for existing in service.items("run", "lab") if existing.get("_parent")
-    )
-    assert (
-        service.get("run", run["id"], "lab")["_child_intents"]["call"]["child_release_id"]
-        == child["id"]
-    )
-    service.close()
-    service = Studio(path)
-    try:
-        assert all(service.work_next() for _ in range(3))
-        before = service.db.total_changes
-        with TestClient(create_app(service)) as client:
-            identity(client.app, client)
-            result = read(client, run)
-            assert result["result"]["fields"] == {"deadline": 60}
-            pointers = checked(client.get(f"/api/runs/{run['id']}/children"))
-            assert pointers[0]["run_id"] == original_child["id"]
-        assert service.db.total_changes == before
-        assert len(service.items("run", "lab")) == 2
-    finally:
-        service.close()
 
 
 def test_transitive_ai_draft_remains_annotation_and_cannot_enter_review(studio):
@@ -920,83 +628,8 @@ def test_transitive_ai_draft_remains_annotation_and_cannot_enter_review(studio):
         assert publish_workflow(client, "intake", revision=2).status_code == 422
 
 
-@pytest.mark.parametrize("acknowledgeable", [True, False])
-def test_nested_parents_wait_for_reconcilable_child_outcome(studio, monkeypatch, acknowledgeable):
-    from studio_lab import logic_extensions
-
-    app = create_app(studio)
-    with TestClient(app) as author:
-        identity(app, author)
-        declaration = next(
-            item for item in logic_extensions.catalog() if item["kind"] == "synthetic_service"
-        )
-        checked(save_workflow(author, create_extension_workflow(declaration)))
-        child = checked(publish_workflow(author, "extension-flow"))
-
-        def forward(pinned, workflow):
-            spec = create_parent(pinned, workflow)
-            values = {"value": "SYNTHETIC-TRANSFER"}
-            spec["inputs"] = [{"name": "value"}]
-            spec["example_input"] = values
-            spec["nodes"][0]["bindings"] = {"value": {"source": "input", "field": "value"}}
-            if pinned["workflow_id"] == "extension-flow":
-                spec["nodes"][1]["bindings"] = {
-                    "confirmation": {"source": "call", "field": "confirmation"},
-                }
-            return spec
-
-        middle_spec = forward(child, "middle")
-        checked(save_workflow(author, middle_spec))
-        middle = checked(publish_workflow(author, "middle"))
-        outer = forward(middle, "outer")
-        outer["nodes"][1]["bindings"] = {
-            "confirmation": {"source": "call", "field": "confirmation"}
-        }
-        checked(save_workflow(author, outer))
-        parent = checked(publish_workflow(author, "outer"))
-        root = submit(author, parent, outer["example_input"], "outer-intent")
-        assert studio.work_next()
-        middle_run = checked(author.get(f"/api/runs/{root['id']}/children"))[0]
-        assert studio.work_next()
-        leaf = checked(author.get(f"/api/runs/{middle_run['run_id']}/children"))[0]
-
-        original = logic_extensions.dispatch_synthetic
-        writes = []
-
-        def lost_ack(*args):
-            writes.append(args[-1])
-            if acknowledgeable:
-                original(*args)
-            raise RuntimeError("synthetic unresolved acknowledgement")
-
-        monkeypatch.setattr(logic_extensions, "dispatch_synthetic", lost_ack)
-        assert studio.work_next()
-        leaf_run = {"id": leaf["run_id"]}
-        assert read(author, leaf_run)["reason"]["code"] == "outcome_unknown"
-        if acknowledgeable:
-            assert studio.work_next() is False
-            assert read(author, root)["status"] == "recovering"
-            assert read(author, {"id": middle_run["run_id"]})["status"] == "recovering"
-            reconciliation = f"/api/logic/runs/{leaf['run_id']}/reconcile"
-            assert (
-                checked(author.post(reconciliation, json={"node_id": "call"}))["status"]
-                == "confirmed"
-            )
-            assert all(studio.work_next() for _ in range(3))
-            assert (
-                read(author, root)["result"]["fields"]
-                == studio.items("synthetic_ledger", "lab")[0]["result"]
-            )
-        else:
-            assert all(studio.work_next() for _ in range(2))
-            assert read(author, root)["reason"]["code"] == "child_blocked"
-        assert len(writes) == 1
-        assert len(studio.items("run", "lab")) == 3
-        assert len(studio.items("synthetic_ledger", "lab")) == int(acknowledgeable)
-
-
 def test_import_preserves_case_expectations_across_pinned_versions(studio):
-    from eva_workflow_sdk.bundles import WorkflowBundle
+    from workflow_studio_sdk.bundles import WorkflowBundle
 
     v1 = support()
     v2 = support(45)
@@ -1069,7 +702,7 @@ def test_import_preserves_case_expectations_across_pinned_versions(studio):
         }
 
 
-def test_another_author_cannot_replace_workflow_with_private_nested_child(studio):
+def test_another_author_cannot_replace_another_authors_workflow(studio):
     app = create_app(studio)
     studio.put(
         "principal",
@@ -1083,10 +716,8 @@ def test_another_author_cannot_replace_workflow_with_private_nested_child(studio
         saved = checked(save_rule(owner, support()))
         frozen = checked(publish_rule(owner, saved))
         checked(save_workflow(owner, create_workflow(frozen)))
-        child = checked(publish_workflow(owner, "intake"))
-        checked(save_workflow(owner, create_parent(child)))
         replacement = {
-            "id": "parent",
+            "id": "intake",
             "name": "Different workflow",
             "schema_version": 4,
             "inputs": [{"name": "value"}],
@@ -1106,17 +737,20 @@ def test_another_author_cannot_replace_workflow_with_private_nested_child(studio
         legacy = {key: value for key, value in replacement.items() if key != "logic_definitions"}
         legacy["schema_version"] = 1
         assert (
-            other.put("/api/workflows/parent", json={"revision": 1, "spec": legacy}).status_code
+            other.put("/api/workflows/intake", json={"revision": 1, "spec": legacy}).status_code
             == 403
         )
-        saved_parent = checked(owner.get("/api/workflows/parent"))
+        saved_parent = checked(owner.get("/api/workflows/intake"))
         assert saved_parent["revision"] == 1
-        assert child["digest"] in saved_parent["spec"]["child_releases"]
+        assert saved_parent["spec"]["name"] != replacement["name"]
 
 
-def test_assistance_compare_keeps_near_limit_definition_and_large_batch_separate(studio):
-    from eva_workflow_sdk.contracts import encoded
+def test_assistance_compare_keeps_near_limit_definition_and_large_batch_separate(
+    studio, monkeypatch
+):
+    from workflow_studio_sdk.contracts import encoded
 
+    monkeypatch.setenv("STUDIO_LIMIT_REQUEST_BODY_BYTES", str(2 * 1024 * 1024))
     definition = support()
     definition["inputs"].append(
         {"name": "padding", "type": "array", "items": {"type": "string"}, "required": False}

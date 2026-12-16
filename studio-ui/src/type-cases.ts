@@ -1,4 +1,5 @@
 import type { PricingSummary } from "./PricingCases";
+import { formInputValue } from "./type-request";
 import type {
   CaseAction,
   CaseOutcome,
@@ -136,12 +137,23 @@ const stated = (values: Record<string, string>) =>
   Object.fromEntries(Object.entries(trimmed(values)).filter(([, value]) => value));
 
 /** The body of a rehearsal: each case with only the request it has, its values trimmed. */
-export function casesBody(revision: number, cases: readonly TypeCase[]) {
+export function casesBody(
+  revision: number,
+  cases: readonly TypeCase[],
+  fields: readonly FormField[] = [],
+) {
+  const kinds = new Map(fields.map((field) => [field.name, field.kind]));
   return {
     revision,
     cases: cases.map(({ name, form, inputs, action, expected_outcome, expected }) =>
       form
-        ? { name, form: trimmed(form), action, expected_outcome, expected: stated(expected) }
+        ? {
+            name,
+            form: Object.fromEntries(Object.entries(form).map(([field, value]) => [
+              field, formInputValue(value, kinds.get(field)),
+            ])),
+            action, expected_outcome, expected: stated(expected),
+          }
         : { name, inputs, action, expected_outcome, expected: stated(expected) },
     ),
   };
@@ -239,11 +251,12 @@ export function runCases(
   workflowId: string,
   revision: number,
   cases: readonly TypeCase[],
+  fields?: readonly FormField[],
 ) {
   return api<TypeCaseState>(
     `${casesPath(workflowId)}/test`,
     "POST",
-    casesBody(revision, cases),
+    casesBody(revision, cases, fields),
   );
 }
 

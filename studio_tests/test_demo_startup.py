@@ -2,10 +2,9 @@
 
 import sys
 
-from eva_workflow_sdk.contracts import digest
-
-from studio_lab import demo_identities, pricing_demo, server
-from studio_lab.runtime import Studio
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_server import demo_identities, pricing_demo, server
+from workflow_studio_server.runtime import Studio
 
 
 def test_demo_flag_seeds_parts_only(tmp_path, monkeypatch):
@@ -36,9 +35,19 @@ def test_unknown_adapter_is_refused_before_the_listener_starts(tmp_path, monkeyp
     import pytest
 
     (tmp_path / "index.html").write_text("Workflow Studio")
-    monkeypatch.setenv("STUDIO_MODEL_ADAPTER", "unknown-setting")
+    monkeypatch.setenv("BROKER_MODEL_ADAPTER", "unknown-setting")
     monkeypatch.setattr(server, "ThreadingHTTPServer", lambda *a, **kw: pytest.fail("listener"))
-    with pytest.raises(server.DevServerError, match="Unknown model adapter"):
+    with pytest.raises(server.DevServerError, match="BROKER_MODEL_ADAPTER"):
+        server.run_server(8787, tmp_path, None)
+
+
+def test_the_reserved_adapter_is_refused_before_the_listener_starts(tmp_path, monkeypatch):
+    import pytest
+
+    (tmp_path / "index.html").write_text("Workflow Studio")
+    monkeypatch.setenv("BROKER_MODEL_ADAPTER", "azure")
+    monkeypatch.setattr(server, "ThreadingHTTPServer", lambda *a, **kw: pytest.fail("listener"))
+    with pytest.raises(server.DevServerError, match="reserved"):
         server.run_server(8787, tmp_path, None)
 
 
@@ -88,7 +97,8 @@ def test_a_seed_that_fails_part_way_leaves_no_workspace_behind(tmp_path, monkeyp
 
 
 def test_the_demo_installs_every_offered_type_with_two_different_people(tmp_path, monkeypatch):
-    from studio_lab import custom_logic
+    from workflow_studio_server import custom_logic
+
     from studio_tests import sample_type
     from studio_tests.certified_support import offer
 
@@ -113,7 +123,7 @@ def test_the_demo_installs_every_offered_type_with_two_different_people(tmp_path
 
 
 def pricing_packs():
-    from studio_lab import type_packs
+    from workflow_studio_server import type_packs
 
     return [pack for pack in type_packs.packs() if pack.descriptor.id == "pricing-review"]
 
@@ -121,9 +131,9 @@ def pricing_packs():
 def test_the_sdk_offers_every_starter_folder_that_holds_a_bundle():
     from importlib.resources import files
 
-    from eva_workflow_sdk import starter
+    from workflow_studio_sdk import starter
 
-    root = files("eva_workflow_sdk").joinpath("templates")
+    root = files("workflow_studio_sdk").joinpath("templates")
     with_bundle = sorted(
         folder.name
         for folder in root.iterdir()
@@ -137,7 +147,8 @@ def test_the_sdk_offers_every_starter_folder_that_holds_a_bundle():
 def test_a_type_the_seeded_roles_may_not_install_is_left_uninstalled_and_the_rest_installed(
     tmp_path, monkeypatch
 ):
-    from studio_lab import custom_logic
+    from workflow_studio_server import custom_logic
+
     from studio_tests import sample_type
     from studio_tests.certified_support import offer
 

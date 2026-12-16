@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from studio_lab import type_packs
-from studio_lab.runtime import Studio
+from workflow_studio_server import type_packs
+from workflow_studio_server.runtime import Studio
 
 INPUTS: dict[str, Any] = {"age_minutes": 10, "severity": "normal", "contract_tier": "standard"}
 

@@ -4,11 +4,11 @@ import json
 from typing import Any
 
 import pytest
-from eva_workflow_sdk import ReleaseContract, WorkflowBundle, compare_releases, compare_workflows
-from eva_workflow_sdk.certified_types import CertifiedType
-from eva_workflow_sdk.cli import main as cli
-from eva_workflow_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest
-from eva_workflow_sdk.workflow_diff import format_workflow_diff
+from workflow_studio_sdk import ReleaseContract, WorkflowBundle, compare_releases, compare_workflows
+from workflow_studio_sdk.certified_types import CertifiedType
+from workflow_studio_sdk.cli import main as cli
+from workflow_studio_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest
+from workflow_studio_sdk.workflow_diff import format_workflow_diff
 
 from studio_tests import sample_type
 

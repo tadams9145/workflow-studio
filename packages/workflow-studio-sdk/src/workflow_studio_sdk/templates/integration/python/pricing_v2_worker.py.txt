@@ -1,0 +1,133 @@
+"""Submit one source request ID and consume only its approved, pinned result."""
+
+import argparse
+import json
+import re
+import sqlite3
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import TextIO
+
+from workflow_studio_sdk import Client, StudioRequestError, StudioWaitTimeout
+from workflow_studio_sdk.pricing_result import validate_approved_result
+from store import Store
+from workflow import bind, manifest, release_contract_json
+
+_EVENT_ACTIONS = ()
+
+
+def execute(workflow, store: Store, action: str, key: str, inputs=None, *, event=None, **options):
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", key):
+        raise ValueError("Use a valid pricing request key of 1 to 128 characters.")
+    if action == "submit":
+        row, dispatch = store.claim(key, workflow.validate_inputs(inputs), event)
+    else:
+        row, dispatch = store.read(key), False
+        if row is None:
+            raise ValueError("No intent for that request key.")
+    saved = workflow.validate_inputs(json.loads(row["inputs"]))
+    request_id = saved["request_id"]
+    response = {"request_key": key, "effect_recorded": False}
+    if store.abandoned(key):
+        return {**response, "state": "abandoned"}
+    unknown = {**response, "state": "unknown"}
+    verified = reference = store.verified_reference(key)
+    sending = recovery = False
+    try:
+        if action == "give-up" and reference is None:
+            status = workflow.give_up_request(key)
+            if status == {"state": "abandoned"}:
+                store.abandon(key)
+                return {**response, "state": "abandoned"}
+            if status == {"state": "unrecorded"}:
+                return unknown
+            reference = status["reference"]
+        elif reference is not None and action not in ("recover", "replay"):
+            handle = workflow.reopen(reference, request_id)
+            status = handle.status()
+        else:
+            # Only an explicit replay may resend an uncertain intent. A repeat submit
+            # may retry a definite pre-send failure once, after an unrecorded lookup.
+            if not dispatch:
+                handle = workflow.recover(key, request_id)
+                if handle is None:
+                    if (
+                        action not in ("submit", "replay")
+                        or store.reference(key) is not None
+                        or row["run_id"] is not None
+                    ):
+                        return unknown
+                    recovery = not store.take_unsent(key)
+                    if recovery and action != "replay":
+                        return unknown
+                    dispatch = True
+            if dispatch:
+                sending = True
+                ack = workflow.submit(saved, request_key=key, recovery=recovery)
+                sending = False
+                # A valid-looking POST reply could name another resubmission of the
+                # same source on this pin. Only the by-key read binds the reference.
+                handle = workflow.recover(key, request_id)
+                if handle is None:
+                    return unknown
+                if handle.reference != ack.reference:
+                    raise StudioRequestError(
+                        "The acknowledgement differs from the recorded request.",
+                        code="pricing_request_mismatch",
+                        outcome="unknown",
+                        request_key=key,
+                    )
+            reference = handle.reference
+            status = handle.status()
+    except StudioWaitTimeout:
+        return {**response, "state": "waiting", "reference": reference}
+    except StudioRequestError as error:
+        if error.code == "request_abandoned" and reference is None:
+            store.abandon(key)
+            return {**response, "state": "abandoned"}
+        if error.code.endswith("_mismatch"):
+            raise
+        if sending and not recovery and error.outcome == "not_sent":
+            store.mark_unsent(key)
+            raise
+        if error.outcome == "unknown" or (verified is None and (not sending or recovery)):
+            return unknown
+        raise
+
+    if (
+        type(reference) is not str
+        or status.get("reference") != reference
+        or not re.fullmatch(r"adm-[a-f0-9]{32}", reference)
+        or status.get("request_id") != request_id
+        or any(
+            status.get(k) != manifest[k] for k in ("workflow_id", "release_id", "release_digest")
+        )
+    ):
+        raise ValueError("The admission belongs to a different request or release.")
+    response["reference"] = reference
+    if status["state"] in ("being_admitted", "refused"):
+        store.admit(key, status)
+        if status["state"] == "refused":
+            response["code"] = status["code"]
+        return {**response, "state": status["state"]}
+    run_id = status.get("run_id")
+    if (
+        status["state"] != "admitted"
+        or type(run_id) is not str
+        or not re.fullmatch(r"pr2-[a-f0-9]{32}", run_id)
+        or type(status.get("run_status")) is not str
+    ):
+        raise ValueError("Invalid pricing admission.")
+    store.admit(key, status)
+    state = status["run_status"]
+    if action == "consume" and state == "approved":
+        result = handle.result()
+        checked = validate_approved_result(
+            result,
+            request_id=request_id,
+            resubmission=status.get("resubmission"),
+            packet_digest=status.get("packet_digest"),
+        )
+        response["effect_recorded"] = store.record_effect(run_id, checked)
+    return {**response, "state": state, "run_id": run_id}

@@ -1,9 +1,8 @@
 """ST-05, ported from review sandbox/02/t1_studio_authz.py session checks."""
 
 from fastapi.testclient import TestClient
-
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
 CODE = "explicit-synthetic-author-code"
 

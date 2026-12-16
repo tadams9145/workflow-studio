@@ -4,15 +4,15 @@ import argparse
 import hashlib
 import json
 import platform
+import secrets
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import tomllib
+from contextlib import ExitStack
 from pathlib import Path
-
-from sdk05_package_check import copy_dependencies, wheel_requirements
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,6 +26,12 @@ def main() -> None:
         "--business", action="store_true", help="Build separate expanded ACR workspace"
     )
     args = parser.parse_args()
+    sys.path.insert(0, str(ROOT))
+    from workflow_studio_server.type_packs import check_or_exit
+
+    check_or_exit()
+    from sdk05_package_check import copy_dependencies, wheel_requirements
+
     sdk = args.sdk_artifacts.resolve()
     frontend = args.frontend_directory.resolve()
     output = args.output.resolve()
@@ -33,12 +39,12 @@ def main() -> None:
         parser.error("Choose a new output directory; previous artifacts are preserved.")
     if not (frontend / "index.html").is_file() or any(p.is_symlink() for p in frontend.rglob("*")):
         parser.error("Supply a completed isolated frontend build without symlinks.")
-    sdk_version = tomllib.loads((ROOT / "packages/eva-workflow-sdk/pyproject.toml").read_text())[
+    sdk_version = tomllib.loads((ROOT / "packages/workflow-studio-sdk/pyproject.toml").read_text())[
         "project"
     ]["version"]
     wheels = [
         sdk / f"{name}-{sdk_version}-py3-none-any.whl"
-        for name in ("eva_workflow_sdk", "eva_workflow_dev")
+        for name in ("workflow_studio_sdk", "workflow_studio_server")
     ]
     if not all(p.is_file() for p in wheels):
         parser.error("Supply matching SDK and developer runtime local wheels.")
@@ -59,7 +65,7 @@ def main() -> None:
     )
     if not args.business:
         shutil.copyfile(app / "LAUNCHER.md", project / "LAUNCHER.md")
-    shutil.copytree(ROOT / "docs/finance-rehearsal", project / "rehearsal")
+    shutil.copytree(app / "rehearsal", project / "rehearsal")
     for name in (
         ()
         if args.business
@@ -81,7 +87,7 @@ def main() -> None:
     wheelhouse.mkdir()
     for path in wheels:
         shutil.copyfile(path, wheelhouse / path.name)
-    typescript_archive = sdk / f"eva-workflow-client-{sdk_version}.tgz"
+    typescript_archive = sdk / f"workflow-studio-client-{sdk_version}.tgz"
     if not typescript_archive.is_file():
         parser.error("Supply the matching local TypeScript SDK tarball.")
     shutil.copyfile(typescript_archive, project / typescript_archive.name)
@@ -93,11 +99,11 @@ def main() -> None:
     )
     wheels = sorted(wheelhouse.glob("*.whl"))
     provided = {
-        "eva-workflow-sdk": sdk_version,
-        "eva-workflow-dev": sdk_version,
+        "workflow-studio-sdk": sdk_version,
+        "workflow-studio-server": sdk_version,
         "eva-finance-desk": application_version,
     }
-    with tempfile.TemporaryDirectory(prefix="eva-finance-dependencies-") as directory:
+    with tempfile.TemporaryDirectory(prefix="workflow-studio-finance-dependencies-") as directory:
         staging = Path(directory)
         site = staging / "lib/python3.12/site-packages"
         site.mkdir(parents=True)
@@ -111,12 +117,13 @@ def main() -> None:
 
     # Host harness only: the delivered consumer imports no runtime internals.
     sys.path.insert(0, str(ROOT))
-    from eva_workflow_sdk import Client, generate_client
     from fastapi.testclient import TestClient
+    from workflow_studio_sdk import Client, generate_client
+    from workflow_studio_server.api import create_app
+    from workflow_studio_server.runtime import Studio
+    from workflow_studio_server.store.sqlite_anchors import anchor_path
 
     from examples.finance_review.catalog import install, make_bundle, queue_records
-    from studio_lab.api import create_app
-    from studio_lab.runtime import Studio
 
     if args.business:
         from examples.finance_review.business import install as business_install
@@ -150,25 +157,38 @@ def main() -> None:
 
     seed = project / "seed"
     seed.mkdir()
-    service = Studio(seed / "studio.sqlite")
-    try:
-        with TestClient(create_app(service)) as transport:
-            client = Client(transport)
-            release = install(client)
-            contract = client.get_release_contract(release["id"])
-            client.close()
-    finally:
-        service.close()
-    # A lock file is not part of the portable seed; only a fresh closed SQLite image is shipped.
+    database = seed / "studio.sqlite"
+    with ExitStack() as stack:
+        service = Studio(database)
+        stack.callback(service.close)
+        # These local fixture identities have separate author, approval and release rights.
+        codes = {role: secrets.token_urlsafe(24) for role in ("author", "approver", "publisher")}
+        access = {code: ("lab", role) for role, code in codes.items()}
+        api = create_app(service, fixture_access=access)
+        clients = {}
+        for role, code in codes.items():
+            client = stack.enter_context(Client(stack.enter_context(TestClient(api))))
+            client.sign_in_fixture(code)
+            clients[role] = client
+        release = install(
+            clients["author"], approver=clients["approver"], activator=clients["publisher"]
+        )
+        contract = clients["author"].get_release_contract(release["id"])
+    # Ship the closed SQLite database and its matching audit journal together.
+    anchors = anchor_path(database)
+    if not anchors.is_file():
+        raise RuntimeError("Missing audit journal for the synthetic seed.")
     for path in seed.iterdir():
-        if path.name != "studio.sqlite":
+        if path not in (database, anchors):
+            if not path.name.endswith(".lock"):
+                raise RuntimeError("Close and checkpoint the synthetic seed before packaging.")
             path.unlink()
     generated = project / "generated"
     generated.mkdir()
     (generated / "workflow.py").write_text(generate_client(contract, "python"))
     (generated / "workflow.ts").write_text(generate_client(contract, "typescript"))
     (generated / "release.contract.json").write_text(contract.dumps())
-    (project / "workflow.bundle.json").write_text(make_bundle().dumps())
+    (project / "workflow.bundle.json").write_bytes(make_bundle().dumps().encode("utf-8"))
     (project / "queue.json").write_text(
         json.dumps([] if args.business else queue_records(), indent=2) + "\n"
     )
@@ -195,7 +215,6 @@ def main() -> None:
     for source_directory in (
         app,
         ROOT / "examples/finance_review",
-        ROOT / "docs/finance-rehearsal",
     ):
         for path in sorted(source_directory.rglob("*")):
             if (
@@ -212,8 +231,6 @@ def main() -> None:
                 sources[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     for path in (
         Path(__file__),
-        ROOT / "FINANCE_DESK_CONTRACT.md",
-        ROOT / "FINANCE_EVOLUTION_PLAN.md",
         ROOT / "DESIGN.md",
         ROOT / "UX-CONTRACT.md",
         ROOT / "scripts/sdk05_package_check.py",
@@ -226,8 +243,6 @@ def main() -> None:
         ROOT / "tests/test_finance_host_startup.py",
         ROOT / "tests/test_finance_release_evolution.py",
         ROOT / "tests/test_finance_launcher.py",
-        ROOT / "docs/FINANCE_ACR_CONTRACT.md",
-        ROOT / "docs/FINANCE_ACR_IMPLEMENTATION_PLAN.md",
         ROOT / "scripts/finance_business_check.py",
         ROOT / "scripts/finance_business_live_check.py",
         ROOT / "tests/test_finance_business_consumer.py",

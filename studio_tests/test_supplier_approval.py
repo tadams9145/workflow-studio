@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from eva_workflow_sdk import WorkflowBundle
-from eva_workflow_sdk.contracts import digest
+from workflow_studio_sdk import WorkflowBundle
+from workflow_studio_sdk.contracts import digest
 
 from examples.supplier_approval.build_bundle import make_bundle
 from examples.supplier_review.build_bundle import make_connector

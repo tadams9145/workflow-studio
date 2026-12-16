@@ -9,19 +9,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from eva_workflow_sdk import Client, DecisionRequest, FinanceClient, StudioRequestError
-from eva_workflow_sdk.contracts import digest
-from eva_workflow_sdk.logic_contract import FrozenLogic
-from eva_workflow_sdk.models import RunView
-from eva_workflow_sdk.release_contract import ReleaseContract
-from eva_workflow_sdk.reviews import ReviewRecord
 from fastapi.testclient import TestClient
+from workflow_studio_sdk import Client, DecisionRequest, FinanceClient, StudioRequestError
+from workflow_studio_sdk.contracts import digest
+from workflow_studio_sdk.logic_contract import FrozenLogic
+from workflow_studio_sdk.models import RunView
+from workflow_studio_sdk.release_contract import ReleaseContract
+from workflow_studio_sdk.reviews import ReviewRecord
+from workflow_studio_server import finance_domain
+from workflow_studio_server.api import create_app
+from workflow_studio_server.runtime import Studio
 
 from examples.custom_logic.acr_rule import line_inputs, rule_definition
 from examples.finance_review import business
-from studio_lab import finance_domain
-from studio_lab.api import create_app
-from studio_lab.runtime import Studio
 
 FIXTURE_TIME = "2026-11-16T12:00:00+00:00"
 CANDIDATE_WORKFLOW = "acr-demo-line-comparison"
@@ -660,7 +660,7 @@ def run_rehearsal() -> dict[str, Any]:
         "synthetic-acr-approver-local": ("lab", "approver"),
         "synthetic-acr-publisher-local": ("lab", "publisher"),
     }
-    with TemporaryDirectory(prefix="eva-acr-comparison-") as directory:
+    with TemporaryDirectory(prefix="workflow-studio-acr-comparison-") as directory:
         studio = Studio(Path(directory) / "study.sqlite")
         studio.clock = lambda: FIXTURE_TIME
         try:

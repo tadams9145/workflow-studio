@@ -56,7 +56,7 @@ def main() -> None:
     codes = ""
     if args.loopback:
         codes = sys.stdin.readline().strip() + "\n" + sys.stdin.readline().strip() + "\n"
-    with TemporaryDirectory(prefix="eva-supplier-installed-") as temporary:
+    with TemporaryDirectory(prefix="workflow-studio-supplier-installed-") as temporary:
         directory = Path(temporary)
         environment = directory / "python-env"
         uv = ["uv", "--cache-dir", str(directory / "uv-cache")]
@@ -97,16 +97,16 @@ def main() -> None:
                 """
 import importlib.util, json, runpy
 from pathlib import Path
-import eva_workflow_sdk
-from eva_workflow_sdk import WorkflowBundle
-for name in ('studio_lab', 'langgraph', 'fastapi', 'eva_force'):
+import workflow_studio_sdk
+from workflow_studio_sdk import WorkflowBundle
+for name in ('workflow_studio_server', 'langgraph', 'fastapi'):
     assert importlib.util.find_spec(name) is None
-assert '/python-env/' in eva_workflow_sdk.__file__
+assert '/python-env/' in workflow_studio_sdk.__file__
 runpy.run_path('consumer.py')
 expected = WorkflowBundle.load(Path('workflow.bundle.json').read_bytes())
 generated = WorkflowBundle.load(Path('generated.bundle.json').read_bytes())
 assert generated.digest == expected.digest
-print(json.dumps({'version': eva_workflow_sdk.__version__, 'authoring_without_runtime': True,
+print(json.dumps({'version': workflow_studio_sdk.__version__, 'authoring_without_runtime': True,
                   'bundle_digest': generated.digest, 'cases': len(generated.content.tests)}))
 """,
             ],

@@ -1,0 +1,92 @@
+/* The filters sit on one toolbar row, each at one width rather than stretched: a time
+   takes the room its value needs, a word less. */
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  margin-block: 0 1.25rem;
+}
+
+.audit-filters label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.25rem;
+  width: 10rem;
+  max-width: 100%;
+}
+
+.audit-filters label:has(input[type="datetime-local"]) {
+  width: 14rem;
+}
+
+.audit-filters input {
+  min-width: 0;
+}
+
+/* The records read as a table: the line saying what the list holds is its raised header
+   row, and hairlines part the records. */
+.audit-results:has(+ .audit-entries) {
+  padding: 0.625rem 1rem;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+  background: var(--subtle);
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.audit-entries {
+  display: grid;
+  margin-block: 0 1rem;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.audit-results:has(+ .audit-entries) + .audit-entries {
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+}
+
+.audit-entries li {
+  padding: 0.75rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.audit-entries li + li {
+  border-top: 1px solid var(--border);
+}
+
+.audit-entry-heading,
+.audit-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.audit-entries details {
+  margin-top: 0.5rem;
+}
+
+.audit-entries dt {
+  font-weight: 500;
+}
+
+.audit-entries dd {
+  margin: 0 0 0.5rem;
+}
+
+/* A busy control stays focusable (a disabled one would drop focus) but looks unavailable. */
+.audit-view button[aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.audit-view h2:focus-visible,
+.audit-view h3:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
