@@ -105,28 +105,10 @@ def test_update_writes_a_shrunk_baseline_and_refuses_a_grown_one(tmp_path):
     assert gate.load_baseline(path, "ruff-lint") == Counter({("a.py", "E402"): 1})
 
 
-def test_the_recorded_baseline_holds_the_first_runs_findings_by_file_and_rule():
+def test_the_handoff_baseline_requires_clean_static_checks():
     baseline = ROOT / "scripts/gate_baseline.json"
-
-    lint = gate.load_baseline(baseline, "ruff-lint")
-    formatting = gate.load_baseline(baseline, "ruff-format")
-    typing = gate.load_baseline(baseline, "mypy")
-
-    # Lane 7A removed the unused code, formatted what the tag left unformatted and fixed the
-    # type findings its renamed files could not carry; one untouched record keeps its finding.
-    assert sum(lint.values()) == 0
-    assert sum(formatting.values()) == 1
-    assert sum(typing.values()) == 0
-    assert all(rule != "format" for _, rule in lint)
-    assert all(
-        path.startswith(
-            (
-                "packages/workflow-studio-server/src/workflow_studio_server/",
-                "packages/workflow-studio-sdk/src/",
-            )
-        )
-        for path, _ in typing
-    )
+    for check in ("ruff-lint", "ruff-format", "mypy"):
+        assert not gate.load_baseline(baseline, check), check
 
 
 def test_tap_and_junit_counts_are_read_exactly(tmp_path):

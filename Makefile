@@ -43,6 +43,7 @@ dev demo:
 		echo 'Use a local development shell with STUDIO_DATABASE_URL unset'; exit 1; \
 	fi; \
 	unset STUDIO_STORE_MAC_KEY STUDIO_STORE_MAC_KEY_FILE; \
+	export BROKER_MODEL_ADAPTER=scripted; \
 	exec .venv/bin/workflow-studio dev $(if $(filter demo,$@),--seeded) \
 		--ui-directory studio-ui/dist --port "$${PORT:-$(if $(filter demo,$@),8788,8787)}"
 

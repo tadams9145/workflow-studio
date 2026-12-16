@@ -39,7 +39,7 @@ For UI iteration, run `cd studio-ui && npm run typecheck` from the root, then re
 For a retained synthetic workspace, use an approved private directory outside the repository, a stable external store key provider and the [configuration guide](docs/CONFIGURATION.md). With `WORKSPACE` set to that directory and `STUDIO_DATABASE_URL` unset, run this after building.
 
 ```bash
-.venv/bin/python -m workflow_studio_server.server --review-fixtures \
+BROKER_MODEL_ADAPTER=scripted .venv/bin/python -m workflow_studio_server.server --review-fixtures \
   --ui-directory studio-ui/dist --port 8787 --database "$WORKSPACE/studio.sqlite"
 ```
 

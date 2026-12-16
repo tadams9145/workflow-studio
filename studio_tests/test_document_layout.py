@@ -78,7 +78,16 @@ def test_local_commands_are_discoverable_and_documented():
     assert targets == phony
     guide = (ROOT / "CONTRIBUTING.md").read_text()
     assert all(f"`make {target}`" in guide for target in targets)
-    for path in ("README.md", "AGENTS.md", "CONTRIBUTING.md", "docs/TESTING.md", "docs/DEMO.md"):
+    for path in (
+        "README.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "docs/TESTING.md",
+        "docs/DEMO.md",
+        "docs/CONFIGURATION.md",
+        "docs/type-kit/README.md",
+        "docs/type-kit/invoice-discrepancy.md",
+    ):
         calls = re.findall(r"(?:^|`)make ([a-z-]+)\b", (ROOT / path).read_text(), re.MULTILINE)
         assert not set(calls) - targets, path
 
@@ -128,3 +137,20 @@ def test_vm_acceptance_uses_the_same_selection_as_make():
     count = re.search(r"len\(cases\) != (\d+)", runner)[1]
     assert f"{count} passing tests with zero skips" in guide
     assert "scripts/pricing_v2_cases.py" in runner
+
+
+def test_type_kit_works_without_activating_a_shell_environment():
+    guide = (ROOT / "docs/type-kit/README.md").read_text()
+    invoice = (ROOT / "docs/type-kit/invoice-discrepancy.md").read_text()
+    for page in (guide, invoice):
+        assert not re.search(r"(?:^|`)python ", page, re.MULTILINE)
+        assert ".venv/bin/python -m workflow_studio_server.pack_conformance" in page
+    assert guide.index("make build") < guide.index("scripts/build_sdk.py")
+    assert ".venv/bin/python -m studio_tests.test_invoice_journey" in invoice
+
+
+def test_disposable_servers_pin_the_scripted_adapter():
+    launch = (ROOT / "Makefile").read_text().split("dev demo:", 1)[1].split("check:", 1)[0]
+    assert "export BROKER_MODEL_ADAPTER=scripted" in launch
+    assert "unset STUDIO_STORE_MAC_KEY STUDIO_STORE_MAC_KEY_FILE" in launch
+    assert "STUDIO_DATABASE_URL" in launch

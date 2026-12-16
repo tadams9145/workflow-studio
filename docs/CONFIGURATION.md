@@ -2,7 +2,7 @@
 
 ## Local development
 
-Run `make dev` or `make demo` from a clean development shell. They launch the [local server](../packages/workflow-studio-server/src/workflow_studio_server/server.py) with the built UI, temporary SQLite, fixture sign-in and a new in-memory signing key. The only typical override is `PORT`. The targets reject a database URL or a hosted profile or sign-in mode and clear inherited store key settings for the disposable server.
+Run `make dev` or `make demo` from a clean development shell. They launch the [local server](../packages/workflow-studio-server/src/workflow_studio_server/server.py) with the built UI, temporary SQLite, fixture sign-in, a scripted model and a new in-memory signing key. The only typical override is `PORT`. The targets reject a database URL or a hosted profile or sign-in mode and clear inherited store key settings for the disposable server. They set `BROKER_MODEL_ADAPTER=scripted` even if the shell selects a gateway. Use the same scripted setting when running the local server directly.
 
 For [retained local work](../CONTRIBUTING.md#local-workspaces), configure one stable external key provider before first use. Keep it for every reopen. The [key reader](../packages/workflow-studio-server/src/workflow_studio_server/row_auth.py) accepts a key or key ring, directly through `STUDIO_STORE_MAC_KEY` or by absolute path through `STUDIO_STORE_MAC_KEY_FILE`. The file must be a regular file with no symlink. Keep it private and outside Git. Preserve the matching anchor journal. A replacement key alone cannot verify old rows.
 

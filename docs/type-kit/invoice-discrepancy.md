@@ -67,15 +67,13 @@ and [checkpointers](https://docs.langchain.com/oss/python/langgraph/checkpointer
 
 ## Reproduce the local checks
 
-From the repository root use the matching Python development environment with
-the checkout's SDK, server, synthetic package and repository root on the import
-path. Use a new starter destination. The command refuses an existing directory.
+Start in the repository root after [setup](../../README.md#build-locally) in a clean development shell. Use a new starter destination. The command refuses an existing directory.
 
 ```sh
-python -m workflow_studio_server.pack_conformance invoice-discrepancy --version 1 \
+.venv/bin/python -m workflow_studio_server.pack_conformance invoice-discrepancy --version 1 \
   --starter .demo-tmp/invoice-starter
-python -m workflow_studio_sdk.cli test .demo-tmp/invoice-starter/workflow.bundle.json
-python -m pytest -q studio_tests/test_invoice_discrepancy.py studio_tests/test_invoice_journey.py
+.venv/bin/python -m workflow_studio_sdk.cli test .demo-tmp/invoice-starter/workflow.bundle.json
+.venv/bin/python -m pytest -q studio_tests/test_invoice_discrepancy.py studio_tests/test_invoice_journey.py
 ```
 
 The starter checks `expected_packet_fields` in `review-cases.json` for both
@@ -86,8 +84,8 @@ A return must save no result.
 For initial SDK packaging use
 `packages/workflow-studio-sdk/src/workflow_studio_sdk/templates/invoice-discrepancy`
 as the new starter destination. The SDK discovers that directory. Run
-`python scripts/gate_support.py generated` and
-`python scripts/build_certified_types.py --check` after regeneration. This
+`.venv/bin/python scripts/gate_support.py generated` and
+`.venv/bin/python scripts/build_certified_types.py --check` after regeneration. This
 pack reserves no workflow ID, so the reserved-type list stays unchanged.
 Rebuild the TypeScript client from source before packaging.
 
@@ -107,7 +105,7 @@ Node 24 and the repository's installed TypeScript compiler, start with a fresh
 transport accepts only the recorded synthetic GET requests.
 
 ```sh
-python studio_tests/test_invoice_journey.py
+.venv/bin/python -m studio_tests.test_invoice_journey
 project="$PWD/.demo-tmp/invoice-client"
 client="$project/node_modules/@workflow-studio/client"
 tsc="$PWD/studio-ui/node_modules/.bin/tsc"

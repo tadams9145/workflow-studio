@@ -36,14 +36,13 @@ shows how to add record scope without adding a form field for the department.
 
 ## Run the offline checks in CI
 
-Use the development environment from the repository root, with the SDK and server
-from the same checkout. The commands only need synthetic examples and local files.
+Run from the repository root after [setup](../../README.md#build-locally). The first three checks use synthetic examples and local files. The last command requires your own exported contracts and matching consumer lock.
 
 ```sh
-python -m workflow_studio_server.pack_conformance invoice-discrepancy --version 1
-python -m workflow_studio_server.pack_conformance supplier-onboarding
-python -m pytest -q studio_tests/test_invoice_discrepancy.py studio_tests/test_invoice_journey.py
-python -m workflow_studio_sdk.cli compare-releases before.json after.json --lock consumer-lock.json
+.venv/bin/python -m workflow_studio_server.pack_conformance invoice-discrepancy --version 1
+.venv/bin/python -m workflow_studio_server.pack_conformance supplier-onboarding
+.venv/bin/python -m pytest -q studio_tests/test_invoice_discrepancy.py studio_tests/test_invoice_journey.py
+.venv/bin/python -m workflow_studio_sdk.cli compare-releases before.json after.json --lock consumer-lock.json
 ```
 
 The first two commands run the cases of every accepted graph in disposable stores.
@@ -62,23 +61,24 @@ does not qualify business behavior or authorize activation.
 
 ## Try the unscoped template
 
-For the template as shipped, run these commands from the repository root using the local development environment.
+Use a disposable clone after setup. These commands add a pack and starter. Start with unused destinations and a clean development shell. The build generates both the API reference and product guides. The packaging check needs its own temporary signing key. Keep shell tracing off.
 
 ```sh
 cp docs/type-kit/example_record.py packages/workflow-studio-server/src/workflow_studio_server/packs/example_record.py
-python -m workflow_studio_server.packs.example_record --starter \
+.venv/bin/python -m workflow_studio_server.packs.example_record --starter \
   packages/workflow-studio-sdk/src/workflow_studio_sdk/templates/example-record
-npm --prefix studio-ui run build
-python scripts/build_api_docs.py --output studio-ui/dist/api-docs
-python scripts/build_sdk.py --ui-directory studio-ui/dist --output .demo-tmp/type-kit-sdk
-python scripts/type_demo_rehearsal.py --type supplier-onboarding --type example-record \
+make build
+unset STUDIO_STORE_MAC_KEY STUDIO_STORE_MAC_KEY_FILE
+STUDIO_STORE_MAC_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')" \
+  .venv/bin/python scripts/build_sdk.py --ui-directory studio-ui/dist --output .demo-tmp/type-kit-sdk
+```
+
+For the optional installed rehearsal, set `WHEELS` to the matching local wheelhouse from the [release gate](../reference/running-the-gate.md) and configure [headless Chrome](../TESTING.md). Use a free port and a new evidence directory. Keep both store key settings unset so each disposable workspace creates its own key.
+
+```sh
+BROKER_MODEL_ADAPTER=scripted .venv/bin/python scripts/type_demo_rehearsal.py --type supplier-onboarding --type example-record \
   --artifacts .demo-tmp/type-kit-sdk --wheelhouse "$WHEELS" --port 8817 \
   --evidence .demo-tmp/type-kit-rehearsal
 ```
 
-Set `WHEELS` to the local platform wheelhouse from the release gate and use a fresh
-synthetic store MAC key for the local build and rehearsal as described in the
-[local setup](../../README.md). The rehearsal installs the starter in a clean
-environment and uses a new synthetic workspace per type. It drives the same
-governed journey for each shape and reports absent rule or draft checks as
-inapplicable. Use a new evidence directory for each invocation.
+The rehearsal installs the starter in a clean environment and exercises each type in its own synthetic workspace. It reports absent rule or draft checks as inapplicable.
